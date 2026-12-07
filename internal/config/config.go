@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	observe "github.com/cafecito-games/observe/sdk/go"
 	"gopkg.in/yaml.v3"
 )
 
@@ -306,7 +307,8 @@ func (o *ObserveConfig) ResolveEnv() {
 	}
 }
 
-// Validate checks ObserveConfig fail-closed.
+// Validate checks ObserveConfig fail-closed, delegating SDK field validation
+// to observe.Config.Validate when enabled.
 func (o *ObserveConfig) Validate() error {
 	if o.QueueSize < 0 {
 		return errors.New("observe.queue_size must not be negative")
@@ -337,52 +339,24 @@ func (o *ObserveConfig) Validate() error {
 		return nil
 	}
 
-	endpoint := strings.TrimSpace(o.Endpoint)
-	if endpoint == "" {
-		return errors.New("observe.endpoint is required when observe.enabled is true")
+	sdkConfig := observe.Config{
+		Endpoint:       o.Endpoint,
+		ProjectID:      o.ProjectID,
+		ProjectKey:     o.ProjectKey,
+		Service:        o.Service,
+		ServerID:       o.ServerID,
+		Environment:    o.Environment,
+		Release:        o.Release,
+		QueueSize:      o.QueueSize,
+		BatchSize:      o.BatchSize,
+		FlushInterval:  o.FlushInterval,
+		RequestTimeout: o.RequestTimeout,
+		MaxAttempts:    o.MaxAttempts,
 	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("observe.endpoint %q must be a valid http(s) URL", o.Endpoint)
-	}
-	if parsed.User != nil {
-		return errors.New("observe.endpoint must not contain userinfo")
-	}
-	if parsed.RawQuery != "" || parsed.ForceQuery {
-		return errors.New("observe.endpoint must not contain a query string")
-	}
-	if parsed.Fragment != "" {
-		return errors.New("observe.endpoint must not contain a fragment")
-	}
-
-	projectID := o.ProjectID
-	if strings.TrimSpace(projectID) == "" {
-		return errors.New("observe.project_id is required when observe.enabled is true")
-	}
-	if projectID != strings.TrimSpace(projectID) {
-		return errors.New("observe.project_id must not have leading or trailing whitespace")
-	}
-	if strings.ContainsAny(projectID, `/\`) || projectID == "." || projectID == ".." || containsControlChar(projectID) {
-		return fmt.Errorf("observe.project_id %q is invalid", o.ProjectID)
-	}
-
-	projectKey := strings.TrimSpace(o.ProjectKey)
-	if projectKey == "" {
-		return errors.New("observe.project_key or observe.project_key_env is required when observe.enabled is true")
-	}
-	if containsControlChar(projectKey) {
-		return errors.New("observe.project_key must not contain control characters")
+	if err := sdkConfig.Validate(); err != nil {
+		return fmt.Errorf("observe: %w", err)
 	}
 	return nil
-}
-
-func containsControlChar(value string) bool {
-	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
-			return true
-		}
-	}
-	return false
 }
 
 // ResolveKEK reads and decodes the 32-byte Master Key (KEK) from kek_file or kek.

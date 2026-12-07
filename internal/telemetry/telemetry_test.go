@@ -6,18 +6,17 @@ package telemetry_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	observe "github.com/cafecito-games/observe/sdk/go"
+	"github.com/cafecito-games/observe/sdk/go/observetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,68 +25,24 @@ import (
 	"github.com/cafecito-games/boveda/internal/telemetry"
 )
 
-type capturedEnvelope struct {
-	Path    string
-	AuthHdr string
-	Body    string
-}
-
-type fakeObserveServer struct {
-	server    *httptest.Server
-	mu        sync.Mutex
-	envelopes []capturedEnvelope
-}
-
-func newFakeObserveServer(t *testing.T) *fakeObserveServer {
-	t.Helper()
-	fake := &fakeObserveServer{}
-	fake.server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusBadRequest)
-			return
-		}
-		fake.mu.Lock()
-		fake.envelopes = append(fake.envelopes, capturedEnvelope{
-			Path:    request.URL.Path,
-			AuthHdr: request.Header.Get("X-Sentry-Auth"),
-			Body:    string(body),
-		})
-		fake.mu.Unlock()
-		writer.WriteHeader(http.StatusOK)
-		_, _ = writer.Write([]byte(`{"id":"ok"}`))
-	}))
-	t.Cleanup(fake.server.Close)
-	return fake
-}
-
-func (f *fakeObserveServer) allBodies() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var builder strings.Builder
-	for _, envelope := range f.envelopes {
-		builder.WriteString(envelope.Body)
-		builder.WriteByte('\n')
-	}
-	return builder.String()
-}
-
 func TestNoopTelemetryIsSafe(t *testing.T) {
 	t.Parallel()
 
 	tel, err := telemetry.New(config.ObserveConfig{Enabled: false}, telemetry.Options{})
 	require.NoError(t, err)
 	assert.False(t, tel.Enabled())
-	assert.Nil(t, tel.Client())
+	assert.NotNil(t, tel.Client())
 
 	ctx := context.Background()
 	ctx, span := tel.StartSpan(ctx, "root", "test", observe.Attributes{"k": "v"})
-	span.SetAttribute("extra", 1)
-	span.End(observe.SpanStatusOK)
+	assert.NoError(t, span.SetName("renamed"))
+	assert.NoError(t, span.SetAttribute("extra", 1))
+	assert.NoError(t, span.End(observe.SpanStatusOK))
 
 	tel.RecordCounter(ctx, "boveda.test.count", 1, nil)
-	tel.RecordGauge(ctx, "boveda.test.gauge", 2.5, "second", nil)
-	tel.RecordDistribution(ctx, "boveda.test.dist", 3.1, "millisecond", nil)
+	tel.RecordGauge(ctx, "boveda.test.gauge", 2.5, observe.UnitSecond, nil)
+	tel.RecordDistribution(ctx, "boveda.test.dist", 3.1, observe.UnitMillisecond, nil)
+	tel.RecordDuration(ctx, "boveda.test.dur", 5*time.Millisecond, nil)
 	tel.CaptureError(ctx, errors.New("boom"), map[string]string{"tag": "v"}, "u1")
 
 	var localBuf bytes.Buffer
@@ -105,10 +60,10 @@ func TestNoopTelemetryIsSafe(t *testing.T) {
 func TestTelemetryIngestLogsMetricsSpansAndRedaction(t *testing.T) {
 	t.Parallel()
 
-	fake := newFakeObserveServer(t)
+	recorder := observetest.NewServer(t)
 	tel, err := telemetry.New(config.ObserveConfig{
 		Enabled:       true,
-		Endpoint:      fake.server.URL,
+		Endpoint:      recorder.URL(),
 		ProjectID:     "boveda-test",
 		ProjectKey:    "obs_key_supersecret",
 		Service:       "boveda",
@@ -116,9 +71,7 @@ func TestTelemetryIngestLogsMetricsSpansAndRedaction(t *testing.T) {
 		Environment:   "test",
 		Release:       "boveda@1.0.0",
 		FlushInterval: 20 * time.Millisecond,
-	}, telemetry.Options{
-		HTTPClient: fake.server.Client(),
-	})
+	}, telemetry.Options{})
 	require.NoError(t, err)
 	require.True(t, tel.Enabled())
 
@@ -132,7 +85,8 @@ func TestTelemetryIngestLogsMetricsSpansAndRedaction(t *testing.T) {
 		},
 	)
 
-	ctx, rootSpan := tel.StartSpan(context.Background(), "GET /v1/healthz", "http.server", observe.Attributes{"listener": "workload"})
+	ctx, rootSpan := tel.StartSpan(context.Background(), "GET", "http.server", observe.Attributes{"listener": "workload"})
+	require.NoError(t, rootSpan.SetName("GET /v1/healthz"))
 	childCtx, childSpan := tel.StartSpan(ctx, "vault.ping", "vault", nil)
 
 	logger.InfoContext(childCtx, "request with Bearer tok_abc123 and bvd_tok_xyz987",
@@ -143,11 +97,11 @@ func TestTelemetryIngestLogsMetricsSpansAndRedaction(t *testing.T) {
 	)
 
 	tel.RecordCounter(childCtx, "boveda.http.requests", 1, observe.Attributes{"listener": "workload", "method": "GET"})
-	tel.RecordDistribution(childCtx, "boveda.http.request.duration_ms", 4.2, "millisecond", observe.Attributes{"listener": "workload"})
+	tel.RecordDuration(childCtx, "boveda.http.request.duration_ms", 4200*time.Microsecond, observe.Attributes{"listener": "workload"})
 	tel.CaptureError(childCtx, errors.New("failed with bvd_tok_leakme and bvd_sec_alsosecret"), map[string]string{"component": "server"}, "actor-1")
 
-	childSpan.End(observe.SpanStatusOK)
-	rootSpan.End(observe.SpanStatusOK)
+	require.NoError(t, childSpan.End(observe.SpanStatusOK))
+	require.NoError(t, rootSpan.End(observe.SpanStatusOK))
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -159,23 +113,53 @@ func TestTelemetryIngestLogsMetricsSpansAndRedaction(t *testing.T) {
 
 	localOutput := localBuf.String()
 	assert.Contains(t, localOutput, "visible-value")
-	assert.NotContains(t, localOutput, "do-not-leak")
-	assert.NotContains(t, localOutput, "tok_abc123")
-	assert.NotContains(t, localOutput, "bvd_tok_xyz987")
-	assert.NotContains(t, localOutput, "bvd_sec_secret123")
+	for _, sensitive := range []string{"do-not-leak", "tok_abc123", "bvd_tok_xyz987", "bvd_sec_secret123"} {
+		assert.NotContains(t, localOutput, sensitive)
+	}
 
-	wireOutput := fake.allBodies()
-	assert.Contains(t, wireOutput, "boveda.http.requests")
-	assert.Contains(t, wireOutput, "boveda.http.request.duration_ms")
-	assert.Contains(t, wireOutput, "visible-value")
-	assert.Contains(t, wireOutput, "GET /v1/healthz")
-	assert.Contains(t, wireOutput, "vault.ping")
-	assert.NotContains(t, wireOutput, "do-not-leak")
-	assert.NotContains(t, wireOutput, "tok_abc123")
-	assert.NotContains(t, wireOutput, "bvd_tok_xyz987")
-	assert.NotContains(t, wireOutput, "bvd_sec_secret123")
-	assert.NotContains(t, wireOutput, "bvd_tok_leakme")
-	assert.NotContains(t, wireOutput, "bvd_sec_alsosecret")
+	// Verify structured transactions & child spans
+	transactions := recorder.Transactions()
+	require.Len(t, transactions, 1)
+	assert.Equal(t, "GET /v1/healthz", transactions[0].Name)
+	assert.Equal(t, "http.server", transactions[0].Operation)
+	require.Len(t, transactions[0].Spans, 1)
+	assert.Equal(t, "vault.ping", transactions[0].Spans[0].Name)
+	traceID := transactions[0].TraceID
+	assert.NotEmpty(t, traceID)
+
+	// Verify structured logs & redaction & trace correlation
+	logs := recorder.Logs()
+	require.Len(t, logs, 1)
+	assert.Equal(t, traceID, logs[0].TraceID)
+	assert.Equal(t, "visible-value", logs[0].Attributes["safe_field"])
+	assert.Equal(t, "[REDACTED]", logs[0].Attributes["secret_value"])
+	assert.Equal(t, "[REDACTED]", logs[0].Attributes["client_secret"])
+	assert.Equal(t, "[REDACTED]", logs[0].Attributes["auth.authorization"])
+	assert.Equal(t, "universal", logs[0].Attributes["auth.method"])
+	assert.NotContains(t, logs[0].Message, "tok_abc123")
+	assert.NotContains(t, logs[0].Message, "bvd_tok_xyz987")
+
+	// Verify typed metrics
+	metrics := recorder.Metrics()
+	metricByName := make(map[string]observetest.RecordedMetric, len(metrics))
+	for _, metric := range metrics {
+		metricByName[metric.Name] = metric
+	}
+	assert.Contains(t, metricByName, "boveda.http.requests")
+	assert.Equal(t, observe.MetricCounter, metricByName["boveda.http.requests"].Type)
+	assert.Equal(t, traceID, metricByName["boveda.http.requests"].TraceID)
+	assert.Contains(t, metricByName, "boveda.http.request.duration_ms")
+	assert.Equal(t, observe.MetricDistribution, metricByName["boveda.http.request.duration_ms"].Type)
+	assert.Equal(t, observe.UnitMillisecond, metricByName["boveda.http.request.duration_ms"].Unit)
+
+	// Verify captured error & redaction
+	capturedErrors := recorder.Errors()
+	require.Len(t, capturedErrors, 1)
+	assert.Equal(t, traceID, capturedErrors[0].TraceID)
+	assert.Equal(t, "actor-1", capturedErrors[0].UserID)
+	assert.NotContains(t, capturedErrors[0].Value, "bvd_tok_leakme")
+	assert.NotContains(t, capturedErrors[0].Value, "bvd_sec_alsosecret")
+	assert.Contains(t, capturedErrors[0].Value, "[REDACTED]")
 }
 
 type failingPingStore struct {
@@ -190,16 +174,14 @@ func (f *failingPingStore) Ping(context.Context) error {
 func TestWrapStoreInstrumentsAndCapturesErrors(t *testing.T) {
 	t.Parallel()
 
-	fake := newFakeObserveServer(t)
+	recorder := observetest.NewServer(t)
 	tel, err := telemetry.New(config.ObserveConfig{
 		Enabled:       true,
-		Endpoint:      fake.server.URL,
+		Endpoint:      recorder.URL(),
 		ProjectID:     "1",
 		ProjectKey:    "k1",
 		FlushInterval: 20 * time.Millisecond,
-	}, telemetry.Options{
-		HTTPClient: fake.server.Client(),
-	})
+	}, telemetry.Options{})
 	require.NoError(t, err)
 
 	var localBuf bytes.Buffer
@@ -226,18 +208,28 @@ func TestWrapStoreInstrumentsAndCapturesErrors(t *testing.T) {
 
 	require.NoError(t, wrapped.Delete(ctx, "vault/projects/uzir/envs/prod/secrets/abcd1234.enc"))
 	require.ErrorContains(t, wrapped.Ping(ctx), "backend unreachable")
-	root.End(observe.SpanStatusOK)
+	require.NoError(t, root.End(observe.SpanStatusOK))
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, tel.Shutdown(shutdownCtx))
 
-	wireOutput := fake.allBodies()
-	assert.Contains(t, wireOutput, "boveda.storage.operations")
-	assert.Contains(t, wireOutput, "boveda.storage.operation.duration_ms")
-	assert.Contains(t, wireOutput, "boveda.storage.bytes")
-	assert.Contains(t, wireOutput, "backend unreachable")
-	assert.NotContains(t, wireOutput, "abcd1234.enc", "secret object key hashes must not leak into telemetry")
+	metricNames := make(map[string]bool)
+	for _, metric := range recorder.Metrics() {
+		metricNames[metric.Name] = true
+	}
+	assert.True(t, metricNames["boveda.storage.operations"])
+	assert.True(t, metricNames["boveda.storage.operation.duration_ms"])
+	assert.True(t, metricNames["boveda.storage.bytes"])
+
+	capturedErrors := recorder.Errors()
+	require.Len(t, capturedErrors, 1)
+	assert.Contains(t, capturedErrors[0].Value, "backend unreachable")
+
+	encodedMetrics, err := json.Marshal(recorder.Metrics())
+	require.NoError(t, err)
+	assert.NotContains(t, string(encodedMetrics), "abcd1234.enc", "secret object key hashes must not leak into telemetry")
+
 	assert.Contains(t, localBuf.String(), "storage operation failed")
 	assert.NotContains(t, localBuf.String(), "missing.enc", "ErrObjectNotFound should not be logged as an error")
 }
@@ -245,13 +237,13 @@ func TestWrapStoreInstrumentsAndCapturesErrors(t *testing.T) {
 func TestWrapHTTPTransportInjectsTraceparent(t *testing.T) {
 	t.Parallel()
 
-	fake := newFakeObserveServer(t)
+	recorder := observetest.NewServer(t)
 	tel, err := telemetry.New(config.ObserveConfig{
 		Enabled:    true,
-		Endpoint:   fake.server.URL,
+		Endpoint:   recorder.URL(),
 		ProjectID:  "1",
 		ProjectKey: "k1",
-	}, telemetry.Options{HTTPClient: fake.server.Client()})
+	}, telemetry.Options{})
 	require.NoError(t, err)
 	defer func() { _ = tel.Shutdown(context.Background()) }()
 
@@ -273,23 +265,23 @@ func TestWrapHTTPTransportInjectsTraceparent(t *testing.T) {
 	response, err := httpClient.Do(request)
 	require.NoError(t, err)
 	_ = response.Body.Close()
-	span.End(observe.SpanStatusOK)
+	require.NoError(t, span.End(observe.SpanStatusOK))
 
-	assert.Regexp(t, `^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`, receivedTraceparent)
+	assert.Equal(t, "00-"+span.TraceID()+"-"+span.SpanID()+"-01", receivedTraceparent)
 }
 
 func TestStartMetricsLoopEmitsRuntimeAndCustomGauges(t *testing.T) {
 	t.Parallel()
 
-	fake := newFakeObserveServer(t)
+	recorder := observetest.NewServer(t)
 	tel, err := telemetry.New(config.ObserveConfig{
 		Enabled:         true,
-		Endpoint:        fake.server.URL,
+		Endpoint:        recorder.URL(),
 		ProjectID:       "1",
 		ProjectKey:      "k1",
 		MetricsInterval: 20 * time.Millisecond,
 		FlushInterval:   20 * time.Millisecond,
-	}, telemetry.Options{HTTPClient: fake.server.Client()})
+	}, telemetry.Options{})
 	require.NoError(t, err)
 
 	loopCtx, cancelLoop := context.WithCancel(context.Background())
@@ -307,8 +299,11 @@ func TestStartMetricsLoopEmitsRuntimeAndCustomGauges(t *testing.T) {
 	defer cancel()
 	require.NoError(t, tel.Shutdown(shutdownCtx))
 
-	wireOutput := fake.allBodies()
-	assert.Contains(t, wireOutput, "boveda.runtime.goroutines")
-	assert.Contains(t, wireOutput, "boveda.runtime.memory.alloc_bytes")
-	assert.Contains(t, wireOutput, "boveda.vault.secrets")
+	metricNames := make(map[string]bool)
+	for _, metric := range recorder.Metrics() {
+		metricNames[metric.Name] = true
+	}
+	assert.True(t, metricNames["boveda.runtime.goroutines"])
+	assert.True(t, metricNames["boveda.runtime.memory.alloc_bytes"])
+	assert.True(t, metricNames["boveda.vault.secrets"])
 }

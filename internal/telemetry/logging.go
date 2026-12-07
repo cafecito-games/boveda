@@ -5,7 +5,6 @@ package telemetry
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -69,24 +68,45 @@ func ParseSlogLevel(raw string, fallback slog.Level) (slog.Level, error) {
 	}
 }
 
+// ReplaceSensitiveAttr is a slog ReplaceAttr callback that redacts secret keys
+// and bearer/Boveda token patterns from structured log attributes.
+func ReplaceSensitiveAttr(_ []string, attr slog.Attr) slog.Attr {
+	if isSensitiveKey(attr.Key) {
+		return slog.String(attr.Key, "[REDACTED]")
+	}
+	resolved := attr.Value.Resolve()
+	switch resolved.Kind() {
+	case slog.KindString:
+		return slog.String(attr.Key, SanitizeText(resolved.String()))
+	case slog.KindAny:
+		if errValue, ok := resolved.Any().(error); ok {
+			return slog.String(attr.Key, SanitizeText(errValue.Error()))
+		}
+		return slog.Attr{Key: attr.Key, Value: resolved}
+	default:
+		return slog.Attr{Key: attr.Key, Value: resolved}
+	}
+}
+
 // NewLogger builds a secret-safe structured logger that writes to localHandler
 // and, when Telemetry is enabled, simultaneously streams records into Observe
-// via slogobserve with automatic trace/span correlation.
+// via slogobserve.NewTeeHandler with automatic trace/span correlation.
 func (t *Telemetry) NewLogger(localHandler slog.Handler, options LoggerOptions) *slog.Logger {
 	var handlers []slog.Handler
 	if localHandler != nil {
-		handlers = append(handlers, newSanitizingHandler(localHandler))
+		handlers = append(handlers, newRedactingHandler(localHandler, true))
 	}
 	if t.Enabled() {
 		observeHandler := slogobserve.NewHandler(t.client, &slogobserve.HandlerOptions{
-			Level:      options.ObserveLevel,
-			AddSource:  options.AddSource,
-			Attributes: options.Attributes,
+			Level:       options.ObserveLevel,
+			AddSource:   options.AddSource,
+			Attributes:  options.Attributes,
+			ReplaceAttr: ReplaceSensitiveAttr,
+			OnError:     t.noteProducerError,
 		})
-		handlers = append(handlers, newSanitizingHandler(&nonFatalHandler{
-			inner:     observeHandler,
-			telemetry: t,
-		}))
+		// slogobserve.HandlerOptions.ReplaceAttr scrubs attributes; wrap only
+		// to also sanitize record.Message before enqueue.
+		handlers = append(handlers, newRedactingHandler(observeHandler, false))
 	}
 	if len(handlers) == 0 {
 		return slog.New(slog.DiscardHandler)
@@ -94,7 +114,7 @@ func (t *Telemetry) NewLogger(localHandler slog.Handler, options LoggerOptions) 
 	if len(handlers) == 1 {
 		return slog.New(handlers[0])
 	}
-	return slog.New(&fanoutHandler{handlers: handlers})
+	return slog.New(slogobserve.NewTeeHandler(handlers...))
 }
 
 // SanitizeText redacts raw bearer tokens, Boveda session tokens, and client
@@ -109,137 +129,58 @@ func SanitizeText(raw string) string {
 	return sanitized
 }
 
-type nonFatalHandler struct {
-	inner     slog.Handler
-	telemetry *Telemetry
+type redactingHandler struct {
+	inner       slog.Handler
+	redactAttrs bool
 }
 
-func (h *nonFatalHandler) Enabled(ctx context.Context, level slog.Level) bool {
+func newRedactingHandler(inner slog.Handler, redactAttrs bool) slog.Handler {
+	return &redactingHandler{inner: inner, redactAttrs: redactAttrs}
+}
+
+func (h *redactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.inner.Enabled(ctx, level)
 }
 
-func (h *nonFatalHandler) Handle(ctx context.Context, record slog.Record) error {
-	if err := h.inner.Handle(ctx, record); err != nil {
-		h.telemetry.noteProducerError(err)
-	}
-	return nil
-}
-
-func (h *nonFatalHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &nonFatalHandler{
-		inner:     h.inner.WithAttrs(attrs),
-		telemetry: h.telemetry,
-	}
-}
-
-func (h *nonFatalHandler) WithGroup(name string) slog.Handler {
-	return &nonFatalHandler{
-		inner:     h.inner.WithGroup(name),
-		telemetry: h.telemetry,
-	}
-}
-
-type fanoutHandler struct {
-	handlers []slog.Handler
-}
-
-func (h *fanoutHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	for _, handler := range h.handlers {
-		if handler.Enabled(ctx, level) {
-			return true
-		}
-	}
-	return false
-}
-
-func (h *fanoutHandler) Handle(ctx context.Context, record slog.Record) error {
-	var errs []error
-	for _, handler := range h.handlers {
-		if !handler.Enabled(ctx, record.Level) {
-			continue
-		}
-		if err := handler.Handle(ctx, record.Clone()); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (h *fanoutHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	cloned := make([]slog.Handler, len(h.handlers))
-	for index, handler := range h.handlers {
-		cloned[index] = handler.WithAttrs(attrs)
-	}
-	return &fanoutHandler{handlers: cloned}
-}
-
-func (h *fanoutHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
-		return h
-	}
-	cloned := make([]slog.Handler, len(h.handlers))
-	for index, handler := range h.handlers {
-		cloned[index] = handler.WithGroup(name)
-	}
-	return &fanoutHandler{handlers: cloned}
-}
-
-type sanitizingHandler struct {
-	inner slog.Handler
-}
-
-func newSanitizingHandler(inner slog.Handler) slog.Handler {
-	return &sanitizingHandler{inner: inner}
-}
-
-func (h *sanitizingHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.inner.Enabled(ctx, level)
-}
-
-func (h *sanitizingHandler) Handle(ctx context.Context, record slog.Record) error {
+func (h *redactingHandler) Handle(ctx context.Context, record slog.Record) error {
 	clean := slog.NewRecord(record.Time, record.Level, SanitizeText(record.Message), record.PC)
 	record.Attrs(func(attr slog.Attr) bool {
-		clean.AddAttrs(sanitizeAttr(attr))
+		if h.redactAttrs {
+			clean.AddAttrs(sanitizeAttrRecursive(attr))
+		} else {
+			clean.AddAttrs(attr)
+		}
 		return true
 	})
 	return h.inner.Handle(ctx, clean)
 }
 
-func (h *sanitizingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+func (h *redactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if !h.redactAttrs {
+		return &redactingHandler{inner: h.inner.WithAttrs(attrs), redactAttrs: false}
+	}
 	sanitized := make([]slog.Attr, len(attrs))
 	for index, attr := range attrs {
-		sanitized[index] = sanitizeAttr(attr)
+		sanitized[index] = sanitizeAttrRecursive(attr)
 	}
-	return &sanitizingHandler{inner: h.inner.WithAttrs(sanitized)}
+	return &redactingHandler{inner: h.inner.WithAttrs(sanitized), redactAttrs: true}
 }
 
-func (h *sanitizingHandler) WithGroup(name string) slog.Handler {
-	return &sanitizingHandler{inner: h.inner.WithGroup(name)}
+func (h *redactingHandler) WithGroup(name string) slog.Handler {
+	return &redactingHandler{inner: h.inner.WithGroup(name), redactAttrs: h.redactAttrs}
 }
 
-func sanitizeAttr(attr slog.Attr) slog.Attr {
+func sanitizeAttrRecursive(attr slog.Attr) slog.Attr {
 	resolved := attr.Value.Resolve()
-	if isSensitiveKey(attr.Key) {
-		return slog.String(attr.Key, "[REDACTED]")
-	}
-	switch resolved.Kind() {
-	case slog.KindGroup:
+	if resolved.Kind() == slog.KindGroup {
 		members := resolved.Group()
 		sanitizedMembers := make([]slog.Attr, len(members))
 		for index, member := range members {
-			sanitizedMembers[index] = sanitizeAttr(member)
+			sanitizedMembers[index] = sanitizeAttrRecursive(member)
 		}
 		return slog.Attr{Key: attr.Key, Value: slog.GroupValue(sanitizedMembers...)}
-	case slog.KindString:
-		return slog.String(attr.Key, SanitizeText(resolved.String()))
-	case slog.KindAny:
-		if errValue, ok := resolved.Any().(error); ok {
-			return slog.String(attr.Key, SanitizeText(errValue.Error()))
-		}
-		return slog.Attr{Key: attr.Key, Value: resolved}
-	default:
-		return slog.Attr{Key: attr.Key, Value: resolved}
 	}
+	return ReplaceSensitiveAttr(nil, attr)
 }
 
 func isSensitiveKey(key string) bool {

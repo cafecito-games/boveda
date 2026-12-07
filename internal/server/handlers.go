@@ -905,13 +905,10 @@ func (s *Server) writeError(writer http.ResponseWriter, request *http.Request, e
 	status, code := model.HTTPStatusForError(err)
 	ctx := request.Context()
 	requestID := requestIDFromContext(ctx)
-	route := "unmatched"
+	route, _ := normalizeRoutePattern(request.Method, request.Pattern)
 	actorID := ""
 	if meta := telemetryMetaFromContext(ctx); meta != nil {
 		meta.errorCode = code
-		if meta.route != "" {
-			route = meta.route
-		}
 		actorID = meta.actorID
 	}
 

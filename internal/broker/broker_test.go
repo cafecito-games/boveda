@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cafecito-games/observe/sdk/go/observetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -302,25 +302,12 @@ func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
 func TestBrokerObserveTelemetryAndTracePropagation(t *testing.T) {
 	t.Parallel()
 
+	recorder := observetest.NewServer(t)
+
 	var (
 		mu          sync.Mutex
-		envelopes   []string
 		traceparent string
 	)
-	observeIngest := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		envelopes = append(envelopes, string(body))
-		mu.Unlock()
-		writer.WriteHeader(http.StatusOK)
-		_, _ = writer.Write([]byte(`{"id":"ok"}`))
-	}))
-	defer observeIngest.Close()
-
 	bovedaServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		mu.Lock()
 		traceparent = request.Header.Get("traceparent")
@@ -340,11 +327,11 @@ func TestBrokerObserveTelemetryAndTracePropagation(t *testing.T) {
 
 	tel, err := telemetry.New(config.ObserveConfig{
 		Enabled:       true,
-		Endpoint:      observeIngest.URL,
+		Endpoint:      recorder.URL(),
 		ProjectID:     "boveda-agent",
 		ProjectKey:    "obs_agent_key",
 		FlushInterval: 20 * time.Millisecond,
-	}, telemetry.Options{HTTPClient: observeIngest.Client()})
+	}, telemetry.Options{})
 	require.NoError(t, err)
 
 	var localBuf bytes.Buffer
@@ -371,18 +358,39 @@ func TestBrokerObserveTelemetryAndTracePropagation(t *testing.T) {
 
 	mu.Lock()
 	gotTraceparent := traceparent
-	allWire := strings.Join(envelopes, "\n")
 	mu.Unlock()
 
-	assert.Regexp(t, `^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`, gotTraceparent)
-	assert.Contains(t, allWire, "boveda.agent.auth.operations")
-	assert.Contains(t, allWire, "boveda.agent.auth.duration_ms")
-	assert.Contains(t, allWire, "boveda.agent.sink.writes")
-	assert.Contains(t, allWire, "boveda.agent.token.ttl_seconds")
-	assert.Contains(t, allWire, "broker.login")
-	assert.Contains(t, allWire, "broker updated token via universal auth")
-	assert.NotContains(t, allWire, "bvd_tok_super_secret_broker_token")
-	assert.NotContains(t, allWire, "bvd_sec_super_secret_agent_cred")
+	transactions := recorder.Transactions()
+	require.Len(t, transactions, 1)
+	assert.Equal(t, "broker.login", transactions[0].Name)
+	assert.Equal(t, "00-"+transactions[0].TraceID+"-"+transactions[0].SpanID+"-01", gotTraceparent)
+
+	metricNames := make(map[string]bool)
+	for _, metric := range recorder.Metrics() {
+		metricNames[metric.Name] = true
+	}
+	assert.True(t, metricNames["boveda.agent.auth.operations"])
+	assert.True(t, metricNames["boveda.agent.auth.duration_ms"])
+	assert.True(t, metricNames["boveda.agent.sink.writes"])
+	assert.True(t, metricNames["boveda.agent.token.ttl_seconds"])
+
+	logs := recorder.Logs()
+	require.Len(t, logs, 1)
+	assert.Equal(t, "broker updated token via universal auth", logs[0].Message)
+	assert.Equal(t, transactions[0].TraceID, logs[0].TraceID)
+
+	telemetryDump, err := json.Marshal(struct {
+		Metrics      []observetest.RecordedMetric
+		Logs         []observetest.RecordedLog
+		Transactions []observetest.RecordedTransaction
+	}{
+		Metrics:      recorder.Metrics(),
+		Logs:         logs,
+		Transactions: transactions,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, string(telemetryDump), "bvd_tok_super_secret_broker_token")
+	assert.NotContains(t, string(telemetryDump), "bvd_sec_super_secret_agent_cred")
 	assert.NotContains(t, localBuf.String(), "bvd_tok_super_secret_broker_token")
 	assert.NotContains(t, localBuf.String(), "bvd_sec_super_secret_agent_cred")
 }

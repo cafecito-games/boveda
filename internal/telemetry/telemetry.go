@@ -15,6 +15,7 @@ import (
 	"time"
 
 	observe "github.com/cafecito-games/observe/sdk/go"
+	"github.com/cafecito-games/observe/sdk/go/observehttp"
 
 	"github.com/cafecito-games/boveda/internal/config"
 )
@@ -33,45 +34,25 @@ type Options struct {
 
 // Telemetry coordinates the Observe producer SDK for metrics, structured logging,
 // error capture, and distributed tracing. A nil *Telemetry or disabled instance
-// acts as a safe no-op.
+// uses observe.NewNoop() so every method is a safe no-op.
 type Telemetry struct {
 	client          *observe.Client
+	enabled         bool
 	errorLogger     *slog.Logger
 	metricsInterval time.Duration
 	droppedRecords  atomic.Uint64
 }
 
-// SpanHandle wraps an optional Observe span so callers can instrument paths
-// unconditionally without nil checks when telemetry is disabled.
-type SpanHandle struct {
-	span *observe.Span
-}
-
-// SetAttribute records a structured attribute on the span if telemetry is active.
-func (h SpanHandle) SetAttribute(key string, value any) {
-	if h.span == nil {
-		return
-	}
-	_ = h.span.SetAttribute(key, value)
-}
-
-// End finishes the span with status if telemetry is active.
-func (h SpanHandle) End(status observe.SpanStatus) {
-	if h.span == nil {
-		return
-	}
-	_ = h.span.End(status)
-}
-
-// NewNoop returns a disabled Telemetry instance whose methods are safe no-ops.
+// NewNoop returns a disabled Telemetry instance backed by observe.NewNoop().
 func NewNoop() *Telemetry {
 	return &Telemetry{
+		client:          observe.NewNoop(),
 		metricsInterval: defaultMetricsInterval,
 	}
 }
 
 // New builds a Telemetry provider from cfg. When cfg.Enabled is false, a no-op
-// provider is returned without starting any background worker.
+// provider backed by observe.NewNoop() is returned without starting any worker.
 func New(cfg config.ObserveConfig, options Options) (*Telemetry, error) {
 	cfg.ApplyDefaults()
 	cfg.ResolveEnv()
@@ -85,6 +66,7 @@ func New(cfg config.ObserveConfig, options Options) (*Telemetry, error) {
 	}
 	if !cfg.Enabled {
 		return &Telemetry{
+			client:          observe.NewNoop(),
 			errorLogger:     options.ErrorLogger,
 			metricsInterval: interval,
 		}, nil
@@ -106,6 +88,7 @@ func New(cfg config.ObserveConfig, options Options) (*Telemetry, error) {
 	}
 
 	provider := &Telemetry{
+		enabled:         true,
 		errorLogger:     options.ErrorLogger,
 		metricsInterval: interval,
 	}
@@ -135,13 +118,13 @@ func New(cfg config.ObserveConfig, options Options) (*Telemetry, error) {
 
 // Enabled reports whether Observe export is active.
 func (t *Telemetry) Enabled() bool {
-	return t != nil && t.client != nil
+	return t != nil && t.enabled
 }
 
-// Client returns the underlying Observe SDK client, or nil when disabled.
+// Client returns the underlying Observe SDK client (or observe.NewNoop() if nil).
 func (t *Telemetry) Client() *observe.Client {
-	if t == nil {
-		return nil
+	if t == nil || t.client == nil {
+		return observe.NewNoop()
 	}
 	return t.client
 }
@@ -156,10 +139,7 @@ func (t *Telemetry) MetricsInterval() time.Duration {
 
 // Stats returns the Observe client delivery counters, or zero when disabled.
 func (t *Telemetry) Stats() observe.Stats {
-	if !t.Enabled() {
-		return observe.Stats{}
-	}
-	return t.client.Stats()
+	return t.Client().Stats()
 }
 
 // DroppedRecords returns the count of producer-side calls rejected locally
@@ -173,46 +153,22 @@ func (t *Telemetry) DroppedRecords() uint64 {
 
 // RecordCounter emits an integral counter metric sample.
 func (t *Telemetry) RecordCounter(ctx context.Context, name string, value int64, attributes observe.Attributes) {
-	if !t.Enabled() {
-		return
-	}
-	err := t.client.RecordMetric(ctx, observe.Metric{
-		Name:       name,
-		Type:       observe.MetricCounter,
-		Value:      float64(value),
-		Attributes: attributes,
-	})
-	t.noteProducerError(err)
+	t.noteProducerError(t.Client().RecordCounter(ctx, name, value, attributes))
 }
 
 // RecordGauge emits a point-in-time gauge metric sample.
 func (t *Telemetry) RecordGauge(ctx context.Context, name string, value float64, unit string, attributes observe.Attributes) {
-	if !t.Enabled() {
-		return
-	}
-	err := t.client.RecordMetric(ctx, observe.Metric{
-		Name:       name,
-		Type:       observe.MetricGauge,
-		Value:      value,
-		Unit:       unit,
-		Attributes: attributes,
-	})
-	t.noteProducerError(err)
+	t.noteProducerError(t.Client().RecordGauge(ctx, name, value, unit, attributes))
 }
 
-// RecordDistribution emits a sampled distribution metric (such as latency or byte size).
+// RecordDistribution emits a sampled distribution metric.
 func (t *Telemetry) RecordDistribution(ctx context.Context, name string, value float64, unit string, attributes observe.Attributes) {
-	if !t.Enabled() {
-		return
-	}
-	err := t.client.RecordMetric(ctx, observe.Metric{
-		Name:       name,
-		Type:       observe.MetricDistribution,
-		Value:      value,
-		Unit:       unit,
-		Attributes: attributes,
-	})
-	t.noteProducerError(err)
+	t.noteProducerError(t.Client().RecordDistribution(ctx, name, value, unit, attributes))
+}
+
+// RecordDuration emits a millisecond distribution metric sample for duration.
+func (t *Telemetry) RecordDuration(ctx context.Context, name string, duration time.Duration, attributes observe.Attributes) {
+	t.noteProducerError(t.Client().RecordDuration(ctx, name, duration, attributes))
 }
 
 // CaptureError captures a sanitized exception event into Observe.
@@ -220,8 +176,7 @@ func (t *Telemetry) CaptureError(ctx context.Context, cause error, tags map[stri
 	if !t.Enabled() || cause == nil {
 		return
 	}
-	sanitizedCause := sanitizeError(cause)
-	_, err := t.client.CaptureError(ctx, sanitizedCause, observe.EventOptions{
+	_, err := t.Client().CaptureError(ctx, sanitizeError(cause), observe.EventOptions{
 		Level:  observe.LogError,
 		Tags:   tags,
 		UserID: userID,
@@ -229,21 +184,19 @@ func (t *Telemetry) CaptureError(ctx context.Context, cause error, tags map[stri
 	t.noteProducerError(err)
 }
 
-// StartSpan starts a root or child span when telemetry is enabled.
-func (t *Telemetry) StartSpan(ctx context.Context, name, operation string, attributes observe.Attributes) (context.Context, SpanHandle) {
-	if !t.Enabled() {
-		return ctx, SpanHandle{}
-	}
-	spanCtx, span, err := t.client.StartSpan(ctx, observe.SpanOptions{
+// StartSpan starts a root or child span. When telemetry is disabled, the
+// returned *observe.Span is nil (whose methods are safe no-ops).
+func (t *Telemetry) StartSpan(ctx context.Context, name, operation string, attributes observe.Attributes) (context.Context, *observe.Span) {
+	spanCtx, span, err := t.Client().StartSpan(ctx, observe.SpanOptions{
 		Name:       name,
 		Operation:  operation,
 		Attributes: attributes,
 	})
 	if err != nil {
 		t.noteProducerError(err)
-		return ctx, SpanHandle{}
+		return ctx, nil
 	}
-	return spanCtx, SpanHandle{span: span}
+	return spanCtx, span
 }
 
 // ExtractHTTP extracts an inbound W3C traceparent header when valid, failing closed
@@ -259,54 +212,26 @@ func (t *Telemetry) ExtractHTTP(ctx context.Context, header http.Header) context
 	return extracted
 }
 
-// InjectHTTP writes the active span's W3C traceparent header onto outbound requests.
-func (t *Telemetry) InjectHTTP(ctx context.Context, header http.Header) {
-	if !t.Enabled() || header == nil {
-		return
-	}
-	_ = observe.InjectHTTP(ctx, header)
-}
-
 // WrapHTTPTransport returns an http.RoundTripper that propagates active Observe
 // traces onto outbound HTTP requests via W3C traceparent.
 func (t *Telemetry) WrapHTTPTransport(base http.RoundTripper) http.RoundTripper {
-	if base == nil {
-		base = http.DefaultTransport
-	}
 	if !t.Enabled() {
+		if base == nil {
+			return http.DefaultTransport
+		}
 		return base
 	}
-	return &traceInjectTransport{
-		base:      base,
-		telemetry: t,
-	}
-}
-
-type traceInjectTransport struct {
-	base      http.RoundTripper
-	telemetry *Telemetry
-}
-
-func (rt *traceInjectTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	cloned := request.Clone(request.Context())
-	rt.telemetry.InjectHTTP(cloned.Context(), cloned.Header)
-	return rt.base.RoundTrip(cloned)
+	return observehttp.WrapTransport(base)
 }
 
 // Flush waits for all telemetry accepted before this call to be delivered.
 func (t *Telemetry) Flush(ctx context.Context) error {
-	if !t.Enabled() {
-		return nil
-	}
-	return t.client.Flush(ctx)
+	return t.Client().Flush(ctx)
 }
 
 // Shutdown stops accepting new telemetry and flushes queued records to Observe.
 func (t *Telemetry) Shutdown(ctx context.Context) error {
-	if !t.Enabled() {
-		return nil
-	}
-	return t.client.Shutdown(ctx)
+	return t.Client().Shutdown(ctx)
 }
 
 // SpanStatusForHTTP maps an HTTP response status code and request context error
@@ -329,13 +254,13 @@ func SpanStatusForHTTP(statusCode int, ctxErr error) observe.SpanStatus {
 }
 
 func (t *Telemetry) handleAsyncError(err error) {
-	if t.errorLogger != nil && err != nil {
+	if t != nil && t.errorLogger != nil && err != nil {
 		t.errorLogger.Warn("observe telemetry delivery failed", slog.String("error", SanitizeText(err.Error())))
 	}
 }
 
 func (t *Telemetry) noteProducerError(err error) {
-	if err == nil {
+	if err == nil || t == nil {
 		return
 	}
 	t.droppedRecords.Add(1)

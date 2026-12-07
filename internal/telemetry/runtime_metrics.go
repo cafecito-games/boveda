@@ -7,6 +7,8 @@ import (
 	"context"
 	"runtime"
 	"time"
+
+	observe "github.com/cafecito-games/observe/sdk/go"
 )
 
 // StartMetricsLoop launches a background goroutine that periodically emits Go
@@ -50,7 +52,7 @@ func (t *Telemetry) emitRuntimeMetrics(ctx context.Context) {
 	runtime.ReadMemStats(&memStats)
 
 	t.RecordGauge(ctx, "boveda.runtime.goroutines", float64(runtime.NumGoroutine()), "", nil)
-	t.RecordGauge(ctx, "boveda.runtime.memory.alloc_bytes", float64(memStats.Alloc), "byte", nil)
-	t.RecordGauge(ctx, "boveda.runtime.memory.sys_bytes", float64(memStats.Sys), "byte", nil)
-	t.RecordGauge(ctx, "boveda.runtime.gc.pause_total_ms", float64(memStats.PauseTotalNs)/float64(time.Millisecond), "millisecond", nil)
+	t.RecordGauge(ctx, "boveda.runtime.memory.alloc_bytes", float64(memStats.Alloc), observe.UnitByte, nil)
+	t.RecordGauge(ctx, "boveda.runtime.memory.sys_bytes", float64(memStats.Sys), observe.UnitByte, nil)
+	t.RecordGauge(ctx, "boveda.runtime.gc.pause_total_ms", float64(memStats.PauseTotalNs)/float64(time.Millisecond), observe.UnitMillisecond, nil)
 }

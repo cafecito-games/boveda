@@ -386,7 +386,7 @@ observe:
 			{
 				name:      "missing endpoint",
 				observe:   config.ObserveConfig{Enabled: true, ProjectID: "1", ProjectKey: "k"},
-				expectErr: "observe.endpoint",
+				expectErr: "Endpoint",
 			},
 			{
 				name:      "endpoint with userinfo",
@@ -406,17 +406,17 @@ observe:
 			{
 				name:      "missing project id",
 				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectKey: "k"},
-				expectErr: "observe.project_id",
+				expectErr: "ProjectID",
 			},
 			{
 				name:      "invalid project id with slash",
 				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectID: "a/b", ProjectKey: "k"},
-				expectErr: "observe.project_id",
+				expectErr: "ProjectID",
 			},
 			{
 				name:      "missing project key",
 				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectID: "1"},
-				expectErr: "observe.project_key",
+				expectErr: "ProjectKey",
 			},
 			{
 				name:      "invalid log level",

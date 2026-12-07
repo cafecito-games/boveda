@@ -49,7 +49,7 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	})
 	rekeyStatus := observe.SpanStatusInternalError
 	defer func() {
-		span.End(rekeyStatus)
+		_ = span.End(rekeyStatus)
 	}()
 
 	newKEK, err := config.DecodeMasterKey(request.NewKEK)
@@ -120,8 +120,8 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	completedAt := v.currentTime().UTC()
 
 	rekeyStatus = observe.SpanStatusOK
-	span.SetAttribute("rewrapped_count", int64(rewrappedCount))
-	v.telemetry.RecordDistribution(ctx, "boveda.vault.rekey.duration_ms", float64(time.Since(started))/float64(time.Millisecond), "millisecond", observe.Attributes{
+	_ = span.SetAttribute("rewrapped_count", int64(rewrappedCount))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.rekey.duration_ms", time.Since(started), observe.Attributes{
 		"rewrap_all": request.RewrapAll,
 	})
 	if rewrappedCount > 0 {
@@ -150,7 +150,7 @@ func (v *Vault) ExportBackup(ctx context.Context, caller *Caller) ([]byte, error
 	ctx, span := v.telemetry.StartSpan(ctx, "vault.backup_export", "vault", nil)
 	exportStatus := observe.SpanStatusInternalError
 	defer func() {
-		span.End(exportStatus)
+		_ = span.End(exportStatus)
 	}()
 
 	v.mu.RLock()
@@ -199,12 +199,12 @@ func (v *Vault) ExportBackup(ctx context.Context, caller *Caller) ([]byte, error
 	}
 
 	exportStatus = observe.SpanStatusOK
-	span.SetAttribute("object_count", int64(len(objects)))
-	span.SetAttribute("backup_bytes", int64(len(sealed)))
-	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.duration_ms", float64(time.Since(started))/float64(time.Millisecond), "millisecond", observe.Attributes{
+	_ = span.SetAttribute("object_count", int64(len(objects)))
+	_ = span.SetAttribute("backup_bytes", int64(len(sealed)))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.backup.duration_ms", time.Since(started), observe.Attributes{
 		"operation": "export",
 	})
-	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(sealed)), "byte", observe.Attributes{
+	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(sealed)), observe.UnitByte, observe.Attributes{
 		"operation": "export",
 	})
 	v.recordCallerAudit(ctx, caller, "admin.backup", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(objects)))
@@ -229,7 +229,7 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 	})
 	restoreStatus := observe.SpanStatusInternalError
 	defer func() {
-		span.End(restoreStatus)
+		_ = span.End(restoreStatus)
 	}()
 
 	v.mu.Lock()
@@ -304,11 +304,11 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 	v.revocations = revocations
 
 	restoreStatus = observe.SpanStatusOK
-	span.SetAttribute("object_count", int64(len(snapshot.Objects)))
-	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.duration_ms", float64(time.Since(started))/float64(time.Millisecond), "millisecond", observe.Attributes{
+	_ = span.SetAttribute("object_count", int64(len(snapshot.Objects)))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.backup.duration_ms", time.Since(started), observe.Attributes{
 		"operation": "restore",
 	})
-	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(bundle)), "byte", observe.Attributes{
+	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(bundle)), observe.UnitByte, observe.Attributes{
 		"operation": "restore",
 	})
 	v.recordCallerAudit(ctx, caller, "admin.restore", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(snapshot.Objects)))

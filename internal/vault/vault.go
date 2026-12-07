@@ -214,13 +214,14 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		"storage.driver": store.Driver(),
 	})
 	if err := vaultInstance.hydrateLocked(hydrateCtx); err != nil {
-		hydrateSpan.End(observe.SpanStatusInternalError)
+		_ = hydrateSpan.End(observe.SpanStatusInternalError)
 		auditCancel()
 		return nil, fmt.Errorf("hydrate vault: %w", err)
 	}
-	hydrateDurationMs := float64(time.Since(hydrateStart)) / float64(time.Millisecond)
-	hydrateSpan.End(observe.SpanStatusOK)
-	vaultInstance.telemetry.RecordDistribution(ctx, "boveda.vault.hydration.duration_ms", hydrateDurationMs, "millisecond", observe.Attributes{
+	hydrateElapsed := time.Since(hydrateStart)
+	hydrateDurationMs := float64(hydrateElapsed) / float64(time.Millisecond)
+	_ = hydrateSpan.End(observe.SpanStatusOK)
+	vaultInstance.telemetry.RecordDuration(ctx, "boveda.vault.hydration.duration_ms", hydrateElapsed, observe.Attributes{
 		"driver": store.Driver(),
 	})
 	if vaultInstance.logger != nil {
@@ -341,7 +342,7 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.authenticate_bearer", "auth", observe.Attributes{
 		"listener": string(listener),
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	token := strings.TrimSpace(rawToken)
 	if token == "" {
@@ -433,7 +434,7 @@ func (v *Vault) AuthenticateTailscale(ctx context.Context, request *http.Request
 	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.authenticate_tailscale", "auth", observe.Attributes{
 		"listener": string(listener),
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	if listener != model.ListenerAdmin {
 		v.recordAuthMetric(spanCtx, "tailscale_whois", listener, "denied", 0)
@@ -499,7 +500,7 @@ func (v *Vault) LoginUniversal(
 	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.login_universal", "auth", observe.Attributes{
 		"listener": string(listener),
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	clientID := strings.TrimSpace(request.ClientID)
 	if clientID == "" || request.ClientSecret == "" {
@@ -600,7 +601,7 @@ func (v *Vault) LoginOIDC(
 	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.login_oidc", "auth", observe.Attributes{
 		"listener": string(listener),
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	identityID := strings.TrimSpace(request.IdentityID)
 	rawJWT := strings.TrimSpace(request.JWT)
@@ -646,7 +647,7 @@ func (v *Vault) LoginOIDC(
 	})
 	_, _, failureDetail, err := v.oidcVerifier.VerifyJWT(verifyCtx, *identityCopy.OIDC, rawJWT)
 	if err != nil {
-		verifySpan.End(observe.SpanStatusInvalidArgument)
+		_ = verifySpan.End(observe.SpanStatusInvalidArgument)
 		detail := failureDetail
 		if detail == "" {
 			detail = err.Error()
@@ -655,7 +656,7 @@ func (v *Vault) LoginOIDC(
 		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", detail)
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
-	verifySpan.End(observe.SpanStatusOK)
+	_ = verifySpan.End(observe.SpanStatusOK)
 
 	token, claims, err := signer.IssueForIdentity(identityCopy, "oidc", listener, v.config.Auth.DefaultTokenTTL, v.config.Auth.DefaultMaxTTL)
 	if err != nil {

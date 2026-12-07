@@ -1,7 +1,7 @@
 github.com/aymanbagabas/go-osc52/v2 v2.0.1 h1:HwpRHbFMcZLEVr42D4p7XBqjyuxQH5SMiErDT4WkJ2k=
 github.com/aymanbagabas/go-osc52/v2 v2.0.1/go.mod h1:uYgXzlJ7ZpABp8OJ+exZzJJhRNQ2ASbcXHWsFqH8hp8=
-github.com/cafecito-games/observe/sdk/go v0.0.0-20261207210210-ce70576cfbc6 h1:CJyy/QFq7IawVAeSf9wcP4OQQhXWVVM8s2MFgiufP+8=
-github.com/cafecito-games/observe/sdk/go v0.0.0-20261207210210-ce70576cfbc6/go.mod h1:tSlLGE+ptFckT3W1YTTtQWlFbge9nTgrSFnN2/4rQXg=
+github.com/cafecito-games/observe/sdk/go v0.2.0 h1:Y/Q4ZaSsobvfkqs7q7TdzOtP5NH+hJ+knfYno9r7NM8=
+github.com/cafecito-games/observe/sdk/go v0.2.0/go.mod h1:tSlLGE+ptFckT3W1YTTtQWlFbge9nTgrSFnN2/4rQXg=
 github.com/charmbracelet/bubbletea v1.3.11 h1:WwUn0joW0ZisQUYyXsBHcl2LJTOzq9vSevGgDLe0KXk=
 github.com/charmbracelet/bubbletea v1.3.11/go.mod h1:TiVTK59qKm3OEDVl4ZlLSU5wPe+y/7qLi0b++1R95jk=
 github.com/charmbracelet/colorprofile v0.2.3-0.20250311203215-f60798e515dc h1:4pZI35227imm7yK2bGPcfpFEmuY1gc2YSTShr4iJBfs=

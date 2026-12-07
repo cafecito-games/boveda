@@ -52,17 +52,17 @@ func (s *instrumentedStore) Get(ctx context.Context, key string) ([]byte, error)
 	})
 
 	data, err := s.inner.Get(spanCtx, key)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	result, spanStatus := classifyStorageOutcome(err)
 	if err == nil {
-		span.SetAttribute("storage.bytes", int64(len(data)))
-		s.telemetry.RecordDistribution(spanCtx, "boveda.storage.bytes", float64(len(data)), "byte", observe.Attributes{
+		_ = span.SetAttribute("storage.bytes", int64(len(data)))
+		s.telemetry.RecordDistribution(spanCtx, "boveda.storage.bytes", float64(len(data)), observe.UnitByte, observe.Attributes{
 			"driver":    s.inner.Driver(),
 			"operation": "get",
 			"category":  category,
 		})
 	}
-	s.finishOperation(spanCtx, span, "get", category, result, spanStatus, durationMs, err)
+	s.finishOperation(spanCtx, span, "get", category, result, spanStatus, elapsed, err)
 	return data, err
 }
 
@@ -76,16 +76,16 @@ func (s *instrumentedStore) Put(ctx context.Context, key string, data []byte, co
 	})
 
 	err := s.inner.Put(spanCtx, key, data, contentType)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	result, spanStatus := classifyStorageOutcome(err)
 	if err == nil {
-		s.telemetry.RecordDistribution(spanCtx, "boveda.storage.bytes", float64(len(data)), "byte", observe.Attributes{
+		s.telemetry.RecordDistribution(spanCtx, "boveda.storage.bytes", float64(len(data)), observe.UnitByte, observe.Attributes{
 			"driver":    s.inner.Driver(),
 			"operation": "put",
 			"category":  category,
 		})
 	}
-	s.finishOperation(spanCtx, span, "put", category, result, spanStatus, durationMs, err)
+	s.finishOperation(spanCtx, span, "put", category, result, spanStatus, elapsed, err)
 	return err
 }
 
@@ -98,9 +98,9 @@ func (s *instrumentedStore) Delete(ctx context.Context, key string) error {
 	})
 
 	err := s.inner.Delete(spanCtx, key)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	result, spanStatus := classifyStorageOutcome(err)
-	s.finishOperation(spanCtx, span, "delete", category, result, spanStatus, durationMs, err)
+	s.finishOperation(spanCtx, span, "delete", category, result, spanStatus, elapsed, err)
 	return err
 }
 
@@ -113,12 +113,12 @@ func (s *instrumentedStore) List(ctx context.Context, prefix string) ([]storage.
 	})
 
 	objects, err := s.inner.List(spanCtx, prefix)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	result, spanStatus := classifyStorageOutcome(err)
 	if err == nil {
-		span.SetAttribute("storage.object_count", int64(len(objects)))
+		_ = span.SetAttribute("storage.object_count", int64(len(objects)))
 	}
-	s.finishOperation(spanCtx, span, "list", category, result, spanStatus, durationMs, err)
+	s.finishOperation(spanCtx, span, "list", category, result, spanStatus, elapsed, err)
 	return objects, err
 }
 
@@ -129,25 +129,25 @@ func (s *instrumentedStore) Ping(ctx context.Context) error {
 	})
 
 	err := s.inner.Ping(spanCtx)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	result, spanStatus := classifyStorageOutcome(err)
-	s.finishOperation(spanCtx, span, "ping", "health", result, spanStatus, durationMs, err)
+	s.finishOperation(spanCtx, span, "ping", "health", result, spanStatus, elapsed, err)
 	return err
 }
 
 func (s *instrumentedStore) finishOperation(
 	ctx context.Context,
-	span SpanHandle,
+	span *observe.Span,
 	operation string,
 	category string,
 	result string,
 	spanStatus observe.SpanStatus,
-	durationMs float64,
+	elapsed time.Duration,
 	err error,
 ) {
 	driver := s.inner.Driver()
-	span.SetAttribute("storage.result", result)
-	span.End(spanStatus)
+	_ = span.SetAttribute("storage.result", result)
+	_ = span.End(spanStatus)
 
 	s.telemetry.RecordCounter(ctx, "boveda.storage.operations", 1, observe.Attributes{
 		"driver":    driver,
@@ -155,7 +155,7 @@ func (s *instrumentedStore) finishOperation(
 		"category":  category,
 		"result":    result,
 	})
-	s.telemetry.RecordDistribution(ctx, "boveda.storage.operation.duration_ms", durationMs, "millisecond", observe.Attributes{
+	s.telemetry.RecordDuration(ctx, "boveda.storage.operation.duration_ms", elapsed, observe.Attributes{
 		"driver":    driver,
 		"operation": operation,
 		"result":    result,
@@ -167,7 +167,7 @@ func (s *instrumentedStore) finishOperation(
 				slog.String("driver", driver),
 				slog.String("operation", operation),
 				slog.String("category", category),
-				slog.Float64("duration_ms", durationMs),
+				slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
 				slog.String("error", SanitizeText(err.Error())),
 			)
 		}

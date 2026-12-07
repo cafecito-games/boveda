@@ -638,7 +638,7 @@ func (v *Vault) ListSecrets(
 		"recursive":      recursive,
 		"include_values": includeValues,
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.RLock()
 	project, exists := v.projects[projectSlug]
@@ -745,7 +745,7 @@ func (v *Vault) GetSecret(
 		"project":     projectSlug,
 		"environment": environmentSlug,
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	targetVersion := 0
 	trimmedVersion := strings.TrimSpace(versionSpec)
@@ -824,7 +824,7 @@ func (v *Vault) PutSecret(
 		"project":     projectSlug,
 		"environment": environmentSlug,
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	rawBytes, err := model.DecodeSecretBytes(request.Value, request.Encoding)
 	if err != nil {
@@ -959,7 +959,7 @@ func (v *Vault) DeleteSecret(
 		"project":     projectSlug,
 		"environment": environmentSlug,
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -1092,7 +1092,7 @@ func (v *Vault) RollbackSecret(
 		"project":     projectSlug,
 		"environment": environmentSlug,
 	})
-	defer span.End(observe.SpanStatusOK)
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()

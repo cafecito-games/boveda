@@ -67,7 +67,7 @@ func (v *Vault) CollectMetrics(ctx context.Context, tel *telemetry.Telemetry) {
 		})
 	}
 	tel.RecordGauge(ctx, "boveda.vault.revoked_tokens", float64(revokedTokenCount), "", nil)
-	tel.RecordGauge(ctx, "boveda.vault.uptime_seconds", uptimeSeconds, "second", nil)
+	tel.RecordGauge(ctx, "boveda.vault.uptime_seconds", uptimeSeconds, observe.UnitSecond, nil)
 	tel.RecordGauge(ctx, "boveda.audit.buffered_events", float64(bufferedAudit), "", nil)
 	tel.RecordGauge(ctx, "boveda.audit.ring_events", float64(ringAudit), "", nil)
 }
@@ -80,14 +80,14 @@ func (v *Vault) attachAuditHooks() {
 			if err != nil {
 				result = "error"
 			}
-			v.telemetry.RecordDistribution(ctx, "boveda.audit.flush.duration_ms", durationMs, "millisecond", observe.Attributes{
+			v.telemetry.RecordDuration(ctx, "boveda.audit.flush.duration_ms", duration, observe.Attributes{
 				"result": result,
 			})
 			v.telemetry.RecordCounter(ctx, "boveda.audit.flush.events", int64(eventCount), observe.Attributes{
 				"result": result,
 			})
 			if err == nil {
-				v.telemetry.RecordDistribution(ctx, "boveda.audit.flush.bytes", float64(compressedBytes), "byte", nil)
+				v.telemetry.RecordDistribution(ctx, "boveda.audit.flush.bytes", float64(compressedBytes), observe.UnitByte, nil)
 				if v.logger != nil {
 					v.logger.DebugContext(ctx, "audit batch archived",
 						slog.Int("events", eventCount),
@@ -194,12 +194,6 @@ func (v *Vault) recordAuthMetric(ctx context.Context, method string, listener mo
 	}
 	v.telemetry.RecordCounter(ctx, "boveda.auth.attempts", 1, attrs)
 	if duration > 0 {
-		v.telemetry.RecordDistribution(
-			ctx,
-			"boveda.auth.login.duration_ms",
-			float64(duration)/float64(time.Millisecond),
-			"millisecond",
-			attrs,
-		)
+		v.telemetry.RecordDuration(ctx, "boveda.auth.login.duration_ms", duration, attrs)
 	}
 }

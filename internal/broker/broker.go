@@ -238,31 +238,31 @@ func (b *Broker) loginAndWrite(ctx context.Context) (client.TokenResponse, error
 	spanCtx, span := b.telemetry.StartSpan(ctx, "broker.login", "agent.auth", nil)
 	spanStatus := observe.SpanStatusInternalError
 	defer func() {
-		span.End(spanStatus)
+		_ = span.End(spanStatus)
 	}()
 
 	token, err := b.client.LoginUniversal(spanCtx, b.config.ClientID, b.config.ClientSecret)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	if err != nil {
-		b.recordAuthOperation(spanCtx, "login", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "login", "error", elapsed)
 		b.telemetry.CaptureError(spanCtx, err, map[string]string{"component": "broker", "operation": "login"}, b.config.ClientID)
 		return client.TokenResponse{}, fmt.Errorf("universal auth login: %w", err)
 	}
 	if strings.TrimSpace(token.AccessToken) == "" {
 		emptyErr := errors.New("universal auth login: empty access token in response")
-		b.recordAuthOperation(spanCtx, "login", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "login", "error", elapsed)
 		b.telemetry.CaptureError(spanCtx, emptyErr, map[string]string{"component": "broker", "operation": "login"}, b.config.ClientID)
 		return client.TokenResponse{}, emptyErr
 	}
 
 	b.client.SetToken(token.AccessToken)
 	if err := b.writeSinkAtomic(spanCtx, token.AccessToken); err != nil {
-		b.recordAuthOperation(spanCtx, "login", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "login", "error", elapsed)
 		return client.TokenResponse{}, err
 	}
 
 	spanStatus = observe.SpanStatusOK
-	b.recordAuthOperation(spanCtx, "login", "ok", durationMs)
+	b.recordAuthOperation(spanCtx, "login", "ok", elapsed)
 	b.recordTokenTTL(spanCtx, token)
 	b.logger.InfoContext(spanCtx, "broker updated token via universal auth",
 		"identity_id", token.IdentityID,
@@ -279,37 +279,37 @@ func (b *Broker) renewAndWrite(ctx context.Context, current client.TokenResponse
 	spanCtx, span := b.telemetry.StartSpan(ctx, "broker.renew", "agent.auth", nil)
 	spanStatus := observe.SpanStatusInternalError
 	defer func() {
-		span.End(spanStatus)
+		_ = span.End(spanStatus)
 	}()
 
 	renewed, err := b.client.RenewToken(spanCtx)
-	durationMs := float64(time.Since(started)) / float64(time.Millisecond)
+	elapsed := time.Since(started)
 	if err != nil {
-		b.recordAuthOperation(spanCtx, "renew", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "renew", "error", elapsed)
 		b.telemetry.CaptureError(spanCtx, err, map[string]string{"component": "broker", "operation": "renew"}, b.config.ClientID)
 		return client.TokenResponse{}, fmt.Errorf("renew token: %w", err)
 	}
 	if strings.TrimSpace(renewed.AccessToken) == "" {
 		emptyErr := errors.New("renew token: empty access token in response")
-		b.recordAuthOperation(spanCtx, "renew", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "renew", "error", elapsed)
 		b.telemetry.CaptureError(spanCtx, emptyErr, map[string]string{"component": "broker", "operation": "renew"}, b.config.ClientID)
 		return client.TokenResponse{}, emptyErr
 	}
 	if !current.ExpiresAt.IsZero() && !renewed.ExpiresAt.After(current.ExpiresAt) {
 		staleErr := errors.New("renew token: expiry did not advance")
-		b.recordAuthOperation(spanCtx, "renew", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "renew", "error", elapsed)
 		b.telemetry.CaptureError(spanCtx, staleErr, map[string]string{"component": "broker", "operation": "renew"}, b.config.ClientID)
 		return client.TokenResponse{}, staleErr
 	}
 
 	b.client.SetToken(renewed.AccessToken)
 	if err := b.writeSinkAtomic(spanCtx, renewed.AccessToken); err != nil {
-		b.recordAuthOperation(spanCtx, "renew", "error", durationMs)
+		b.recordAuthOperation(spanCtx, "renew", "error", elapsed)
 		return client.TokenResponse{}, err
 	}
 
 	spanStatus = observe.SpanStatusOK
-	b.recordAuthOperation(spanCtx, "renew", "ok", durationMs)
+	b.recordAuthOperation(spanCtx, "renew", "ok", elapsed)
 	b.recordTokenTTL(spanCtx, renewed)
 	b.logger.InfoContext(spanCtx, "broker renewed token",
 		"identity_id", renewed.IdentityID,
@@ -321,13 +321,13 @@ func (b *Broker) renewAndWrite(ctx context.Context, current client.TokenResponse
 	return renewed, nil
 }
 
-func (b *Broker) recordAuthOperation(ctx context.Context, operation, outcome string, durationMs float64) {
+func (b *Broker) recordAuthOperation(ctx context.Context, operation, outcome string, elapsed time.Duration) {
 	attrs := observe.Attributes{
 		"operation": operation,
 		"outcome":   outcome,
 	}
 	b.telemetry.RecordCounter(ctx, "boveda.agent.auth.operations", 1, attrs)
-	b.telemetry.RecordDistribution(ctx, "boveda.agent.auth.duration_ms", durationMs, "millisecond", attrs)
+	b.telemetry.RecordDuration(ctx, "boveda.agent.auth.duration_ms", elapsed, attrs)
 }
 
 func (b *Broker) recordTokenTTL(ctx context.Context, token client.TokenResponse) {
@@ -335,7 +335,7 @@ func (b *Broker) recordTokenTTL(ctx context.Context, token client.TokenResponse)
 		return
 	}
 	remainingSeconds := max(token.ExpiresAt.Sub(b.clock()).Seconds(), 0)
-	b.telemetry.RecordGauge(ctx, "boveda.agent.token.ttl_seconds", remainingSeconds, "second", nil)
+	b.telemetry.RecordGauge(ctx, "boveda.agent.token.ttl_seconds", remainingSeconds, observe.UnitSecond, nil)
 }
 
 func (b *Broker) shouldRelogin(now time.Time, token client.TokenResponse) bool {

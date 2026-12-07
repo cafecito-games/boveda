@@ -7,15 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/cafecito-games/observe/sdk/go/observetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,23 +31,7 @@ import (
 func TestEndToEndObserveTelemetryAndRedaction(t *testing.T) {
 	t.Parallel()
 
-	var (
-		mu        sync.Mutex
-		envelopes []string
-	)
-	observeIngest := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		envelopes = append(envelopes, string(body))
-		mu.Unlock()
-		writer.WriteHeader(http.StatusOK)
-		_, _ = writer.Write([]byte(`{"id":"ok"}`))
-	}))
-	defer observeIngest.Close()
+	recorder := observetest.NewServer(t)
 
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -78,7 +63,7 @@ func TestEndToEndObserveTelemetryAndRedaction(t *testing.T) {
 		},
 		Observe: config.ObserveConfig{
 			Enabled:       true,
-			Endpoint:      observeIngest.URL,
+			Endpoint:      recorder.URL(),
 			ProjectID:     "boveda",
 			ProjectKey:    "obs_pub_secret_key",
 			Service:       "boveda",
@@ -93,7 +78,6 @@ func TestEndToEndObserveTelemetryAndRedaction(t *testing.T) {
 	localHandler := slog.NewJSONHandler(&localLogs, &slog.HandlerOptions{Level: slog.LevelDebug})
 
 	tel, err := telemetry.New(cfg.Observe, telemetry.Options{
-		HTTPClient:  observeIngest.Client(),
 		ErrorLogger: slog.New(localHandler),
 	})
 	require.NoError(t, err)
@@ -198,36 +182,71 @@ func TestEndToEndObserveTelemetryAndRedaction(t *testing.T) {
 	assert.Positive(t, stats.Sent)
 	assert.Zero(t, stats.Failed)
 
-	mu.Lock()
-	allWire := strings.Join(envelopes, "\n")
-	mu.Unlock()
+	// Verify typed metrics across all subsystems
+	metrics := recorder.Metrics()
+	metricNames := make(map[string]bool, len(metrics))
+	for _, metric := range metrics {
+		metricNames[metric.Name] = true
+	}
+	for _, expectedMetric := range []string{
+		"boveda.http.requests",
+		"boveda.http.request.duration_ms",
+		"boveda.http.requests_in_flight",
+		"boveda.http.response_bytes",
+		"boveda.storage.operations",
+		"boveda.storage.operation.duration_ms",
+		"boveda.auth.attempts",
+		"boveda.auth.tokens.issued",
+		"boveda.policy.evaluations",
+		"boveda.vault.operations",
+		"boveda.vault.hydration.duration_ms",
+		"boveda.vault.projects",
+		"boveda.vault.secrets",
+		"boveda.audit.flush.events",
+	} {
+		assert.True(t, metricNames[expectedMetric], "missing metric %q", expectedMetric)
+	}
 
-	// Verify key metrics across all subsystems
-	assert.Contains(t, allWire, "boveda.http.requests")
-	assert.Contains(t, allWire, "boveda.http.request.duration_ms")
-	assert.Contains(t, allWire, "boveda.http.requests_in_flight")
-	assert.Contains(t, allWire, "boveda.http.response_bytes")
-	assert.Contains(t, allWire, "boveda.storage.operations")
-	assert.Contains(t, allWire, "boveda.storage.operation.duration_ms")
-	assert.Contains(t, allWire, "boveda.auth.attempts")
-	assert.Contains(t, allWire, "boveda.auth.tokens.issued")
-	assert.Contains(t, allWire, "boveda.policy.evaluations")
-	assert.Contains(t, allWire, "boveda.vault.operations")
-	assert.Contains(t, allWire, "boveda.vault.hydration.duration_ms")
-	assert.Contains(t, allWire, "boveda.vault.projects")
-	assert.Contains(t, allWire, "boveda.vault.secrets")
-	assert.Contains(t, allWire, "boveda.audit.flush.events")
+	// Verify typed structured logs
+	logs := recorder.Logs()
+	logMessages := make(map[string]bool, len(logs))
+	for _, entry := range logs {
+		logMessages[entry.Message] = true
+	}
+	assert.True(t, logMessages["http request"])
+	assert.True(t, logMessages["vault audit event"])
+	assert.True(t, logMessages["vault hydrated"])
 
-	// Verify structured logs & inbound W3C trace propagation
-	assert.Contains(t, allWire, "http request")
-	assert.Contains(t, allWire, "vault audit event")
-	assert.Contains(t, allWire, "vault hydrated")
-	assert.Contains(t, allWire, inboundTraceID)
-	assert.Contains(t, allWire, "/v1/projects/{project}/envs/{env}/secrets/{name}")
+	// Verify typed transactions: inbound W3C traceparent propagation and low-cardinality route naming via Span.SetName
+	transactions := recorder.Transactions()
+	foundPropagatedLogin := false
+	foundSecretPutRoute := false
+	for _, tx := range transactions {
+		if tx.TraceID == inboundTraceID && tx.Name == "POST /v1/auth/universal/login" {
+			foundPropagatedLogin = true
+		}
+		if tx.Name == "PUT /v1/projects/{project}/envs/{env}/secrets/{name}" {
+			foundSecretPutRoute = true
+		}
+	}
+	assert.True(t, foundPropagatedLogin, "expected login transaction to join inbound traceparent %q", inboundTraceID)
+	assert.True(t, foundSecretPutRoute, "expected low-cardinality route name set via Span.SetName")
 
-	// Verify zero secret leakage into Observe envelopes or local logs
+	// Verify zero secret leakage across all recorded telemetry and local logs
+	telemetryDump, err := json.Marshal(struct {
+		Metrics      []observetest.RecordedMetric
+		Logs         []observetest.RecordedLog
+		Transactions []observetest.RecordedTransaction
+		Errors       []observetest.RecordedError
+	}{
+		Metrics:      metrics,
+		Logs:         logs,
+		Transactions: transactions,
+		Errors:       recorder.Errors(),
+	})
+	require.NoError(t, err)
 	for _, sensitive := range []string{secretPayload, clientSecret.ClientSecret, tokenResp.AccessToken, testBootstrapToken, "obs_pub_secret_key"} {
-		assert.NotContains(t, allWire, sensitive, "sensitive material leaked into Observe telemetry")
+		assert.NotContains(t, string(telemetryDump), sensitive, "sensitive material leaked into Observe telemetry")
 		assert.NotContains(t, localLogs.String(), sensitive, "sensitive material leaked into local logs")
 	}
 }
