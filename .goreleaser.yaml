@@ -1,0 +1,104 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: boveda
+
+builds:
+  - id: boveda
+    main: ./cmd/boveda
+    binary: boveda
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - >-
+        -s -w
+        -X main.version={{ .Version }}
+        -X main.commit={{ .ShortCommit }}
+        -X main.date={{ .CommitDate }}
+
+archives:
+  - id: binaries
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+dockers_v2:
+  - id: boveda
+    ids:
+      - boveda
+    dockerfile: Dockerfile.goreleaser
+    images:
+      - ghcr.io/cafecito-games/boveda
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    # Prereleases publish only their immutable version tags; the floating
+    # `X.Y` and `latest` tags stay on the newest stable release.
+    tags:
+      - "{{ .Tag }}"
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: "Minimal self-hosted secret manager, token broker, CLI, and TUI backed by S3"
+      org.opencontainers.image.url: "https://github.com/cafecito-games/boveda"
+      org.opencontainers.image.source: "https://github.com/cafecito-games/boveda"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.licenses: MIT
+    # Snapshot builds load single-platform images into the local daemon, which
+    # cannot carry buildx attestations.
+    sbom: "{{ not .IsSnapshot }}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^chore:'
+      - '^ci:'
+
+homebrew_casks:
+  - name: boveda
+    repository:
+      owner: cafecito-games
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: "https://github.com/cafecito-games/boveda"
+    description: "Minimal self-hosted secret manager, token broker, CLI, and TUI backed by S3"
+    custom_block: |
+      postflight_steps do
+        on_macos do
+          if_path_exists "/usr/bin/xattr" do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ "{{staged_path}}" }}/boveda"]
+          end
+        end
+      end
+
+release:
+  draft: false
+  prerelease: auto

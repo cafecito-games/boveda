@@ -1,0 +1,33 @@
+# Repository Guidelines
+
+## Project Structure and Module Organization
+
+- `cmd/boveda/` contains the Cobra CLI (`init`, `serve`, `tui`, `agent`, `auth`, `project`, `env`, `folder`, `secret`, `identity`, `run`, `export`, `audit`, `admin`, `import`, `describe`, `version`) with universal `--json` output and strict stdout/stderr separation.
+- `pkg/client/` exposes the public Go HTTP client for Boveda's `/v1/*` API, Universal Auth, GitHub OIDC auto-detection, token-file sink loading, retries, and folder caching.
+- `internal/model/` defines shared domain records, API request/response DTOs, normalized path helpers, and typed error codes.
+- `internal/config/` loads and fail-closed validates `boveda.yaml` and `agent.yaml`.
+- `internal/crypto/` implements KEK/DEK envelope encryption (`XChaCha20-Poly1305` with bound AAD), keyring rotation, and Argon2id client-secret hashing.
+- `internal/storage/` implements the object storage abstraction with pure-Go AWS Signature V4 S3 (Linode Object Storage, AWS S3, R2, MinIO), local filesystem, and in-memory backends.
+- `internal/policy/` implements allow/deny path-glob, CIDR, and `network_scope` policy evaluation with dry-run diagnostics.
+- `internal/auth/` implements Ed25519 signed revocable tokens, Universal Auth verification, GitHub/generic OIDC JWKS discovery and RS256/ES256/EdDSA JWT validation, OIDC claim simulation, snippet generation, and optional Tailscale WhoIs verification.
+- `internal/audit/` implements the structured audit ring buffer, secret-safe event sanitization, async `zstd`-compressed JSONL S3 batch archival, and audit log querying.
+- `internal/vault/` implements the core vault engine coordinating storage, crypto, policy, auth, audit, secret version history/rollback, rekey, and encrypted backup/restore.
+- `internal/server/` wires the split Workload (`:8443`) and Admin (`:8444`) HTTP servers, rate limiting, trusted-proxy IP extraction, and graceful shutdown.
+- `internal/broker/` implements the local token-broker daemon (`boveda agent`) writing rotating short-lived tokens atomically to tmpfs sinks.
+- `internal/importer/` implements the Infisical migration importer with dry-run and byte-for-byte verification.
+- `internal/tui/` implements the Bubble Tea + Lip Gloss interactive TUI (`boveda tui`).
+- `skills/boveda/` contains the `npx skills` installable AI agent skill and setup guides.
+
+## Build, Test, and Development Commands
+
+Use Go 1.26 or later, Task, and golangci-lint v2. Run these commands from the repository root.
+
+- `task ci` runs formatting checks, module tidiness, copyright header checks, vet, lint, race tests, and a `CGO_ENABLED=0` build.
+- `task build` compiles all packages with `CGO_ENABLED=0`.
+- `task test` runs the full test suite without caching; `task test:race` runs with `-race`.
+- `task format` formats Go files and tidies module dependencies.
+- `task header:fix` adds missing MIT copyright headers (`Copyright (c) 2026 Cafecito Games LLC` / `SPDX-License-Identifier: MIT`).
+
+## Coding Style and Naming
+
+Use tabs for Go indentation and standard Go naming. Use MixedCaps for identifiers, avoid uncommon abbreviations in variable names, and document exported symbols in `pkg/`. Every Go file must begin with the standard Cafecito Games LLC MIT license header. Keep all runtime code `CGO_ENABLED=0` pure Go. Never log secret values, raw bearer tokens, or KEK/DEK bytes.

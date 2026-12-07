@@ -1,0 +1,49 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  enable:
+    - errcheck
+    - goheader
+    - govet
+    - ineffassign
+    - misspell
+    - modernize
+    - revive
+    - staticcheck
+    - testifylint
+    - unused
+  settings:
+    goheader:
+      values:
+        const:
+          COMPANY: Cafecito Games LLC
+      template: |-
+        Copyright (c) {{ YEAR }} {{ COMPANY }}
+        SPDX-License-Identifier: MIT
+    revive:
+      rules:
+        - name: exported
+          disabled: false
+        - name: package-comments
+          disabled: true
+  exclusions:
+    rules:
+      - path-except: ^pkg/
+        linters:
+          - revive
+        text: "exported:"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
+    goimports:
+      local-prefixes:
+        - github.com/cafecito-games/boveda

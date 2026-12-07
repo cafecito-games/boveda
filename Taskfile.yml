@@ -1,0 +1,82 @@
+version: '3'
+
+vars:
+  GOHEADER_VERSION: v0.5.0
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  build:
+    desc: Build all packages and CLI binaries (CGO disabled)
+    cmds:
+      - CGO_ENABLED=0 go build ./...
+
+  test:
+    desc: Run unit tests
+    cmds:
+      - go test -count=1 ./...
+
+  test:verbose:
+    desc: Run unit tests with verbose output
+    cmds:
+      - go test -v -count=1 ./...
+
+  test:race:
+    desc: Run unit tests with the race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  bench:
+    desc: Run benchmarks
+    cmds:
+      - go test -run '^$' -bench . -benchmem ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  header:check:
+    desc: Verify MIT copyright headers on all Go files using denis-tingaikin/go-header
+    cmds:
+      - find cmd internal pkg -name '*.go' -print0 | xargs -0 go run github.com/denis-tingaikin/go-header/cmd/go-header@{{.GOHEADER_VERSION}}
+
+  header:fix:
+    desc: Add or update MIT copyright headers on Go files via goheader auto-fix
+    cmds:
+      - golangci-lint run --enable-only=goheader --fix ./...
+
+  lint:
+    desc: Run golangci-lint
+    cmds:
+      - golangci-lint run
+
+  format:
+    desc: Format Go source files and tidy go.mod
+    cmds:
+      - golangci-lint fmt
+      - go mod tidy
+
+  format:check:
+    desc: Verify all Go source files are formatted
+    cmds:
+      - golangci-lint fmt --diff
+
+  tidy:check:
+    desc: Verify go.mod and go.sum are tidy
+    cmds:
+      - go mod tidy -diff
+
+  ci:
+    desc: Run all CI checks locally
+    cmds:
+      - task: format:check
+      - task: tidy:check
+      - task: header:check
+      - task: vet
+      - task: lint
+      - task: test:race
+      - task: build
