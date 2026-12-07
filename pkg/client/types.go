@@ -1,0 +1,564 @@
+// Copyright (c) 2026 Cafecito Games LLC
+// SPDX-License-Identifier: MIT
+
+package client
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+	"unicode/utf8"
+)
+
+// Secret encoding constants matching the Boveda JSON wire format.
+const (
+	EncodingUTF8   = "utf8"
+	EncodingBase64 = "base64"
+)
+
+// Identity authentication type constants.
+const (
+	AuthTypeUniversal = "universal"
+	AuthTypeOIDC      = "oidc"
+	AuthTypeAdmin     = "admin"
+)
+
+// Identity network scope constants.
+const (
+	NetworkScopePrivateOnly = "private_only"
+	NetworkScopeAny         = "any"
+)
+
+// Listener kind constants identifying which HTTP listener served a request.
+const (
+	ListenerWorkload = "workload"
+	ListenerAdmin    = "admin"
+)
+
+// Policy effect constants.
+const (
+	PolicyEffectAllow = "allow"
+	PolicyEffectDeny  = "deny"
+)
+
+// Vault policy action constants.
+const (
+	ActionList   = "list"
+	ActionRead   = "read"
+	ActionWrite  = "write"
+	ActionDelete = "delete"
+	ActionAdmin  = "admin"
+	ActionAll    = "*"
+)
+
+// APIError represents a non-2xx HTTP error response returned by the Boveda API.
+type APIError struct {
+	StatusCode int
+	Method     string
+	Path       string
+	Code       string
+	Message    string
+	RequestID  string
+}
+
+// Error formats the API error for display without exposing secret payloads.
+func (e *APIError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	prefix := fmt.Sprintf("boveda API %s %s: status %d", e.Method, e.Path, e.StatusCode)
+	if e.Code != "" && e.Message != "" {
+		return fmt.Sprintf("%s (%s): %s", prefix, e.Code, e.Message)
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("%s: %s", prefix, e.Message)
+	}
+	if e.Code != "" {
+		return fmt.Sprintf("%s (%s)", prefix, e.Code)
+	}
+	return prefix
+}
+
+// IsNotFound reports whether the error has HTTP status 404 Not Found.
+func (e *APIError) IsNotFound() bool {
+	return e != nil && e.StatusCode == http.StatusNotFound
+}
+
+// IsUnauthorized reports whether the error has HTTP status 401 Unauthorized.
+func (e *APIError) IsUnauthorized() bool {
+	return e != nil && e.StatusCode == http.StatusUnauthorized
+}
+
+// IsForbidden reports whether the error has HTTP status 403 Forbidden.
+func (e *APIError) IsForbidden() bool {
+	return e != nil && e.StatusCode == http.StatusForbidden
+}
+
+// IsConflict reports whether the error has HTTP status 409 Conflict.
+func (e *APIError) IsConflict() bool {
+	return e != nil && e.StatusCode == http.StatusConflict
+}
+
+func (e *APIError) isRetryable() bool {
+	return e != nil && (e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= http.StatusInternalServerError)
+}
+
+// IsNotFound reports whether err wraps an APIError with status 404 Not Found.
+func IsNotFound(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsNotFound()
+}
+
+// IsUnauthorized reports whether err wraps an APIError with status 401 Unauthorized.
+func IsUnauthorized(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsUnauthorized()
+}
+
+// IsForbidden reports whether err wraps an APIError with status 403 Forbidden.
+func IsForbidden(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsForbidden()
+}
+
+// IsConflict reports whether err wraps an APIError with status 409 Conflict.
+func IsConflict(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsConflict()
+}
+
+type errorResponse struct {
+	Error     string `json:"error"`
+	Code      string `json:"code"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// HealthResponse is returned by /v1/healthz and /v1/readyz.
+type HealthResponse struct {
+	Status   string `json:"status"`
+	Listener string `json:"listener"`
+	Version  string `json:"version,omitempty"`
+}
+
+// LoginUniversalRequest exchanges Universal Auth credentials for a short-lived token.
+type LoginUniversalRequest struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// LoginOIDCRequest exchanges an OIDC JWT for a short-lived Boveda token.
+type LoginOIDCRequest struct {
+	IdentityID string `json:"identity_id"`
+	JWT        string `json:"jwt"`
+}
+
+// TokenResponse is returned on successful authentication or token renewal.
+type TokenResponse struct {
+	AccessToken  string    `json:"access_token"`
+	TokenType    string    `json:"token_type"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	MaxExpiresAt time.Time `json:"max_expires_at"`
+	IdentityID   string    `json:"identity_id"`
+	IdentityName string    `json:"identity_name"`
+}
+
+// WhoAmIResponse describes the authenticated caller and its effective policy scope.
+type WhoAmIResponse struct {
+	IdentityID   string       `json:"identity_id"`
+	IdentityName string       `json:"identity_name"`
+	AuthType     string       `json:"auth_type"`
+	AuthMethod   string       `json:"auth_method"`
+	IsAdmin      bool         `json:"is_admin"`
+	NetworkScope string       `json:"network_scope"`
+	Listener     string       `json:"listener"`
+	ExpiresAt    *time.Time   `json:"expires_at,omitempty"`
+	Policies     []PolicyRule `json:"policies"`
+}
+
+// Project represents an isolated vault namespace with its own Data Encryption Key.
+type Project struct {
+	Slug         string                  `json:"slug"`
+	DisplayName  string                  `json:"display_name,omitempty"`
+	Description  string                  `json:"description,omitempty"`
+	Environments map[string]*Environment `json:"environments"`
+	CreatedAt    time.Time               `json:"created_at"`
+	UpdatedAt    time.Time               `json:"updated_at"`
+}
+
+// Environment represents a deployment tier inside a project.
+type Environment struct {
+	Slug        string    `json:"slug"`
+	Description string    `json:"description,omitempty"`
+	Folders     []string  `json:"folders"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// FolderInfo describes a folder in a project environment.
+type FolderInfo struct {
+	Path        string `json:"path"`
+	SecretCount int    `json:"secret_count"`
+}
+
+// CreateProjectRequest creates a new project.
+type CreateProjectRequest struct {
+	Slug         string   `json:"slug"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	Description  string   `json:"description,omitempty"`
+	Environments []string `json:"environments,omitempty"`
+}
+
+// UpdateProjectRequest updates project display metadata.
+type UpdateProjectRequest struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	Description *string `json:"description,omitempty"`
+}
+
+// CreateEnvironmentRequest creates a new environment in a project.
+type CreateEnvironmentRequest struct {
+	Slug        string `json:"slug"`
+	Description string `json:"description,omitempty"`
+}
+
+// CreateFolderRequest ensures or creates a folder path.
+type CreateFolderRequest struct {
+	Path string `json:"path"`
+}
+
+// SecretMetadata is the value-free representation of a secret.
+type SecretMetadata struct {
+	Project     string    `json:"project"`
+	Environment string    `json:"environment"`
+	Path        string    `json:"path"`
+	Name        string    `json:"name"`
+	Version     int       `json:"version"`
+	ContentType string    `json:"content_type,omitempty"`
+	Notes       string    `json:"notes,omitempty"`
+	ByteLength  int       `json:"byte_length"`
+	SHA256      string    `json:"sha256"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	CreatedBy   string    `json:"created_by"`
+	UpdatedBy   string    `json:"updated_by"`
+}
+
+// SecretItem is a secret returned by list or get endpoints, optionally carrying its value.
+type SecretItem struct {
+	SecretMetadata
+	Value    string `json:"value,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
+	HasValue bool   `json:"has_value,omitempty"`
+}
+
+// RawBytes decodes the secret's wire-encoded value back into exact raw bytes.
+func (s SecretItem) RawBytes() ([]byte, error) {
+	if !s.HasValue && s.Value == "" && s.ByteLength > 0 {
+		return nil, fmt.Errorf("secret %q has no value loaded (fetch with include_values=true or GetSecret)", s.Name)
+	}
+	return DecodeSecretBytes(s.Value, s.Encoding)
+}
+
+// SecretVersionSummary is the metadata projection of a single secret version.
+type SecretVersionSummary struct {
+	Version     int       `json:"version"`
+	ContentType string    `json:"content_type,omitempty"`
+	Notes       string    `json:"notes,omitempty"`
+	ByteLength  int       `json:"byte_length"`
+	SHA256      string    `json:"sha256"`
+	CreatedAt   time.Time `json:"created_at"`
+	CreatedBy   string    `json:"created_by"`
+	Value       string    `json:"value,omitempty"`
+	Encoding    string    `json:"encoding,omitempty"`
+}
+
+// RawBytes decodes the version's wire-encoded value back into exact raw bytes.
+func (v SecretVersionSummary) RawBytes() ([]byte, error) {
+	if v.Value == "" && v.Encoding == "" && v.ByteLength > 0 {
+		return nil, fmt.Errorf("secret version %d has no value loaded (fetch with include_values=true)", v.Version)
+	}
+	return DecodeSecretBytes(v.Value, v.Encoding)
+}
+
+// EncodeSecretBytes encodes exact raw bytes into a wire-safe value string and encoding name.
+func EncodeSecretBytes(raw []byte) (string, string) {
+	if utf8.Valid(raw) {
+		return string(raw), EncodingUTF8
+	}
+	return base64.StdEncoding.EncodeToString(raw), EncodingBase64
+}
+
+// DecodeSecretBytes decodes a wire value string and encoding name back into exact raw bytes.
+func DecodeSecretBytes(value, encoding string) ([]byte, error) {
+	switch encoding {
+	case "", EncodingUTF8:
+		return []byte(value), nil
+	case EncodingBase64:
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return nil, fmt.Errorf("decode base64 secret value: %w", err)
+		}
+		return decoded, nil
+	default:
+		return nil, fmt.Errorf("unsupported secret encoding %q", encoding)
+	}
+}
+
+// PutSecretRequest creates or updates a secret with exact bytes.
+type PutSecretRequest struct {
+	Path            string `json:"path"`
+	Value           string `json:"value"`
+	Encoding        string `json:"encoding,omitempty"`
+	ContentType     string `json:"content_type,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	ExpectedVersion *int   `json:"expected_version,omitempty"`
+	CreateFolders   bool   `json:"create_folders,omitempty"`
+}
+
+// RollbackSecretRequest rolls a secret back to a prior version number.
+type RollbackSecretRequest struct {
+	Path          string `json:"path"`
+	TargetVersion int    `json:"target_version"`
+	Notes         string `json:"notes,omitempty"`
+}
+
+// ListProjectsResponse wraps a list of projects.
+type ListProjectsResponse struct {
+	Projects []Project `json:"projects"`
+}
+
+// ListFoldersResponse wraps a list of folders.
+type ListFoldersResponse struct {
+	Project     string       `json:"project"`
+	Environment string       `json:"environment"`
+	Path        string       `json:"path"`
+	Folders     []FolderInfo `json:"folders"`
+}
+
+// ListSecretsResponse wraps a list of secrets.
+type ListSecretsResponse struct {
+	Project     string       `json:"project"`
+	Environment string       `json:"environment"`
+	Path        string       `json:"path"`
+	Recursive   bool         `json:"recursive"`
+	Secrets     []SecretItem `json:"secrets"`
+}
+
+// ListSecretVersionsResponse wraps version history for a secret.
+type ListSecretVersionsResponse struct {
+	Project        string                 `json:"project"`
+	Environment    string                 `json:"environment"`
+	Path           string                 `json:"path"`
+	Name           string                 `json:"name"`
+	CurrentVersion int                    `json:"current_version"`
+	Versions       []SecretVersionSummary `json:"versions"`
+}
+
+// PolicyRule grants or denies actions across matching projects, environments, and paths.
+type PolicyRule struct {
+	Effect       string   `json:"effect" yaml:"effect"`
+	Projects     []string `json:"projects" yaml:"projects"`
+	Environments []string `json:"environments" yaml:"environments"`
+	Paths        []string `json:"paths" yaml:"paths"`
+	Actions      []string `json:"actions" yaml:"actions"`
+}
+
+// IdentitySecretRecord describes a Universal Auth client secret attached to an identity.
+type IdentitySecretRecord struct {
+	ID          string     `json:"id"`
+	Prefix      string     `json:"prefix"`
+	Description string     `json:"description,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+}
+
+// OIDCConfig defines the OIDC trust policy for an OIDC machine identity.
+type OIDCConfig struct {
+	Provider string              `json:"provider,omitempty" yaml:"provider,omitempty"`
+	Issuer   string              `json:"issuer" yaml:"issuer"`
+	JWKSURL  string              `json:"jwks_url,omitempty" yaml:"jwks_url,omitempty"`
+	Audience string              `json:"audience" yaml:"audience"`
+	Subject  string              `json:"subject,omitempty" yaml:"subject,omitempty"`
+	Claims   map[string][]string `json:"claims,omitempty" yaml:"claims,omitempty"`
+}
+
+// Identity represents a machine or operator principal with auth credentials and policies.
+type Identity struct {
+	ID              string                 `json:"id" yaml:"id,omitempty"`
+	Name            string                 `json:"name" yaml:"name"`
+	Description     string                 `json:"description,omitempty" yaml:"description,omitempty"`
+	AuthType        string                 `json:"auth_type" yaml:"auth_type"`
+	IsAdmin         bool                   `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	Disabled        bool                   `json:"disabled,omitempty" yaml:"disabled,omitempty"`
+	NetworkScope    string                 `json:"network_scope" yaml:"network_scope"`
+	AllowedCIDRs    []string               `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
+	TokenTTLSeconds int                    `json:"token_ttl_seconds" yaml:"token_ttl_seconds,omitempty"`
+	MaxTTLSeconds   int                    `json:"max_ttl_seconds" yaml:"max_ttl_seconds,omitempty"`
+	Policies        []PolicyRule           `json:"policies" yaml:"policies"`
+	ClientSecrets   []IdentitySecretRecord `json:"client_secrets,omitempty" yaml:"-"`
+	OIDC            *OIDCConfig            `json:"oidc,omitempty" yaml:"oidc,omitempty"`
+	RevokedBefore   *time.Time             `json:"revoked_before,omitempty" yaml:"-"`
+	CreatedAt       time.Time              `json:"created_at" yaml:"-"`
+	UpdatedAt       time.Time              `json:"updated_at" yaml:"-"`
+}
+
+// CreateIdentityRequest defines a new Universal Auth, OIDC, or Admin identity.
+type CreateIdentityRequest struct {
+	ID              string       `json:"id,omitempty" yaml:"id,omitempty"`
+	Name            string       `json:"name" yaml:"name"`
+	Description     string       `json:"description,omitempty" yaml:"description,omitempty"`
+	AuthType        string       `json:"auth_type" yaml:"auth_type"`
+	IsAdmin         bool         `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	NetworkScope    string       `json:"network_scope,omitempty" yaml:"network_scope,omitempty"`
+	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
+	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty" yaml:"token_ttl_seconds,omitempty"`
+	MaxTTLSeconds   int          `json:"max_ttl_seconds,omitempty" yaml:"max_ttl_seconds,omitempty"`
+	Policies        []PolicyRule `json:"policies,omitempty" yaml:"policies,omitempty"`
+	OIDC            *OIDCConfig  `json:"oidc,omitempty" yaml:"oidc,omitempty"`
+}
+
+// UpdateIdentityRequest updates mutable fields on an existing identity.
+type UpdateIdentityRequest struct {
+	Name            *string       `json:"name,omitempty"`
+	Description     *string       `json:"description,omitempty"`
+	IsAdmin         *bool         `json:"is_admin,omitempty"`
+	Disabled        *bool         `json:"disabled,omitempty"`
+	NetworkScope    *string       `json:"network_scope,omitempty"`
+	AllowedCIDRs    *[]string     `json:"allowed_cidrs,omitempty"`
+	TokenTTLSeconds *int          `json:"token_ttl_seconds,omitempty"`
+	MaxTTLSeconds   *int          `json:"max_ttl_seconds,omitempty"`
+	Policies        *[]PolicyRule `json:"policies,omitempty"`
+	OIDC            *OIDCConfig   `json:"oidc,omitempty"`
+}
+
+// ListIdentitiesResponse wraps a list of sanitized identities.
+type ListIdentitiesResponse struct {
+	Identities []Identity `json:"identities"`
+}
+
+// CreateClientSecretRequest mints a new Universal Auth client secret.
+type CreateClientSecretRequest struct {
+	Description string     `json:"description,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+}
+
+// CreateClientSecretResponse returns a newly minted plaintext client secret once.
+type CreateClientSecretResponse struct {
+	SecretID     string     `json:"secret_id"`
+	ClientID     string     `json:"client_id"`
+	ClientSecret string     `json:"client_secret"`
+	Prefix       string     `json:"prefix"`
+	Description  string     `json:"description,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+}
+
+// PolicyCheckRequest evaluates whether an identity would be allowed to perform an action.
+type PolicyCheckRequest struct {
+	IdentityID  string `json:"identity_id"`
+	Action      string `json:"action"`
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+	Path        string `json:"path"`
+	Listener    string `json:"listener,omitempty"`
+	SourceIP    string `json:"source_ip,omitempty"`
+}
+
+// PolicyCheckResponse reports the allow/deny decision and human-readable explanation.
+type PolicyCheckResponse struct {
+	Allowed      bool        `json:"allowed"`
+	Reason       string      `json:"reason"`
+	MatchedRule  *PolicyRule `json:"matched_rule,omitempty"`
+	DeniedByRule *PolicyRule `json:"denied_by_rule,omitempty"`
+}
+
+// OIDCCheckResult reports the pass/fail result of a single OIDC validation check.
+type OIDCCheckResult struct {
+	Name     string `json:"name"`
+	Passed   bool   `json:"passed"`
+	Expected string `json:"expected,omitempty"`
+	Actual   string `json:"actual,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// OIDCSimulateRequest tests an identity's OIDC rules against synthetic claims or a JWT.
+type OIDCSimulateRequest struct {
+	IdentityID string         `json:"identity_id"`
+	JWT        string         `json:"jwt,omitempty"`
+	Claims     map[string]any `json:"claims,omitempty"`
+}
+
+// OIDCSimulateResponse reports detailed line-by-line OIDC validation results.
+type OIDCSimulateResponse struct {
+	Allowed bool              `json:"allowed"`
+	Checks  []OIDCCheckResult `json:"checks"`
+}
+
+// AuditEvent is a structured, secret-free record of a vault authentication or mutation event.
+type AuditEvent struct {
+	ID          string    `json:"id"`
+	Timestamp   time.Time `json:"timestamp"`
+	RequestID   string    `json:"request_id,omitempty"`
+	ActorID     string    `json:"actor_id,omitempty"`
+	ActorName   string    `json:"actor_name,omitempty"`
+	AuthMethod  string    `json:"auth_method,omitempty"`
+	Listener    string    `json:"listener"`
+	SourceIP    string    `json:"source_ip,omitempty"`
+	Action      string    `json:"action"`
+	Project     string    `json:"project,omitempty"`
+	Environment string    `json:"environment,omitempty"`
+	Path        string    `json:"path,omitempty"`
+	SecretName  string    `json:"secret_name,omitempty"`
+	Outcome     string    `json:"outcome"`
+	ErrorCode   string    `json:"error_code,omitempty"`
+	Detail      string    `json:"detail,omitempty"`
+}
+
+// AuditFilter narrows audit log queries.
+type AuditFilter struct {
+	Since   time.Time
+	Until   time.Time
+	Actor   string
+	Project string
+	Action  string
+	Outcome string
+	Limit   int
+}
+
+// ListAuditResponse wraps queried audit log events.
+type ListAuditResponse struct {
+	Events []AuditEvent `json:"events"`
+}
+
+// VaultStatusResponse reports server health, encryption keyring info, storage status, and counts.
+type VaultStatusResponse struct {
+	Version          string     `json:"version"`
+	StorageDriver    string     `json:"storage_driver"`
+	StorageBucket    string     `json:"storage_bucket,omitempty"`
+	StoragePrefix    string     `json:"storage_prefix,omitempty"`
+	ActiveKEKID      string     `json:"active_kek_id"`
+	PublicURL        string     `json:"public_url,omitempty"`
+	ProjectCount     int        `json:"project_count"`
+	EnvironmentCount int        `json:"environment_count"`
+	SecretCount      int        `json:"secret_count"`
+	IdentityCount    int        `json:"identity_count"`
+	AuditBuffered    int        `json:"audit_buffered"`
+	LastAuditFlushAt *time.Time `json:"last_audit_flush_at,omitempty"`
+	UptimeSeconds    int64      `json:"uptime_seconds"`
+}
+
+// RekeyRequest rotates the vault Master Key (KEK) and optionally re-wraps project DEKs.
+type RekeyRequest struct {
+	NewKEK    string `json:"new_kek"`
+	NewKEKID  string `json:"new_kek_id,omitempty"`
+	RewrapAll bool   `json:"rewrap_all,omitempty"`
+}
+
+// RekeyResponse confirms KEK rotation results.
+type RekeyResponse struct {
+	PreviousKEKID  string `json:"previous_kek_id"`
+	ActiveKEKID    string `json:"active_kek_id"`
+	RewrappedCount int    `json:"rewrapped_count"`
+	CompletedAt    string `json:"completed_at"`
+}
