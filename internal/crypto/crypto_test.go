@@ -7,306 +7,192 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/crypto"
 )
 
 func TestGenerateKeyAndRandomToken(t *testing.T) {
 	firstKey, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
+	require.NoError(t, err)
 	secondKey, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey second call failed: %v", err)
-	}
+	require.NoError(t, err)
 
-	if len(firstKey) != crypto.KeySize || len(secondKey) != crypto.KeySize {
-		t.Fatalf("expected %d-byte keys, got %d and %d", crypto.KeySize, len(firstKey), len(secondKey))
-	}
-	if bytes.Equal(firstKey, secondKey) {
-		t.Fatal("expected distinct random keys")
-	}
+	assert.Len(t, firstKey, crypto.KeySize)
+	assert.Len(t, secondKey, crypto.KeySize)
+	assert.NotEqual(t, firstKey, secondKey, "expected distinct random keys")
 
 	token, err := crypto.GenerateRandomToken("bvd_sec_", 24)
-	if err != nil {
-		t.Fatalf("GenerateRandomToken failed: %v", err)
-	}
-	if !strings.HasPrefix(token, "bvd_sec_") {
-		t.Fatalf("expected token prefix bvd_sec_, got %q", token)
-	}
-	if strings.Contains(token, "=") {
-		t.Fatalf("expected unpadded URL-safe token, got %q", token)
-	}
-	if len(token) <= len("bvd_sec_")+24 {
-		t.Fatalf("unexpected token length %d", len(token))
-	}
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(token, "bvd_sec_"), "expected token prefix bvd_sec_, got %q", token)
+	assert.NotContains(t, token, "=", "expected unpadded URL-safe token")
+	assert.Greater(t, len(token), len("bvd_sec_")+24)
 
-	if _, err := crypto.GenerateRandomToken("bvd_", 0); err == nil {
-		t.Fatal("expected error for non-positive randomBytes")
-	}
+	_, err = crypto.GenerateRandomToken("bvd_", 0)
+	require.Error(t, err, "expected error for non-positive randomBytes")
 }
 
 func TestEnvelopeSealOpenRoundTripAndSecurity(t *testing.T) {
 	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	aad := []byte("secret:v1:uzirctl:prod:/deploy:GHCR_TOKEN")
 	plaintext := []byte("  exact bytes\nwith trailing space \x00\xff")
 
 	blob, err := crypto.Seal(key, "project-dek:uzirctl", aad, plaintext)
-	if err != nil {
-		t.Fatalf("Seal failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	var envelope crypto.Envelope
-	if err := json.Unmarshal(blob, &envelope); err != nil {
-		t.Fatalf("unmarshal envelope: %v", err)
-	}
-	if envelope.Version != crypto.EnvelopeVersion {
-		t.Fatalf("expected envelope version %d, got %d", crypto.EnvelopeVersion, envelope.Version)
-	}
-	if envelope.KeyID != "project-dek:uzirctl" || envelope.Nonce == "" || envelope.Ciphertext == "" {
-		t.Fatalf("unexpected envelope fields: %+v", envelope)
-	}
+	require.NoError(t, json.Unmarshal(blob, &envelope))
+	assert.Equal(t, crypto.EnvelopeVersion, envelope.Version)
+	assert.Equal(t, "project-dek:uzirctl", envelope.KeyID)
+	assert.NotEmpty(t, envelope.Nonce)
+	require.GreaterOrEqual(t, len(envelope.Ciphertext), 4)
 
 	opened, keyID, err := crypto.Open(key, aad, blob)
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-	if keyID != "project-dek:uzirctl" {
-		t.Fatalf("expected keyID project-dek:uzirctl, got %q", keyID)
-	}
-	if !bytes.Equal(opened, plaintext) {
-		t.Fatalf("plaintext mismatch: got %x want %x", opened, plaintext)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "project-dek:uzirctl", keyID)
+	assert.Equal(t, plaintext, opened)
 
 	secondBlob, err := crypto.Seal(key, "project-dek:uzirctl", aad, plaintext)
-	if err != nil {
-		t.Fatalf("second Seal failed: %v", err)
-	}
-	if bytes.Equal(blob, secondBlob) {
-		t.Fatal("expected fresh nonce per Seal call")
-	}
+	require.NoError(t, err)
+	assert.NotEqual(t, blob, secondBlob, "expected fresh nonce per Seal call")
 
 	emptyBlob, err := crypto.Seal(key, "k1", aad, []byte{})
-	if err != nil {
-		t.Fatalf("Seal empty plaintext failed: %v", err)
-	}
+	require.NoError(t, err)
 	openedEmpty, _, err := crypto.Open(key, aad, emptyBlob)
-	if err != nil {
-		t.Fatalf("Open empty plaintext failed: %v", err)
-	}
-	if len(openedEmpty) != 0 {
-		t.Fatalf("expected empty plaintext, got %d bytes", len(openedEmpty))
-	}
+	require.NoError(t, err)
+	assert.Empty(t, openedEmpty)
 
-	if _, _, err := crypto.Open(key, []byte("secret:v1:uzirctl:dev:/deploy:GHCR_TOKEN"), blob); err == nil {
-		t.Fatal("expected AAD mismatch to fail decryption")
-	}
+	_, _, err = crypto.Open(key, []byte("secret:v1:uzirctl:dev:/deploy:GHCR_TOKEN"), blob)
+	require.Error(t, err, "expected AAD mismatch to fail decryption")
 
 	otherKey, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
-	if _, _, err := crypto.Open(otherKey, aad, blob); err == nil {
-		t.Fatal("expected wrong key to fail decryption")
-	}
+	require.NoError(t, err)
+	_, _, err = crypto.Open(otherKey, aad, blob)
+	require.Error(t, err, "expected wrong key to fail decryption")
 
 	tampered := envelope
 	tampered.Ciphertext = "AAAA" + tampered.Ciphertext[4:]
 	tamperedBlob, err := json.Marshal(tampered)
-	if err != nil {
-		t.Fatalf("marshal tampered envelope: %v", err)
-	}
-	if _, _, err := crypto.Open(key, aad, tamperedBlob); err == nil {
-		t.Fatal("expected tampered ciphertext to fail decryption")
-	}
+	require.NoError(t, err)
+	_, _, err = crypto.Open(key, aad, tamperedBlob)
+	require.Error(t, err, "expected tampered ciphertext to fail decryption")
 
 	badVersion := envelope
 	badVersion.Version = 99
 	badVersionBlob, err := json.Marshal(badVersion)
-	if err != nil {
-		t.Fatalf("marshal bad version envelope: %v", err)
-	}
-	if _, _, err := crypto.Open(key, aad, badVersionBlob); err == nil {
-		t.Fatal("expected unsupported version to fail")
-	}
+	require.NoError(t, err)
+	_, _, err = crypto.Open(key, aad, badVersionBlob)
+	require.Error(t, err, "expected unsupported version to fail")
 
-	if _, err := crypto.Seal([]byte("short"), "k", aad, plaintext); err == nil {
-		t.Fatal("expected Seal to reject short key")
-	}
-	if _, _, err := crypto.Open([]byte("short"), aad, blob); err == nil {
-		t.Fatal("expected Open to reject short key")
-	}
+	_, err = crypto.Seal([]byte("short"), "k", aad, plaintext)
+	require.Error(t, err, "expected Seal to reject short key")
+	_, _, err = crypto.Open([]byte("short"), aad, blob)
+	require.Error(t, err, "expected Open to reject short key")
 }
 
 func TestKeyringLifecycleAndRotation(t *testing.T) {
 	kek, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	keyring, err := crypto.NewKeyring(kek, "kek-2026-01")
-	if err != nil {
-		t.Fatalf("NewKeyring failed: %v", err)
-	}
-	if keyring.ActiveKEKID() != "kek-2026-01" {
-		t.Fatalf("unexpected ActiveKEKID: %q", keyring.ActiveKEKID())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "kek-2026-01", keyring.ActiveKEKID())
 
 	originalKEKCopy := bytes.Clone(kek)
 	kek[0] ^= 0xff
 
 	privateKey, publicKey, signingKeyID := keyring.SigningKeys()
-	if len(privateKey) != ed25519.PrivateKeySize || len(publicKey) != ed25519.PublicKeySize {
-		t.Fatalf("unexpected signing key sizes: priv=%d pub=%d", len(privateKey), len(publicKey))
-	}
-	if !strings.HasPrefix(signingKeyID, "sig_") {
-		t.Fatalf("unexpected signing key ID: %q", signingKeyID)
-	}
+	assert.Len(t, privateKey, ed25519.PrivateKeySize)
+	assert.Len(t, publicKey, ed25519.PublicKeySize)
+	assert.True(t, strings.HasPrefix(signingKeyID, "sig_"), "unexpected signing key ID: %q", signingKeyID)
 	signature := ed25519.Sign(privateKey, []byte("token-payload"))
-	if !ed25519.Verify(publicKey, []byte("token-payload"), signature) {
-		t.Fatal("ed25519 signature verification failed")
-	}
+	assert.True(t, ed25519.Verify(publicKey, []byte("token-payload"), signature), "ed25519 signature verification failed")
 
-	vaultBlob, err := keyring.SealVaultObject("identity:v1:admin", []byte(`{"id":"admin"}`))
-	if err != nil {
-		t.Fatalf("SealVaultObject failed: %v", err)
-	}
+	vaultInput := []byte(`{"id":"admin"}`)
+	vaultBlob, err := keyring.SealVaultObject("identity:v1:admin", vaultInput)
+	require.NoError(t, err)
 	vaultPlaintext, err := keyring.OpenVaultObject("identity:v1:admin", vaultBlob)
-	if err != nil {
-		t.Fatalf("OpenVaultObject failed: %v", err)
-	}
-	if !bytes.Equal(vaultPlaintext, []byte(`{"id":"admin"}`)) {
-		t.Fatalf("vault object mismatch: %q", vaultPlaintext)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, vaultInput, vaultPlaintext)
 
-	if _, err := keyring.ProjectDEK("uzirctl"); !errors.Is(err, crypto.ErrProjectDEKNotFound) {
-		t.Fatalf("expected ErrProjectDEKNotFound, got %v", err)
-	}
+	_, err = keyring.ProjectDEK("uzirctl")
+	require.ErrorIs(t, err, crypto.ErrProjectDEKNotFound)
 
 	dek, created, err := keyring.EnsureProjectDEK("uzirctl")
-	if err != nil {
-		t.Fatalf("EnsureProjectDEK failed: %v", err)
-	}
-	if !created || len(dek) != crypto.KeySize {
-		t.Fatalf("expected created=true and 32-byte DEK, got created=%v len=%d", created, len(dek))
-	}
+	require.NoError(t, err)
+	assert.True(t, created)
+	assert.Len(t, dek, crypto.KeySize)
 
 	dekAgain, createdAgain, err := keyring.EnsureProjectDEK("uzirctl")
-	if err != nil {
-		t.Fatalf("second EnsureProjectDEK failed: %v", err)
-	}
-	if createdAgain || !bytes.Equal(dek, dekAgain) {
-		t.Fatalf("expected idempotent EnsureProjectDEK")
-	}
+	require.NoError(t, err)
+	assert.False(t, createdAgain)
+	assert.Equal(t, dek, dekAgain)
 
 	projectBlob, err := keyring.SealProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", []byte("secret-value"))
-	if err != nil {
-		t.Fatalf("SealProjectObject failed: %v", err)
-	}
+	require.NoError(t, err)
 	projectPlaintext, err := keyring.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
-	if err != nil {
-		t.Fatalf("OpenProjectObject failed: %v", err)
-	}
-	if !bytes.Equal(projectPlaintext, []byte("secret-value")) {
-		t.Fatalf("project plaintext mismatch: %q", projectPlaintext)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []byte("secret-value"), projectPlaintext)
 
 	marshaled, err := keyring.Marshal()
-	if err != nil {
-		t.Fatalf("Marshal failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	restored, err := crypto.UnmarshalKeyring(originalKEKCopy, marshaled)
-	if err != nil {
-		t.Fatalf("UnmarshalKeyring failed: %v", err)
-	}
-	if restored.ActiveKEKID() != "kek-2026-01" || !bytes.Equal(keyring.VaultDEK(), restored.VaultDEK()) {
-		t.Fatal("restored keyring mismatch")
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "kek-2026-01", restored.ActiveKEKID())
+	assert.Equal(t, keyring.VaultDEK(), restored.VaultDEK())
 
 	restoredPlaintext, err := restored.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
-	if err != nil || !bytes.Equal(restoredPlaintext, []byte("secret-value")) {
-		t.Fatalf("restored OpenProjectObject failed: %v", err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []byte("secret-value"), restoredPlaintext)
 
 	newKEK, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
+	require.NoError(t, err)
 	previousID, err := restored.Rekey(newKEK, "kek-2026-02")
-	if err != nil {
-		t.Fatalf("Rekey failed: %v", err)
-	}
-	if previousID != "kek-2026-01" || restored.ActiveKEKID() != "kek-2026-02" {
-		t.Fatalf("unexpected KEK IDs after rekey: prev=%q active=%q", previousID, restored.ActiveKEKID())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "kek-2026-01", previousID)
+	assert.Equal(t, "kek-2026-02", restored.ActiveKEKID())
 
 	rewrappedBlob, err := restored.Marshal()
-	if err != nil {
-		t.Fatalf("Marshal after Rekey failed: %v", err)
-	}
-	if _, err := crypto.UnmarshalKeyring(originalKEKCopy, rewrappedBlob); err == nil {
-		t.Fatal("expected old KEK to fail unmarshaling rekeyed blob")
-	}
+	require.NoError(t, err)
+	_, err = crypto.UnmarshalKeyring(originalKEKCopy, rewrappedBlob)
+	require.Error(t, err, "expected old KEK to fail unmarshaling rekeyed blob")
 
 	reopened, err := crypto.UnmarshalKeyring(newKEK, rewrappedBlob)
-	if err != nil {
-		t.Fatalf("UnmarshalKeyring with new KEK failed: %v", err)
-	}
-	if reopened.ActiveKEKID() != "kek-2026-02" {
-		t.Fatalf("unexpected reopened KEK ID: %q", reopened.ActiveKEKID())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "kek-2026-02", reopened.ActiveKEKID())
 
 	oldVaultDEK := reopened.VaultDEK()
 	oldProjectDEK, err := reopened.ProjectDEK("uzirctl")
-	if err != nil {
-		t.Fatalf("ProjectDEK failed: %v", err)
-	}
+	require.NoError(t, err)
 
-	if err := reopened.RotateProjectAndVaultDEKs(); err != nil {
-		t.Fatalf("RotateProjectAndVaultDEKs failed: %v", err)
-	}
-	if bytes.Equal(oldVaultDEK, reopened.VaultDEK()) {
-		t.Fatal("expected VaultDEK to change after rotation")
-	}
+	require.NoError(t, reopened.RotateProjectAndVaultDEKs())
+	assert.NotEqual(t, oldVaultDEK, reopened.VaultDEK(), "expected VaultDEK to change after rotation")
+
 	newProjectDEK, err := reopened.ProjectDEK("uzirctl")
-	if err != nil {
-		t.Fatalf("ProjectDEK after rotation failed: %v", err)
-	}
-	if bytes.Equal(oldProjectDEK, newProjectDEK) {
-		t.Fatal("expected project DEK to change after rotation")
-	}
-	if _, err := reopened.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob); err == nil {
-		t.Fatal("expected old ciphertext to fail opening with rotated DEK")
-	}
+	require.NoError(t, err)
+	assert.NotEqual(t, oldProjectDEK, newProjectDEK, "expected project DEK to change after rotation")
 
-	if !reopened.DeleteProjectDEK("uzirctl") {
-		t.Fatal("expected DeleteProjectDEK to return true")
-	}
-	if reopened.DeleteProjectDEK("uzirctl") {
-		t.Fatal("expected second DeleteProjectDEK to return false")
-	}
+	_, err = reopened.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
+	require.Error(t, err, "expected old ciphertext to fail opening with rotated DEK")
+
+	assert.True(t, reopened.DeleteProjectDEK("uzirctl"))
+	assert.False(t, reopened.DeleteProjectDEK("uzirctl"))
 }
 
 func TestKeyringConcurrentAccess(t *testing.T) {
 	kek, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	keyring, err := crypto.NewKeyring(kek, "kek-concurrent")
-	if err != nil {
-		t.Fatalf("NewKeyring failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	var waitGroup sync.WaitGroup
 	for worker := range 8 {
@@ -317,26 +203,21 @@ func TestKeyringConcurrentAccess(t *testing.T) {
 			if workerID%2 == 1 {
 				project = "proj-odd"
 			}
-			if _, _, ensureErr := keyring.EnsureProjectDEK(project); ensureErr != nil {
-				t.Errorf("EnsureProjectDEK: %v", ensureErr)
+			_, _, ensureErr := keyring.EnsureProjectDEK(project)
+			if !assert.NoError(t, ensureErr) {
 				return
 			}
 			blob, sealErr := keyring.SealProjectObject(project, "aad", []byte("payload"))
-			if sealErr != nil {
-				t.Errorf("SealProjectObject: %v", sealErr)
+			if !assert.NoError(t, sealErr) {
 				return
 			}
 			opened, openErr := keyring.OpenProjectObject(project, "aad", blob)
-			if openErr != nil {
-				t.Errorf("OpenProjectObject: %v", openErr)
+			if !assert.NoError(t, openErr) {
 				return
 			}
-			if !bytes.Equal(opened, []byte("payload")) {
-				t.Errorf("unexpected payload %q", opened)
-			}
-			if _, marshalErr := keyring.Marshal(); marshalErr != nil {
-				t.Errorf("Marshal: %v", marshalErr)
-			}
+			assert.Equal(t, []byte("payload"), opened)
+			_, marshalErr := keyring.Marshal()
+			assert.NoError(t, marshalErr)
 		}(worker)
 	}
 	waitGroup.Wait()
@@ -344,30 +225,20 @@ func TestKeyringConcurrentAccess(t *testing.T) {
 
 func TestPasswordHashAndVerify(t *testing.T) {
 	hash, err := crypto.HashSecret("bvd_sec_my-super-secret")
-	if err != nil {
-		t.Fatalf("HashSecret failed: %v", err)
-	}
-	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=1,p=4$") {
-		t.Fatalf("unexpected hash prefix: %q", hash)
-	}
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=1,p=4$"), "unexpected hash prefix: %q", hash)
 
 	secondHash, err := crypto.HashSecret("bvd_sec_my-super-secret")
-	if err != nil {
-		t.Fatalf("second HashSecret failed: %v", err)
-	}
-	if hash == secondHash {
-		t.Fatal("expected unique salts to produce distinct hashes")
-	}
+	require.NoError(t, err)
+	assert.NotEqual(t, hash, secondHash, "expected unique salts to produce distinct hashes")
 
 	matched, err := crypto.VerifySecret("bvd_sec_my-super-secret", hash)
-	if err != nil || !matched {
-		t.Fatalf("expected valid secret to verify: matched=%v err=%v", matched, err)
-	}
+	require.NoError(t, err)
+	assert.True(t, matched)
 
 	matched, err = crypto.VerifySecret("bvd_sec_wrong-secret", hash)
-	if err != nil || matched {
-		t.Fatalf("expected wrong secret to fail without error: matched=%v err=%v", matched, err)
-	}
+	require.NoError(t, err)
+	assert.False(t, matched)
 
 	malformedHashes := []string{
 		"",
@@ -382,8 +253,7 @@ func TestPasswordHashAndVerify(t *testing.T) {
 	}
 	for _, bad := range malformedHashes {
 		ok, verifyErr := crypto.VerifySecret("anything", bad)
-		if ok || verifyErr == nil {
-			t.Errorf("malformed hash %q should fail with error, got ok=%v err=%v", bad, ok, verifyErr)
-		}
+		assert.False(t, ok, "malformed hash %q should not match", bad)
+		assert.Error(t, verifyErr, "malformed hash %q should fail with error", bad)
 	}
 }

@@ -4,17 +4,17 @@
 package importer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/model"
 )
@@ -100,16 +100,12 @@ func TestImportInfisicalUniversalAuthNestedFoldersAndVerify(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/api/v1/auth/universal-auth/login":
-			if request.Method != http.MethodPost {
-				t.Errorf("login method = %s, want POST", request.Method)
-			}
+			assert.Equal(t, http.MethodPost, request.Method)
 			var body struct {
 				ClientID     string `json:"clientId"`
 				ClientSecret string `json:"clientSecret"`
 			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Errorf("decode login request: %v", err)
-			}
+			assert.NoError(t, json.NewDecoder(request.Body).Decode(&body))
 			if body.ClientID != "client-123" || body.ClientSecret != "secret-456" {
 				http.Error(writer, "invalid credentials", http.StatusUnauthorized)
 				return
@@ -223,48 +219,28 @@ func TestImportInfisicalUniversalAuthNestedFoldersAndVerify(t *testing.T) {
 		Verify:          true,
 		HTTPClient:      server.Client(),
 	}, target)
-	if err != nil {
-		t.Fatalf("ImportInfisical failed: %v", err)
-	}
+	require.NoError(t, err, "ImportInfisical failed")
 
-	if loginCalls.Load() != 1 {
-		t.Fatalf("expected 1 login call, got %d", loginCalls.Load())
-	}
+	assert.Equal(t, int32(1), loginCalls.Load())
 	// Folders: prod (/, /control, /control/nodes, /control/nodes/latte, /deploy) + dev (/, /client) = 7.
-	if report.FoldersFound != 7 {
-		t.Fatalf("FoldersFound = %d, want 7", report.FoldersFound)
-	}
-	if report.SecretsFound != 5 || report.SecretsWritten != 5 || report.SecretsVerified != 5 {
-		t.Fatalf("unexpected counts: found=%d written=%d verified=%d", report.SecretsFound, report.SecretsWritten, report.SecretsVerified)
-	}
-	if len(report.Items) != 5 {
-		t.Fatalf("len(report.Items) = %d, want 5", len(report.Items))
-	}
+	assert.Equal(t, 7, report.FoldersFound)
+	assert.Equal(t, 5, report.SecretsFound)
+	assert.Equal(t, 5, report.SecretsWritten)
+	assert.Equal(t, 5, report.SecretsVerified)
+	require.Len(t, report.Items, 5)
 	for _, item := range report.Items {
-		if item.Status != "verified" {
-			t.Fatalf("item %+v has status %q, want verified", item, item.Status)
-		}
-		if item.SHA256 == "" {
-			t.Fatalf("item %+v missing SHA256", item)
-		}
+		assert.Equal(t, "verified", item.Status)
+		assert.NotEmpty(t, item.SHA256)
 	}
 
 	// Verify exact bytes for PEM key, trailing newline, and unexpanded reference.
 	gotPEM := target.secrets[secretMapKey("uzirctl", "prod", "/deploy", "github_app_key")]
-	if !bytes.Equal(gotPEM, []byte(pemPrivateKey)) {
-		t.Fatalf("PEM bytes mismatch: got %q, want %q", gotPEM, pemPrivateKey)
-	}
+	assert.Equal(t, []byte(pemPrivateKey), gotPEM)
 	gotTrailing := target.secrets[secretMapKey("uzirctl", "prod", "/", "linode_token")]
-	if !bytes.Equal(gotTrailing, []byte(trailingNewlineValue)) {
-		t.Fatalf("trailing newline bytes mismatch: got %q, want %q", gotTrailing, trailingNewlineValue)
-	}
-	if target.notes[secretMapKey("uzirctl", "prod", "/", "linode_token")] != "Linode API" {
-		t.Fatalf("expected comment to be preserved as notes")
-	}
+	assert.Equal(t, []byte(trailingNewlineValue), gotTrailing)
+	assert.Equal(t, "Linode API", target.notes[secretMapKey("uzirctl", "prod", "/", "linode_token")])
 	gotLiteral := target.secrets[secretMapKey("uzirctl", "prod", "/deploy", "template_literal")]
-	if string(gotLiteral) != literalReferenceValue {
-		t.Fatalf("literal reference mismatch: got %q, want %q", gotLiteral, literalReferenceValue)
-	}
+	assert.Equal(t, literalReferenceValue, string(gotLiteral))
 }
 
 func TestImportInfisicalDryRun(t *testing.T) {
@@ -301,24 +277,16 @@ func TestImportInfisicalDryRun(t *testing.T) {
 		Verify:          true,
 		HTTPClient:      server.Client(),
 	}, nil)
-	if err != nil {
-		t.Fatalf("dry-run ImportInfisical failed: %v", err)
-	}
+	require.NoError(t, err, "dry-run ImportInfisical failed")
 
-	if !report.DryRun {
-		t.Fatalf("expected report.DryRun = true")
-	}
-	if report.SecretsFound != 1 || report.SecretsWritten != 0 || report.SecretsVerified != 0 {
-		t.Fatalf("unexpected dry-run counts: %+v", report)
-	}
-	if len(report.Items) != 1 {
-		t.Fatalf("expected 1 dry-run item, got %d", len(report.Items))
-	}
-	if report.Items[0].Status != "dry_run" ||
-		report.Items[0].ByteLength != len(secretValue) ||
-		report.Items[0].SHA256 != model.DigestBytes([]byte(secretValue)) {
-		t.Fatalf("unexpected dry-run item: %+v", report.Items[0])
-	}
+	assert.True(t, report.DryRun)
+	assert.Equal(t, 1, report.SecretsFound)
+	assert.Zero(t, report.SecretsWritten)
+	assert.Zero(t, report.SecretsVerified)
+	require.Len(t, report.Items, 1)
+	assert.Equal(t, "dry_run", report.Items[0].Status)
+	assert.Equal(t, len(secretValue), report.Items[0].ByteLength)
+	assert.Equal(t, model.DigestBytes([]byte(secretValue)), report.Items[0].SHA256)
 }
 
 func TestImportInfisicalVerifyDetectsByteMismatch(t *testing.T) {
@@ -354,15 +322,8 @@ func TestImportInfisicalVerifyDetectsByteMismatch(t *testing.T) {
 		Verify:          true,
 		HTTPClient:      server.Client(),
 	}, target)
-	if err == nil {
-		t.Fatalf("expected verification error on byte mismatch")
-	}
-	if !strings.Contains(err.Error(), "byte parity mismatch") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if strings.Contains(err.Error(), "super-sensitive-value") {
-		t.Fatalf("verification error leaked secret plaintext: %v", err)
-	}
+	require.ErrorContains(t, err, "byte parity mismatch")
+	assert.NotContains(t, err.Error(), "super-sensitive-value", "verification error leaked secret plaintext")
 }
 
 func TestImportInfisicalTokenRefreshRetryAndRootPath(t *testing.T) {
@@ -379,9 +340,7 @@ func TestImportInfisicalTokenRefreshRetryAndRootPath(t *testing.T) {
 				"accessToken": fmt.Sprintf("token-%d", count),
 			})
 		case "/api/v2/folders":
-			if request.URL.Query().Get("path") != "/client" {
-				t.Errorf("expected root path /client, got %q", request.URL.Query().Get("path"))
-			}
+			assert.Equal(t, "/client", request.URL.Query().Get("path"))
 			_ = json.NewEncoder(writer).Encode(map[string]any{"folders": []any{}})
 		case "/api/v4/secrets":
 			attempt := secretsAttempt.Add(1)
@@ -422,18 +381,10 @@ func TestImportInfisicalTokenRefreshRetryAndRootPath(t *testing.T) {
 		Verify:          true,
 		HTTPClient:      server.Client(),
 	}, target)
-	if err != nil {
-		t.Fatalf("ImportInfisical with retry/refresh failed: %v", err)
-	}
-	if loginCount.Load() != 2 {
-		t.Fatalf("expected 2 login calls after 401 refresh, got %d", loginCount.Load())
-	}
-	if report.SecretsVerified != 1 {
-		t.Fatalf("expected 1 verified secret, got %d", report.SecretsVerified)
-	}
-	if !target.folders["uzir-agents/dev:/client"] {
-		t.Fatalf("expected /client folder to be ensured on target")
-	}
+	require.NoError(t, err, "ImportInfisical with retry/refresh failed")
+	assert.Equal(t, int32(2), loginCount.Load())
+	assert.Equal(t, 1, report.SecretsVerified)
+	assert.True(t, target.folders["uzir-agents/dev:/client"], "expected /client folder to be ensured on target")
 }
 
 func TestImportInfisicalValidationErrors(t *testing.T) {
@@ -509,12 +460,7 @@ func TestImportInfisicalValidationErrors(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := ImportInfisical(context.Background(), testCase.options, testCase.target)
-			if err == nil {
-				t.Fatalf("expected error for %s, got nil", testCase.name)
-			}
-			if !errors.Is(err, model.ErrInvalidInput) {
-				t.Fatalf("expected ErrInvalidInput for %s, got %v", testCase.name, err)
-			}
+			require.ErrorIs(t, err, model.ErrInvalidInput)
 		})
 	}
 }

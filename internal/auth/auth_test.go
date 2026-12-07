@@ -15,7 +15,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -28,6 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/internal/model"
 )
@@ -36,9 +38,7 @@ func TestTokenSignerSignVerifyAndSkew(t *testing.T) {
 	t.Parallel()
 
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate ed25519 key: %v", err)
-	}
+	require.NoError(t, err)
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	signer := NewTokenSigner(privateKey, publicKey)
@@ -53,67 +53,49 @@ func TestTokenSignerSignVerifyAndSkew(t *testing.T) {
 	}
 
 	token, issuedClaims, err := signer.IssueForIdentity(identity, "universal", model.ListenerWorkload, 15*time.Minute, 2*time.Hour)
-	if err != nil {
-		t.Fatalf("IssueForIdentity: %v", err)
-	}
-	if !strings.HasPrefix(token, TokenPrefix) {
-		t.Fatalf("expected token to start with %q, got %q", TokenPrefix, token)
-	}
-	if issuedClaims.JTI == "" || issuedClaims.Subject != "id-agent" {
-		t.Fatalf("unexpected issued claims: %+v", issuedClaims)
-	}
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(token, TokenPrefix), "expected token to start with %q, got %q", TokenPrefix, token)
+	assert.NotEmpty(t, issuedClaims.JTI)
+	assert.Equal(t, "id-agent", issuedClaims.Subject)
 
 	verified, err := signer.Verify(token)
-	if err != nil {
-		t.Fatalf("Verify valid token: %v", err)
-	}
-	if verified != issuedClaims {
-		t.Fatalf("verified claims mismatch: got %+v, want %+v", verified, issuedClaims)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, issuedClaims, verified)
 
 	// Within 30s expiration skew should still pass.
 	now = time.Unix(issuedClaims.ExpiresAt+25, 0).UTC()
-	if _, err := signer.Verify(token); err != nil {
-		t.Fatalf("expected token within 30s skew to verify, got %v", err)
-	}
+	_, err = signer.Verify(token)
+	require.NoError(t, err)
 
 	// Beyond 30s skew must fail.
 	now = time.Unix(issuedClaims.ExpiresAt+31, 0).UTC()
-	if _, err := signer.Verify(token); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for expired token, got %v", err)
-	}
+	_, err = signer.Verify(token)
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 
 	// Tampered token must fail.
 	now = time.Date(2026, 6, 1, 12, 1, 0, 0, time.UTC)
 	tampered := token[:len(token)-2] + "AA"
-	if _, err := signer.Verify(tampered); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for tampered token, got %v", err)
-	}
+	_, err = signer.Verify(tampered)
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 
 	// Different public key must fail.
 	otherPublic, otherPrivate, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate other ed25519 key: %v", err)
-	}
+	require.NoError(t, err)
 	otherSigner := NewTokenSigner(otherPrivate, otherPublic)
 	otherSigner.now = func() time.Time { return now }
-	if _, err := otherSigner.Verify(token); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for wrong key, got %v", err)
-	}
+	_, err = otherSigner.Verify(token)
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 
 	// Missing prefix must fail.
-	if _, err := signer.Verify("not_a_boveda_token"); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for missing prefix, got %v", err)
-	}
+	_, err = signer.Verify("not_a_boveda_token")
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 }
 
 func TestTokenSignerRenew(t *testing.T) {
 	t.Parallel()
 
 	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
+	require.NoError(t, err)
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	signer := NewTokenSigner(privateKey, nil)
@@ -127,63 +109,42 @@ func TestTokenSignerRenew(t *testing.T) {
 	}
 
 	_, claims, err := signer.IssueForIdentity(identity, "universal", model.ListenerWorkload, 15*time.Minute, 2*time.Hour)
-	if err != nil {
-		t.Fatalf("IssueForIdentity: %v", err)
-	}
+	require.NoError(t, err)
 
 	// Renew 20 minutes later: exp must be capped at MaxExpiresAt (30 minutes from start).
 	now = now.Add(20 * time.Minute)
 	renewedToken, renewedClaims, err := signer.Renew(claims, identity, 15*time.Minute)
-	if err != nil {
-		t.Fatalf("Renew: %v", err)
-	}
-	if renewedClaims.ExpiresAt != claims.MaxExpiresAt {
-		t.Fatalf("expected renewed exp capped at %d, got %d", claims.MaxExpiresAt, renewedClaims.ExpiresAt)
-	}
-	if renewedClaims.JTI == claims.JTI {
-		t.Fatalf("expected renewed token to have a fresh JTI")
-	}
-	if _, err := signer.Verify(renewedToken); err != nil {
-		t.Fatalf("Verify renewed token: %v", err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, claims.MaxExpiresAt, renewedClaims.ExpiresAt)
+	assert.NotEqual(t, claims.JTI, renewedClaims.JTI)
+	_, err = signer.Verify(renewedToken)
+	require.NoError(t, err)
 
 	// At MaxExpiresAt renewal must fail.
 	now = time.Unix(claims.MaxExpiresAt, 0).UTC()
-	if _, _, err := signer.Renew(renewedClaims, identity, 15*time.Minute); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized at max_exp, got %v", err)
-	}
+	_, _, err = signer.Renew(renewedClaims, identity, 15*time.Minute)
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 
 	// Disabled identity cannot renew.
 	now = time.Date(2026, 6, 1, 12, 5, 0, 0, time.UTC)
 	identity.Disabled = true
-	if _, _, err := signer.Renew(claims, identity, 15*time.Minute); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for disabled identity, got %v", err)
-	}
+	_, _, err = signer.Renew(claims, identity, 15*time.Minute)
+	require.ErrorIs(t, err, model.ErrUnauthorized)
 }
 
 func TestOIDCVerifierAllAlgorithmsAndKeyRotation(t *testing.T) {
 	t.Parallel()
 
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate RSA key: %v", err)
-	}
+	require.NoError(t, err)
 	ec256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate P-256 key: %v", err)
-	}
+	require.NoError(t, err)
 	ec384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate P-384 key: %v", err)
-	}
+	require.NoError(t, err)
 	edPublic, edPrivate, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate Ed25519 key: %v", err)
-	}
+	require.NoError(t, err)
 	rotatedEdPublic, rotatedEdPrivate, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate rotated Ed25519 key: %v", err)
-	}
+	require.NoError(t, err)
 
 	var jwksMutex sync.RWMutex
 	activeKeys := []jwkRecord{
@@ -260,21 +221,13 @@ func TestOIDCVerifierAllAlgorithmsAndKeyRotation(t *testing.T) {
 	for _, testCase := range algorithmCases {
 		rawJWT := signTestJWT(t, testCase.alg, testCase.kid, testCase.signerKey, baseClaims)
 		claims, checks, failureDetail, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, rawJWT)
-		if verifyErr != nil {
-			t.Fatalf("%s: VerifyJWT failed: %v (detail=%q, checks=%+v)", testCase.name, verifyErr, failureDetail, checks)
-		}
-		if failureDetail != "" {
-			t.Fatalf("%s: expected empty failureDetail, got %q", testCase.name, failureDetail)
-		}
-		if claims["repository"] != "cafecito-games/uzir" {
-			t.Fatalf("%s: unexpected claims: %+v", testCase.name, claims)
-		}
+		require.NoError(t, verifyErr, "%s: VerifyJWT failed (detail=%q, checks=%+v)", testCase.name, failureDetail, checks)
+		assert.Empty(t, failureDetail, "%s: expected empty failureDetail", testCase.name)
+		assert.Equal(t, "cafecito-games/uzir", claims["repository"], "%s: unexpected claims", testCase.name)
 	}
 
 	// All 6 verifications should have used the single cached JWKS fetch.
-	if got := jwksHits.Load(); got != 1 {
-		t.Fatalf("expected 1 JWKS fetch from cache, got %d", got)
-	}
+	assert.Equal(t, int32(1), jwksHits.Load())
 
 	// Rotate keys on the mock OIDC provider.
 	jwksMutex.Lock()
@@ -285,21 +238,15 @@ func TestOIDCVerifierAllAlgorithmsAndKeyRotation(t *testing.T) {
 
 	// Within 30s cooldown, unknown kid must not hammer JWKS endpoint.
 	now = now.Add(10 * time.Second)
-	if _, _, _, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, rotatedJWT); !errors.Is(verifyErr, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized during JWKS refresh cooldown, got %v", verifyErr)
-	}
-	if got := jwksHits.Load(); got != 1 {
-		t.Fatalf("expected JWKS refresh rate-limited to 1 hit, got %d", got)
-	}
+	_, _, _, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, rotatedJWT)
+	require.ErrorIs(t, verifyErr, model.ErrUnauthorized)
+	assert.Equal(t, int32(1), jwksHits.Load())
 
 	// After 30s cooldown, unknown kid triggers a single forced refresh and verifies cleanly.
 	now = now.Add(25 * time.Second)
-	if _, _, _, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, rotatedJWT); verifyErr != nil {
-		t.Fatalf("expected rotated key verification to succeed after cooldown, got %v", verifyErr)
-	}
-	if got := jwksHits.Load(); got != 2 {
-		t.Fatalf("expected 2 JWKS hits after key rotation refresh, got %d", got)
-	}
+	_, _, _, verifyErr = verifier.VerifyJWT(context.Background(), oidcConfig, rotatedJWT)
+	require.NoError(t, verifyErr)
+	assert.Equal(t, int32(2), jwksHits.Load())
 
 	// Expired JWT fails cleanly with safe failure detail.
 	expiredClaims := map[string]any{
@@ -312,49 +259,35 @@ func TestOIDCVerifierAllAlgorithmsAndKeyRotation(t *testing.T) {
 	}
 	expiredJWT := signTestJWT(t, "EdDSA", "ed-2", rotatedEdPrivate, expiredClaims)
 	_, checks, failureDetail, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, expiredJWT)
-	if !errors.Is(verifyErr, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for expired/mismatched JWT, got %v", verifyErr)
-	}
-	if !strings.Contains(failureDetail, "expired") || !strings.Contains(failureDetail, "environment") {
-		t.Fatalf("expected detailed failure reason covering exp and environment, got %q", failureDetail)
-	}
-	if strings.Contains(failureDetail, expiredJWT) {
-		t.Fatalf("failureDetail must never contain raw JWT")
-	}
-	if len(checks) == 0 {
-		t.Fatalf("expected detailed checks slice")
-	}
+	require.ErrorIs(t, verifyErr, model.ErrUnauthorized)
+	assert.Contains(t, failureDetail, "expired")
+	assert.Contains(t, failureDetail, "environment")
+	assert.NotContains(t, failureDetail, expiredJWT)
+	assert.NotEmpty(t, checks)
 
 	// Unsupported alg "none" is rejected fail-closed.
 	noneHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 	nonePayload := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"x"}`))
 	noneJWT := noneHeader + "." + nonePayload + ".sig"
-	if _, _, _, verifyErr := verifier.VerifyJWT(context.Background(), oidcConfig, noneJWT); !errors.Is(verifyErr, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for alg=none, got %v", verifyErr)
-	}
+	_, _, _, verifyErr = verifier.VerifyJWT(context.Background(), oidcConfig, noneJWT)
+	require.ErrorIs(t, verifyErr, model.ErrUnauthorized)
 }
 
 func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 	t.Parallel()
 
 	// Empty repo rejected unless AllowBroad=true.
-	if _, err := BuildGitHubOIDCConfig(GitHubOIDCOptions{}); !errors.Is(err, model.ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for empty repo without AllowBroad, got %v", err)
-	}
-	if _, err := BuildGitHubOIDCConfig(GitHubOIDCOptions{Repo: "no-slash"}); !errors.Is(err, model.ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for invalid repo format, got %v", err)
-	}
+	_, err := BuildGitHubOIDCConfig(GitHubOIDCOptions{})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+	_, err = BuildGitHubOIDCConfig(GitHubOIDCOptions{Repo: "no-slash"})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
 
 	broadConfig, err := BuildGitHubOIDCConfig(GitHubOIDCOptions{
 		AllowBroad: true,
 		Audience:   "https://boveda.example.com",
 	})
-	if err != nil {
-		t.Fatalf("BuildGitHubOIDCConfig(AllowBroad): %v", err)
-	}
-	if broadConfig.Issuer != GitHubOIDCIssuer {
-		t.Fatalf("expected issuer %q, got %q", GitHubOIDCIssuer, broadConfig.Issuer)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, GitHubOIDCIssuer, broadConfig.Issuer)
 
 	githubConfig, err := BuildGitHubOIDCConfig(GitHubOIDCOptions{
 		Repo:         "cafecito-games/uzir",
@@ -363,9 +296,7 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 		Workflow:     "deploy.yml",
 		Audience:     "https://boveda.cafecito.games",
 	})
-	if err != nil {
-		t.Fatalf("BuildGitHubOIDCConfig: %v", err)
-	}
+	require.NoError(t, err)
 
 	allowed, checks := SimulateClaims(*githubConfig, map[string]any{
 		"iss":              GitHubOIDCIssuer,
@@ -375,9 +306,7 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 		"environment":      "production",
 		"job_workflow_ref": "cafecito-games/uzir/.github/workflows/deploy.yml@refs/heads/main",
 	})
-	if !allowed {
-		t.Fatalf("expected SimulateClaims to allow matching GitHub claims, checks=%+v", checks)
-	}
+	assert.True(t, allowed, "expected SimulateClaims to allow matching GitHub claims, checks=%+v", checks)
 
 	allowed, checks = SimulateClaims(*githubConfig, map[string]any{
 		"iss":              GitHubOIDCIssuer,
@@ -387,9 +316,7 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 		"environment":      "production",
 		"job_workflow_ref": "cafecito-games/uzir/.github/workflows/deploy.yml@refs/heads/feature",
 	})
-	if allowed {
-		t.Fatalf("expected SimulateClaims to reject mismatched ref, checks=%+v", checks)
-	}
+	assert.False(t, allowed, "expected SimulateClaims to reject mismatched ref, checks=%+v", checks)
 
 	identity := model.Identity{
 		ID:       "id-gh-deploy",
@@ -400,17 +327,13 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 
 	for _, format := range []string{"github-actions", "github-actions-curl", "universal-cli"} {
 		snippet, snippetErr := GenerateSnippet(identity, "https://boveda.cafecito.games/", format)
-		if snippetErr != nil {
-			t.Fatalf("GenerateSnippet(%q): %v", format, snippetErr)
-		}
-		if !strings.Contains(snippet, "id-gh-deploy") || !strings.Contains(snippet, "https://boveda.cafecito.games") {
-			t.Fatalf("snippet %q missing expected identity or URL:\n%s", format, snippet)
-		}
+		require.NoError(t, snippetErr)
+		assert.Contains(t, snippet, "id-gh-deploy")
+		assert.Contains(t, snippet, "https://boveda.cafecito.games")
 	}
 
-	if _, snippetErr := GenerateSnippet(identity, "https://boveda.cafecito.games", "unknown"); !errors.Is(snippetErr, model.ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for unknown snippet format, got %v", snippetErr)
-	}
+	_, snippetErr := GenerateSnippet(identity, "https://boveda.cafecito.games", "unknown")
+	require.ErrorIs(t, snippetErr, model.ErrInvalidInput)
 }
 
 func TestTailscaleWhoIsVerifier(t *testing.T) {
@@ -419,13 +342,10 @@ func TestTailscaleWhoIsVerifier(t *testing.T) {
 	t.Run("disabled verifier rejects", func(t *testing.T) {
 		t.Parallel()
 		verifier := NewTailscaleWhoIsVerifier(config.TailscaleWhoIsConfig{Enabled: false})
-		if verifier.Enabled() {
-			t.Fatalf("expected Enabled() == false")
-		}
+		assert.False(t, verifier.Enabled())
 		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
-		if _, err := verifier.VerifyRequest(context.Background(), request); !errors.Is(err, model.ErrUnauthorized) {
-			t.Fatalf("expected ErrUnauthorized when disabled, got %v", err)
-		}
+		_, err := verifier.VerifyRequest(context.Background(), request)
+		require.ErrorIs(t, err, model.ErrUnauthorized)
 	})
 
 	t.Run("trusted proxy headers", func(t *testing.T) {
@@ -441,33 +361,25 @@ func TestTailscaleWhoIsVerifier(t *testing.T) {
 		request.Header.Set("Tailscale-User-Name", "Christian")
 
 		peer, err := verifier.VerifyRequest(context.Background(), request)
-		if err != nil {
-			t.Fatalf("VerifyRequest allowed header: %v", err)
-		}
-		if peer.Source != "proxy_header" || peer.DisplayName != "Christian" {
-			t.Fatalf("unexpected peer: %+v", peer)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, "proxy_header", peer.Source)
+		assert.Equal(t, "Christian", peer.DisplayName)
 
 		deniedRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
 		deniedRequest.Header.Set("Tailscale-User-Login", "intruder@example.com")
-		if _, err := verifier.VerifyRequest(context.Background(), deniedRequest); !errors.Is(err, model.ErrForbidden) {
-			t.Fatalf("expected ErrForbidden for disallowed login, got %v", err)
-		}
+		_, err = verifier.VerifyRequest(context.Background(), deniedRequest)
+		require.ErrorIs(t, err, model.ErrForbidden)
 	})
 
 	t.Run("unix socket localapi whois", func(t *testing.T) {
 		t.Parallel()
 
 		socketDir, err := os.MkdirTemp("", "bvd-ts-*")
-		if err != nil {
-			t.Fatalf("create socket dir: %v", err)
-		}
+		require.NoError(t, err)
 		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 		socketPath := filepath.Join(socketDir, "ts.sock")
 		listener, err := net.Listen("unix", socketPath)
-		if err != nil {
-			t.Fatalf("listen unix socket: %v", err)
-		}
+		require.NoError(t, err)
 		defer func() { _ = listener.Close() }()
 
 		mux := http.NewServeMux()
@@ -504,37 +416,29 @@ func TestTailscaleWhoIsVerifier(t *testing.T) {
 		reqUser.RemoteAddr = "100.64.0.10:51234"
 		reqUser.Header.Set("Tailscale-User-Login", "spoofed@example.com")
 		peer, err := verifier.VerifyRequest(context.Background(), reqUser)
-		if err != nil {
-			t.Fatalf("VerifyRequest localapi user: %v", err)
-		}
-		if peer.Source != "localapi" || peer.LoginName != "christian@cafecito.games" || peer.NodeName != "latte.tailnet.ts.net." {
-			t.Fatalf("unexpected localapi user peer: %+v", peer)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, "localapi", peer.Source)
+		assert.Equal(t, "christian@cafecito.games", peer.LoginName)
+		assert.Equal(t, "latte.tailnet.ts.net.", peer.NodeName)
 
 		// Allowed tag match via Unix socket.
 		reqTag := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
 		reqTag.RemoteAddr = "100.64.0.20:51234"
 		peer, err = verifier.VerifyRequest(context.Background(), reqTag)
-		if err != nil {
-			t.Fatalf("VerifyRequest localapi tag: %v", err)
-		}
-		if len(peer.Tags) != 1 || peer.Tags[0] != "tag:admin" {
-			t.Fatalf("unexpected localapi tag peer: %+v", peer)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tag:admin"}, peer.Tags)
 
 		// Disallowed peer returns ErrForbidden.
 		reqDenied := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
 		reqDenied.RemoteAddr = "100.64.0.99:51234"
-		if _, err := verifier.VerifyRequest(context.Background(), reqDenied); !errors.Is(err, model.ErrForbidden) {
-			t.Fatalf("expected ErrForbidden for disallowed localapi peer, got %v", err)
-		}
+		_, err = verifier.VerifyRequest(context.Background(), reqDenied)
+		require.ErrorIs(t, err, model.ErrForbidden)
 
 		// Unknown address returns ErrUnauthorized.
 		reqUnknown := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
 		reqUnknown.RemoteAddr = "127.0.0.1:12345"
-		if _, err := verifier.VerifyRequest(context.Background(), reqUnknown); !errors.Is(err, model.ErrUnauthorized) {
-			t.Fatalf("expected ErrUnauthorized for non-tailscale address, got %v", err)
-		}
+		_, err = verifier.VerifyRequest(context.Background(), reqUnknown)
+		require.ErrorIs(t, err, model.ErrUnauthorized)
 	})
 }
 
@@ -546,13 +450,9 @@ func signTestJWT(t *testing.T, alg, kid string, key any, claims map[string]any) 
 		"kid": kid,
 		"typ": "JWT",
 	})
-	if err != nil {
-		t.Fatalf("marshal jwt header: %v", err)
-	}
+	require.NoError(t, err)
 	payloadJSON, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatalf("marshal jwt payload: %v", err)
-	}
+	require.NoError(t, err)
 
 	encodedHeader := base64.RawURLEncoding.EncodeToString(headerJSON)
 	encodedPayload := base64.RawURLEncoding.EncodeToString(payloadJSON)
@@ -586,11 +486,9 @@ func signTestJWT(t *testing.T, alg, kid string, key any, claims map[string]any) 
 	case "EdDSA":
 		signature = ed25519.Sign(key.(ed25519.PrivateKey), signingInput)
 	default:
-		t.Fatalf("unsupported test alg %q", alg)
+		require.Failf(t, "unsupported test alg", "unsupported test alg %q", alg)
 	}
-	if err != nil {
-		t.Fatalf("sign %s jwt: %v", alg, err)
-	}
+	require.NoError(t, err)
 
 	return encodedHeader + "." + encodedPayload + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
@@ -616,9 +514,7 @@ func rsaToJWK(kid string, publicKey *rsa.PublicKey) jwkRecord {
 func ecToJWK(t *testing.T, kid, curveName string, publicKey *ecdsa.PublicKey) jwkRecord {
 	t.Helper()
 	raw, err := publicKey.Bytes()
-	if err != nil {
-		t.Fatalf("encode EC public key: %v", err)
-	}
+	require.NoError(t, err)
 	coordLen := (len(raw) - 1) / 2
 	xBytes := raw[1 : 1+coordLen]
 	yBytes := raw[1+coordLen:]

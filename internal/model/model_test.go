@@ -4,14 +4,15 @@
 package model_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/model"
 )
@@ -26,23 +27,18 @@ func TestValidAction(t *testing.T) {
 		model.ActionAll,
 	}
 	for _, action := range validActions {
-		if !model.ValidAction(action) {
-			t.Errorf("expected action %q to be valid", action)
-		}
+		assert.True(t, model.ValidAction(action), "expected action %q to be valid", action)
 	}
 
 	for _, invalid := range []model.Action{"", "exec", "READ", "list,read"} {
-		if model.ValidAction(invalid) {
-			t.Errorf("expected action %q to be invalid", invalid)
-		}
+		assert.False(t, model.ValidAction(invalid), "expected action %q to be invalid", invalid)
 	}
 }
 
 func TestSecretRecordLatestVersion(t *testing.T) {
 	emptyRecord := &model.SecretRecord{}
-	if _, ok := emptyRecord.LatestVersion(); ok {
-		t.Fatal("expected empty SecretRecord to have no latest version")
-	}
+	_, ok := emptyRecord.LatestVersion()
+	require.False(t, ok, "expected empty SecretRecord to have no latest version")
 
 	record := &model.SecretRecord{
 		CurrentVersion: 2,
@@ -53,12 +49,9 @@ func TestSecretRecordLatestVersion(t *testing.T) {
 		},
 	}
 	latest, ok := record.LatestVersion()
-	if !ok {
-		t.Fatal("expected latest version to exist")
-	}
-	if latest.Version != 2 || !bytes.Equal(latest.Value, []byte("v2")) {
-		t.Fatalf("unexpected latest version: %+v", latest)
-	}
+	require.True(t, ok, "expected latest version to exist")
+	assert.Equal(t, 2, latest.Version)
+	assert.Equal(t, []byte("v2"), latest.Value)
 
 	fallbackRecord := &model.SecretRecord{
 		CurrentVersion: 99,
@@ -68,75 +61,48 @@ func TestSecretRecordLatestVersion(t *testing.T) {
 		},
 	}
 	fallback, ok := fallbackRecord.LatestVersion()
-	if !ok {
-		t.Fatal("expected fallback version to exist")
-	}
-	if fallback.Version != 4 {
-		t.Fatalf("expected fallback version 4, got %d", fallback.Version)
-	}
+	require.True(t, ok, "expected fallback version to exist")
+	assert.Equal(t, 4, fallback.Version)
 }
 
 func TestEncodeDecodeSecretBytes(t *testing.T) {
 	t.Run("exact UTF-8 bytes including whitespace and newlines", func(t *testing.T) {
 		raw := []byte("  leading and trailing spaces\n\n-----BEGIN KEY-----\nline\n")
 		encoded, encoding := model.EncodeSecretBytes(raw)
-		if encoding != model.EncodingUTF8 {
-			t.Fatalf("expected utf8 encoding, got %q", encoding)
-		}
-		if encoded != string(raw) {
-			t.Fatalf("expected verbatim string, got %q", encoded)
-		}
+		assert.Equal(t, model.EncodingUTF8, encoding)
+		assert.Equal(t, string(raw), encoded)
 
 		decoded, err := model.DecodeSecretBytes(encoded, encoding)
-		if err != nil {
-			t.Fatalf("DecodeSecretBytes returned error: %v", err)
-		}
-		if !bytes.Equal(decoded, raw) {
-			t.Fatalf("decoded bytes mismatch: got %q want %q", decoded, raw)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, raw, decoded)
 
 		decodedDefault, err := model.DecodeSecretBytes(encoded, "")
-		if err != nil {
-			t.Fatalf("DecodeSecretBytes with empty encoding failed: %v", err)
-		}
-		if !bytes.Equal(decodedDefault, raw) {
-			t.Fatalf("default decoded bytes mismatch")
-		}
+		require.NoError(t, err)
+		assert.Equal(t, raw, decodedDefault)
 	})
 
 	t.Run("binary non-UTF8 bytes use base64", func(t *testing.T) {
 		raw := []byte{0x00, 0xff, 0xfe, 0x80, 0x01, 0x02}
 		encoded, encoding := model.EncodeSecretBytes(raw)
-		if encoding != model.EncodingBase64 {
-			t.Fatalf("expected base64 encoding, got %q", encoding)
-		}
+		assert.Equal(t, model.EncodingBase64, encoding)
 
 		decoded, err := model.DecodeSecretBytes(encoded, encoding)
-		if err != nil {
-			t.Fatalf("DecodeSecretBytes base64 failed: %v", err)
-		}
-		if !bytes.Equal(decoded, raw) {
-			t.Fatalf("binary round-trip mismatch: got %x want %x", decoded, raw)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, raw, decoded)
 	})
 
 	t.Run("invalid base64 and unsupported encoding fail", func(t *testing.T) {
-		if _, err := model.DecodeSecretBytes("!!!not-base64!!!", model.EncodingBase64); !errors.Is(err, model.ErrInvalidInput) {
-			t.Fatalf("expected ErrInvalidInput for invalid base64, got %v", err)
-		}
-		if _, err := model.DecodeSecretBytes("hello", model.SecretEncoding("hex")); !errors.Is(err, model.ErrInvalidInput) {
-			t.Fatalf("expected ErrInvalidInput for unsupported encoding, got %v", err)
-		}
+		_, err := model.DecodeSecretBytes("!!!not-base64!!!", model.EncodingBase64)
+		require.ErrorIs(t, err, model.ErrInvalidInput)
+
+		_, err = model.DecodeSecretBytes("hello", model.SecretEncoding("hex"))
+		require.ErrorIs(t, err, model.ErrInvalidInput)
 	})
 }
 
 func TestDigestBytes(t *testing.T) {
-	if got := model.DigestBytes(nil); got != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
-		t.Fatalf("unexpected empty sha256: %s", got)
-	}
-	if got := model.DigestBytes([]byte("hello")); got != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" {
-		t.Fatalf("unexpected hello sha256: %s", got)
-	}
+	assert.Equal(t, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", model.DigestBytes(nil))
+	assert.Equal(t, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", model.DigestBytes([]byte("hello")))
 }
 
 func TestIdentitySanitized(t *testing.T) {
@@ -172,28 +138,19 @@ func TestIdentitySanitized(t *testing.T) {
 	}
 
 	sanitized := original.Sanitized()
-	if len(sanitized.ClientSecrets) != 1 || sanitized.ClientSecrets[0].Hash != "" {
-		t.Fatalf("expected sanitized client secret hash to be empty, got %+v", sanitized.ClientSecrets)
-	}
-	if original.ClientSecrets[0].Hash == "" {
-		t.Fatal("sanitizing must not mutate original identity")
-	}
+	require.Len(t, sanitized.ClientSecrets, 1)
+	assert.Empty(t, sanitized.ClientSecrets[0].Hash)
+	assert.NotEmpty(t, original.ClientSecrets[0].Hash, "sanitizing must not mutate original identity")
 
 	sanitized.AllowedCIDRs[0] = "192.168.0.0/16"
 	sanitized.OIDC.Claims["repository"][0] = "other/repo"
-	if original.AllowedCIDRs[0] != "10.0.0.0/8" {
-		t.Fatal("mutating sanitized CIDRs affected original")
-	}
-	if original.OIDC.Claims["repository"][0] != "cafecito-games/uzir" {
-		t.Fatal("mutating sanitized OIDC claims affected original")
-	}
+	assert.Equal(t, "10.0.0.0/8", original.AllowedCIDRs[0], "mutating sanitized CIDRs affected original")
+	assert.Equal(t, "cafecito-games/uzir", original.OIDC.Claims["repository"][0], "mutating sanitized OIDC claims affected original")
 }
 
 func TestValidateSlug(t *testing.T) {
 	for _, valid := range []string{"a", "uzirctl", "prod-1", "my_project_2", "0-alpha"} {
-		if err := model.ValidateSlug(valid); err != nil {
-			t.Errorf("slug %q should be valid, got %v", valid, err)
-		}
+		require.NoError(t, model.ValidateSlug(valid), "slug %q should be valid", valid)
 	}
 
 	invalidCases := []string{
@@ -207,17 +164,13 @@ func TestValidateSlug(t *testing.T) {
 		strings.Repeat("a", 65),
 	}
 	for _, invalid := range invalidCases {
-		if err := model.ValidateSlug(invalid); !errors.Is(err, model.ErrInvalidInput) {
-			t.Errorf("slug %q should fail with ErrInvalidInput, got %v", invalid, err)
-		}
+		assert.ErrorIs(t, model.ValidateSlug(invalid), model.ErrInvalidInput, "slug %q should fail with ErrInvalidInput", invalid)
 	}
 }
 
 func TestValidateSecretName(t *testing.T) {
 	for _, valid := range []string{"DATABASE_URL", "tls.key", "my-secret", "spaces allowed"} {
-		if err := model.ValidateSecretName(valid); err != nil {
-			t.Errorf("secret name %q should be valid, got %v", valid, err)
-		}
+		require.NoError(t, model.ValidateSecretName(valid), "secret name %q should be valid", valid)
 	}
 
 	invalidCases := []string{
@@ -232,9 +185,7 @@ func TestValidateSecretName(t *testing.T) {
 		strings.Repeat("x", 257),
 	}
 	for _, invalid := range invalidCases {
-		if err := model.ValidateSecretName(invalid); !errors.Is(err, model.ErrInvalidInput) {
-			t.Errorf("secret name %q should fail with ErrInvalidInput, got %v", invalid, err)
-		}
+		assert.ErrorIs(t, model.ValidateSecretName(invalid), model.ErrInvalidInput, "secret name %q should fail with ErrInvalidInput", invalid)
 	}
 }
 
@@ -253,12 +204,8 @@ func TestNormalizeFolderPathAndHierarchy(t *testing.T) {
 
 	for _, testCase := range cases {
 		normalized, err := model.NormalizeFolderPath(testCase.raw)
-		if err != nil {
-			t.Fatalf("NormalizeFolderPath(%q) unexpected error: %v", testCase.raw, err)
-		}
-		if normalized != testCase.expected {
-			t.Fatalf("NormalizeFolderPath(%q) = %q, want %q", testCase.raw, normalized, testCase.expected)
-		}
+		require.NoError(t, err, "NormalizeFolderPath(%q)", testCase.raw)
+		assert.Equal(t, testCase.expected, normalized, "NormalizeFolderPath(%q)", testCase.raw)
 	}
 
 	invalidPaths := []string{
@@ -271,44 +218,23 @@ func TestNormalizeFolderPathAndHierarchy(t *testing.T) {
 		"/" + strings.Repeat("a", 513),
 	}
 	for _, invalid := range invalidPaths {
-		if _, err := model.NormalizeFolderPath(invalid); !errors.Is(err, model.ErrInvalidInput) {
-			t.Errorf("path %q should fail with ErrInvalidInput, got %v", invalid, err)
-		}
+		_, err := model.NormalizeFolderPath(invalid)
+		require.ErrorIs(t, err, model.ErrInvalidInput, "path %q should fail with ErrInvalidInput", invalid)
 	}
 
-	if got := model.ParentFolder("/"); got != "/" {
-		t.Fatalf("ParentFolder(/) = %q", got)
-	}
-	if got := model.ParentFolder(""); got != "/" {
-		t.Fatalf("ParentFolder('') = %q", got)
-	}
-	if got := model.ParentFolder("/deploy"); got != "/" {
-		t.Fatalf("ParentFolder(/deploy) = %q", got)
-	}
-	if got := model.ParentFolder("/control/nodes/latte"); got != "/control/nodes" {
-		t.Fatalf("ParentFolder(/control/nodes/latte) = %q", got)
-	}
+	assert.Equal(t, "/", model.ParentFolder("/"))
+	assert.Equal(t, "/", model.ParentFolder(""))
+	assert.Equal(t, "/", model.ParentFolder("/deploy"))
+	assert.Equal(t, "/control/nodes", model.ParentFolder("/control/nodes/latte"))
 
-	if got := model.AncestorFolders("/"); !slices.Equal(got, []string{"/"}) {
-		t.Fatalf("AncestorFolders(/) = %v", got)
-	}
+	assert.Equal(t, []string{"/"}, model.AncestorFolders("/"))
 	expectedAncestors := []string{"/", "/control", "/control/nodes", "/control/nodes/latte"}
-	if got := model.AncestorFolders("/control/nodes/latte"); !slices.Equal(got, expectedAncestors) {
-		t.Fatalf("AncestorFolders mismatch: got %v want %v", got, expectedAncestors)
-	}
+	assert.Equal(t, expectedAncestors, model.AncestorFolders("/control/nodes/latte"))
 
-	if got := model.JoinSecretPath("/", "TOKEN"); got != "/TOKEN" {
-		t.Fatalf("JoinSecretPath(/, TOKEN) = %q", got)
-	}
-	if got := model.JoinSecretPath("", "TOKEN"); got != "/TOKEN" {
-		t.Fatalf("JoinSecretPath('', TOKEN) = %q", got)
-	}
-	if got := model.JoinSecretPath("/deploy", "TOKEN"); got != "/deploy/TOKEN" {
-		t.Fatalf("JoinSecretPath(/deploy, TOKEN) = %q", got)
-	}
-	if got := model.JoinSecretPath("/deploy/", "TOKEN"); got != "/deploy/TOKEN" {
-		t.Fatalf("JoinSecretPath(/deploy/, TOKEN) = %q", got)
-	}
+	assert.Equal(t, "/TOKEN", model.JoinSecretPath("/", "TOKEN"))
+	assert.Equal(t, "/TOKEN", model.JoinSecretPath("", "TOKEN"))
+	assert.Equal(t, "/deploy/TOKEN", model.JoinSecretPath("/deploy", "TOKEN"))
+	assert.Equal(t, "/deploy/TOKEN", model.JoinSecretPath("/deploy/", "TOKEN"))
 }
 
 func TestObjectKeys(t *testing.T) {
@@ -316,61 +242,37 @@ func TestObjectKeys(t *testing.T) {
 	key2 := model.SecretObjectKey("uzirctl", "prod", "/deploy", "GHCR_TOKEN")
 	key3 := model.SecretObjectKey("uzirctl", "prod", "/deploy/sub", "GHCR_TOKEN")
 
-	if key1 != key2 {
-		t.Fatalf("expected deterministic secret object key: %q vs %q", key1, key2)
-	}
-	if key1 == key3 {
-		t.Fatalf("expected different folders to produce distinct keys: %q", key1)
-	}
-	if !strings.HasPrefix(key1, "vault/projects/uzirctl/envs/prod/secrets/") || !strings.HasSuffix(key1, ".enc") {
-		t.Fatalf("unexpected secret object key format: %q", key1)
-	}
+	assert.Equal(t, key1, key2, "expected deterministic secret object key")
+	assert.NotEqual(t, key1, key3, "expected different folders to produce distinct keys")
+	assert.True(t, strings.HasPrefix(key1, "vault/projects/uzirctl/envs/prod/secrets/"), "unexpected secret object key format: %q", key1)
+	assert.True(t, strings.HasSuffix(key1, ".enc"), "unexpected secret object key format: %q", key1)
 
-	if got := model.ProjectMetaObjectKey("uzirctl"); got != "vault/projects/uzirctl/meta.enc" {
-		t.Fatalf("unexpected project meta key: %q", got)
-	}
-	if got := model.IdentityObjectKey("id-123"); got != "vault/identities/id-123.enc" {
-		t.Fatalf("unexpected identity key: %q", got)
-	}
-	if model.KeyringObjectKey != "vault/meta/keyring.enc" {
-		t.Fatalf("unexpected keyring key: %q", model.KeyringObjectKey)
-	}
-	if model.RevocationsObjectKey != "vault/revocations/tokens.enc" {
-		t.Fatalf("unexpected revocations key: %q", model.RevocationsObjectKey)
-	}
+	assert.Equal(t, "vault/projects/uzirctl/meta.enc", model.ProjectMetaObjectKey("uzirctl"))
+	assert.Equal(t, "vault/identities/id-123.enc", model.IdentityObjectKey("id-123"))
+	assert.Equal(t, "vault/meta/keyring.enc", model.KeyringObjectKey)
+	assert.Equal(t, "vault/revocations/tokens.enc", model.RevocationsObjectKey)
 }
 
 func TestHTTPStatusForError(t *testing.T) {
 	status, code := model.HTTPStatusForError(nil)
-	if status != http.StatusOK || code != "" {
-		t.Fatalf("expected 200/'', got %d/%q", status, code)
-	}
+	assert.Equal(t, http.StatusOK, status)
+	assert.Empty(t, code)
 
 	apiErr := model.NewAPIError(http.StatusTeapot, "custom_code", "custom message", model.ErrInvalidInput)
-	if apiErr.Error() != "custom message" {
-		t.Fatalf("unexpected Error(): %q", apiErr.Error())
-	}
-	if !errors.Is(apiErr, model.ErrInvalidInput) {
-		t.Fatal("expected APIError to unwrap ErrInvalidInput")
-	}
+	assert.Equal(t, "custom message", apiErr.Error())
+	require.ErrorIs(t, apiErr, model.ErrInvalidInput)
 	status, code = model.HTTPStatusForError(apiErr)
-	if status != http.StatusTeapot || code != "custom_code" {
-		t.Fatalf("expected 418/custom_code, got %d/%q", status, code)
-	}
+	assert.Equal(t, http.StatusTeapot, status)
+	assert.Equal(t, "custom_code", code)
 
 	fallbackErr := &model.APIError{Status: http.StatusBadGateway, Err: errors.New("upstream down")}
-	if fallbackErr.Error() != "upstream down" {
-		t.Fatalf("unexpected fallback Error(): %q", fallbackErr.Error())
-	}
+	assert.Equal(t, "upstream down", fallbackErr.Error())
 	status, code = model.HTTPStatusForError(fallbackErr)
-	if status != http.StatusBadGateway || code != "error" {
-		t.Fatalf("expected 502/error, got %d/%q", status, code)
-	}
+	assert.Equal(t, http.StatusBadGateway, status)
+	assert.Equal(t, "error", code)
 
 	codeOnlyErr := &model.APIError{Code: "bare_code"}
-	if codeOnlyErr.Error() != "bare_code" {
-		t.Fatalf("unexpected code-only Error(): %q", codeOnlyErr.Error())
-	}
+	assert.Equal(t, "bare_code", codeOnlyErr.Error())
 
 	sentinelCases := []struct {
 		err            error
@@ -390,9 +292,7 @@ func TestHTTPStatusForError(t *testing.T) {
 
 	for _, testCase := range sentinelCases {
 		gotStatus, gotCode := model.HTTPStatusForError(testCase.err)
-		if gotStatus != testCase.expectedStatus || gotCode != testCase.expectedCode {
-			t.Errorf("HTTPStatusForError(%v) = (%d, %q), want (%d, %q)",
-				testCase.err, gotStatus, gotCode, testCase.expectedStatus, testCase.expectedCode)
-		}
+		assert.Equal(t, testCase.expectedStatus, gotStatus, "HTTPStatusForError(%v) status", testCase.err)
+		assert.Equal(t, testCase.expectedCode, gotCode, "HTTPStatusForError(%v) code", testCase.err)
 	}
 }

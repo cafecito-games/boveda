@@ -4,13 +4,11 @@
 package storage_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/internal/storage"
 )
@@ -32,94 +33,56 @@ func runStoreContractSuite(t *testing.T, store storage.Store) {
 	t.Helper()
 	ctx := context.Background()
 
-	if err := store.Ping(ctx); err != nil {
-		t.Fatalf("Ping failed: %v", err)
-	}
+	require.NoError(t, store.Ping(ctx))
 
-	if _, err := store.Get(ctx, "vault/meta/keyring.enc"); !errors.Is(err, storage.ErrObjectNotFound) {
-		t.Fatalf("expected ErrObjectNotFound, got %v", err)
-	}
+	_, err := store.Get(ctx, "vault/meta/keyring.enc")
+	require.ErrorIs(t, err, storage.ErrObjectNotFound)
 
 	payloadA := []byte("alpha\x00\xff trailing ")
 	payloadB := []byte("beta")
 	payloadC := []byte{}
 
-	if err := store.Put(ctx, "vault/projects/z/meta.enc", payloadA, "application/json"); err != nil {
-		t.Fatalf("Put z failed: %v", err)
-	}
-	if err := store.Put(ctx, "vault/projects/a/meta.enc", payloadB, "application/json"); err != nil {
-		t.Fatalf("Put a failed: %v", err)
-	}
-	if err := store.Put(ctx, "audit/2026/12/07/batch.jsonl.zst", payloadC, "application/zstd"); err != nil {
-		t.Fatalf("Put empty object failed: %v", err)
-	}
+	require.NoError(t, store.Put(ctx, "vault/projects/z/meta.enc", payloadA, "application/json"))
+	require.NoError(t, store.Put(ctx, "vault/projects/a/meta.enc", payloadB, "application/json"))
+	require.NoError(t, store.Put(ctx, "audit/2026/12/07/batch.jsonl.zst", payloadC, "application/zstd"))
 
 	gotA, err := store.Get(ctx, "vault/projects/z/meta.enc")
-	if err != nil {
-		t.Fatalf("Get z failed: %v", err)
-	}
-	if !bytes.Equal(gotA, payloadA) {
-		t.Fatalf("Get z mismatch: got %x want %x", gotA, payloadA)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, payloadA, gotA)
 
 	gotC, err := store.Get(ctx, "audit/2026/12/07/batch.jsonl.zst")
-	if err != nil {
-		t.Fatalf("Get empty object failed: %v", err)
-	}
-	if len(gotC) != 0 {
-		t.Fatalf("expected empty object, got %d bytes", len(gotC))
-	}
+	require.NoError(t, err)
+	assert.Empty(t, gotC)
 
 	all, err := store.List(ctx, "")
-	if err != nil {
-		t.Fatalf("List all failed: %v", err)
-	}
-	if len(all) != 3 {
-		t.Fatalf("expected 3 objects, got %d: %+v", len(all), all)
-	}
-	if all[0].Key != "audit/2026/12/07/batch.jsonl.zst" || all[1].Key != "vault/projects/a/meta.enc" || all[2].Key != "vault/projects/z/meta.enc" {
-		t.Fatalf("unexpected sorted List output: %+v", all)
-	}
-	if all[2].Size != int64(len(payloadA)) {
-		t.Fatalf("unexpected object size: got %d want %d", all[2].Size, len(payloadA))
-	}
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+	assert.Equal(t, "audit/2026/12/07/batch.jsonl.zst", all[0].Key)
+	assert.Equal(t, "vault/projects/a/meta.enc", all[1].Key)
+	assert.Equal(t, "vault/projects/z/meta.enc", all[2].Key)
+	assert.Equal(t, int64(len(payloadA)), all[2].Size)
 
 	vaultOnly, err := store.List(ctx, "vault/projects/")
-	if err != nil {
-		t.Fatalf("List prefix failed: %v", err)
-	}
-	if len(vaultOnly) != 2 || vaultOnly[0].Key != "vault/projects/a/meta.enc" || vaultOnly[1].Key != "vault/projects/z/meta.enc" {
-		t.Fatalf("unexpected prefix List output: %+v", vaultOnly)
-	}
+	require.NoError(t, err)
+	require.Len(t, vaultOnly, 2)
+	assert.Equal(t, "vault/projects/a/meta.enc", vaultOnly[0].Key)
+	assert.Equal(t, "vault/projects/z/meta.enc", vaultOnly[1].Key)
 
-	if err := store.Put(ctx, "vault/projects/a/meta.enc", []byte("beta-v2"), "application/json"); err != nil {
-		t.Fatalf("overwrite Put failed: %v", err)
-	}
+	require.NoError(t, store.Put(ctx, "vault/projects/a/meta.enc", []byte("beta-v2"), "application/json"))
 	gotUpdated, err := store.Get(ctx, "vault/projects/a/meta.enc")
-	if err != nil || !bytes.Equal(gotUpdated, []byte("beta-v2")) {
-		t.Fatalf("overwrite Get mismatch: got=%q err=%v", gotUpdated, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []byte("beta-v2"), gotUpdated)
 
-	if err := store.Delete(ctx, "vault/projects/a/meta.enc"); err != nil {
-		t.Fatalf("Delete failed: %v", err)
-	}
-	if _, err := store.Get(ctx, "vault/projects/a/meta.enc"); !errors.Is(err, storage.ErrObjectNotFound) {
-		t.Fatalf("expected ErrObjectNotFound after Delete, got %v", err)
-	}
-	if err := store.Delete(ctx, "vault/projects/a/meta.enc"); err != nil {
-		t.Fatalf("idempotent Delete failed: %v", err)
-	}
+	require.NoError(t, store.Delete(ctx, "vault/projects/a/meta.enc"))
+	_, err = store.Get(ctx, "vault/projects/a/meta.enc")
+	require.ErrorIs(t, err, storage.ErrObjectNotFound)
+	require.NoError(t, store.Delete(ctx, "vault/projects/a/meta.enc"))
 
 	for _, badKey := range []string{"", "../escape", "vault/../escape", "vault\\bad", "vault/"} {
-		if err := store.Put(ctx, badKey, []byte("x"), "application/octet-stream"); err == nil {
-			t.Errorf("expected Put to reject bad key %q", badKey)
-		}
-		if _, err := store.Get(ctx, badKey); err == nil {
-			t.Errorf("expected Get to reject bad key %q", badKey)
-		}
-		if err := store.Delete(ctx, badKey); err == nil {
-			t.Errorf("expected Delete to reject bad key %q", badKey)
-		}
+		require.Error(t, store.Put(ctx, badKey, []byte("x"), "application/octet-stream"), "expected Put to reject bad key %q", badKey)
+		_, err := store.Get(ctx, badKey)
+		require.Error(t, err, "expected Get to reject bad key %q", badKey)
+		require.Error(t, store.Delete(ctx, badKey), "expected Delete to reject bad key %q", badKey)
 	}
 }
 
@@ -128,32 +91,26 @@ func TestMemoryStore(t *testing.T) {
 		Driver: "memory",
 		Prefix: "/boveda-test/",
 	})
-	if err != nil {
-		t.Fatalf("NewFromConfig memory failed: %v", err)
-	}
-	if store.Driver() != "memory" || store.Bucket() != "" || store.Prefix() != "boveda-test" {
-		t.Fatalf("unexpected store metadata: driver=%q bucket=%q prefix=%q", store.Driver(), store.Bucket(), store.Prefix())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "memory", store.Driver())
+	assert.Empty(t, store.Bucket())
+	assert.Equal(t, "boveda-test", store.Prefix())
 
 	runStoreContractSuite(t, store)
 
 	ctx := context.Background()
 	input := []byte("immutable")
-	if err := store.Put(ctx, "vault/copy.enc", input, "application/octet-stream"); err != nil {
-		t.Fatalf("Put failed: %v", err)
-	}
+	require.NoError(t, store.Put(ctx, "vault/copy.enc", input, "application/octet-stream"))
 	input[0] = 'X'
 
 	fetched, err := store.Get(ctx, "vault/copy.enc")
-	if err != nil || !bytes.Equal(fetched, []byte("immutable")) {
-		t.Fatalf("expected defensive copy on Put: got=%q err=%v", fetched, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, []byte("immutable"), fetched)
 	fetched[0] = 'Y'
 
 	fetchedAgain, err := store.Get(ctx, "vault/copy.enc")
-	if err != nil || !bytes.Equal(fetchedAgain, []byte("immutable")) {
-		t.Fatalf("expected defensive copy on Get: got=%q err=%v", fetchedAgain, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []byte("immutable"), fetchedAgain)
 }
 
 func TestMemoryStoreConcurrent(t *testing.T) {
@@ -167,21 +124,16 @@ func TestMemoryStoreConcurrent(t *testing.T) {
 			defer waitGroup.Done()
 			key := fmt.Sprintf("vault/worker-%d.enc", id)
 			payload := fmt.Appendf(nil, "payload-%d", id)
-			if err := store.Put(ctx, key, payload, "application/octet-stream"); err != nil {
-				t.Errorf("Put: %v", err)
+			if !assert.NoError(t, store.Put(ctx, key, payload, "application/octet-stream")) {
 				return
 			}
 			got, err := store.Get(ctx, key)
-			if err != nil {
-				t.Errorf("Get: %v", err)
+			if !assert.NoError(t, err) {
 				return
 			}
-			if !bytes.Equal(got, payload) {
-				t.Errorf("Get mismatch: got=%q want=%q", got, payload)
-			}
-			if _, err := store.List(ctx, "vault/"); err != nil {
-				t.Errorf("List: %v", err)
-			}
+			assert.Equal(t, payload, got)
+			_, err = store.List(ctx, "vault/")
+			assert.NoError(t, err)
 		}(worker)
 	}
 	waitGroup.Wait()
@@ -194,29 +146,22 @@ func TestFileStore(t *testing.T) {
 		FileDir: dir,
 		Prefix:  "prod-vault",
 	})
-	if err != nil {
-		t.Fatalf("NewFromConfig file failed: %v", err)
-	}
-	if store.Driver() != "file" || store.Bucket() != "" || store.Prefix() != "prod-vault" {
-		t.Fatalf("unexpected FileStore metadata: driver=%q bucket=%q prefix=%q", store.Driver(), store.Bucket(), store.Prefix())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "file", store.Driver())
+	assert.Empty(t, store.Bucket())
+	assert.Equal(t, "prod-vault", store.Prefix())
 
 	runStoreContractSuite(t, store)
 
 	storedPath := filepath.Join(dir, "prod-vault", "vault", "projects", "z", "meta.enc")
 	info, err := os.Stat(storedPath)
-	if err != nil {
-		t.Fatalf("stat stored file: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected file mode 0600, got %o", info.Mode().Perm())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
 func TestNewFromConfigRejectsUnsupportedDriver(t *testing.T) {
-	if _, err := storage.NewFromConfig(config.StorageConfig{Driver: "unknown"}); err == nil {
-		t.Fatal("expected error for unsupported driver")
-	}
+	_, err := storage.NewFromConfig(config.StorageConfig{Driver: "unknown"})
+	require.Error(t, err)
 }
 
 type fakeS3Server struct {
@@ -537,43 +482,33 @@ func TestS3StorePathStyleSigV4AndPagination(t *testing.T) {
 		storage.WithHTTPClient(server.Client()),
 		storage.WithClock(func() time.Time { return fixedTime }),
 	)
-	if err != nil {
-		t.Fatalf("NewS3Store failed: %v", err)
-	}
-	if store.Driver() != "s3" || store.Bucket() != "boveda-vault" || store.Prefix() != "env/prod" {
-		t.Fatalf("unexpected S3Store metadata: driver=%q bucket=%q prefix=%q", store.Driver(), store.Bucket(), store.Prefix())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "s3", store.Driver())
+	assert.Equal(t, "boveda-vault", store.Bucket())
+	assert.Equal(t, "env/prod", store.Prefix())
 
 	runStoreContractSuite(t, store)
 
 	ctx := context.Background()
 	for index := range 5 {
 		key := fmt.Sprintf("vault/paginated/item-%02d.enc", index)
-		if err := store.Put(ctx, key, fmt.Appendf(nil, "val-%d", index), "application/json"); err != nil {
-			t.Fatalf("Put paginated item %d failed: %v", index, err)
-		}
+		require.NoError(t, store.Put(ctx, key, fmt.Appendf(nil, "val-%d", index), "application/json"))
 	}
 
 	listed, err := store.List(ctx, "vault/paginated/")
-	if err != nil {
-		t.Fatalf("List paginated failed: %v", err)
-	}
-	if len(listed) != 5 {
-		t.Fatalf("expected 5 paginated items, got %d", len(listed))
-	}
+	require.NoError(t, err)
+	require.Len(t, listed, 5)
 	for index := range 5 {
 		expectedKey := fmt.Sprintf("vault/paginated/item-%02d.enc", index)
-		if listed[index].Key != expectedKey || listed[index].ETag == "" || listed[index].LastModified.IsZero() {
-			t.Fatalf("unexpected listed item %d: %+v", index, listed[index])
-		}
+		assert.Equal(t, expectedKey, listed[index].Key)
+		assert.NotEmpty(t, listed[index].ETag)
+		assert.False(t, listed[index].LastModified.IsZero())
 	}
 
 	fake.mu.Lock()
 	fake.rejectHead = true
 	fake.mu.Unlock()
-	if err := store.Ping(ctx); err != nil {
-		t.Fatalf("Ping fallback on 405 failed: %v", err)
-	}
+	require.NoError(t, store.Ping(ctx))
 }
 
 func TestS3StoreVirtualHostStyle(t *testing.T) {
@@ -601,62 +536,48 @@ func TestS3StoreVirtualHostStyle(t *testing.T) {
 		SecretKey:        "SECRETVH",
 		VirtualHostStyle: true,
 	}, storage.WithHTTPClient(customClient), storage.WithVirtualHostStyle(true))
-	if err != nil {
-		t.Fatalf("NewS3Store virtual-host failed: %v", err)
-	}
+	require.NoError(t, err)
 
 	ctx := context.Background()
-	if err := store.Ping(ctx); err != nil {
-		t.Fatalf("Ping failed: %v", err)
-	}
-	if err := store.Put(ctx, "vault/meta/keyring.enc", []byte("ring-bytes"), "application/json"); err != nil {
-		t.Fatalf("Put failed: %v", err)
-	}
+	require.NoError(t, store.Ping(ctx))
+	require.NoError(t, store.Put(ctx, "vault/meta/keyring.enc", []byte("ring-bytes"), "application/json"))
 
 	data, err := store.Get(ctx, "vault/meta/keyring.enc")
-	if err != nil || !bytes.Equal(data, []byte("ring-bytes")) {
-		t.Fatalf("Get mismatch: got=%q err=%v", data, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ring-bytes"), data)
 
 	items, err := store.List(ctx, "vault/")
-	if err != nil || len(items) != 1 || items[0].Key != "vault/meta/keyring.enc" {
-		t.Fatalf("unexpected List output: items=%+v err=%v", items, err)
-	}
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "vault/meta/keyring.enc", items[0].Key)
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.requests) == 0 {
-		t.Fatal("expected recorded S3 requests")
-	}
+	require.NotEmpty(t, fake.requests)
 	for _, recorded := range fake.requests {
-		if recorded.Host != "mybucket.objects.example.test" {
-			t.Fatalf("expected virtual host mybucket.objects.example.test, got %q", recorded.Host)
-		}
+		assert.Equal(t, "mybucket.objects.example.test", recorded.Host)
 	}
 }
 
 func TestS3StoreErrorHandling(t *testing.T) {
 	t.Run("constructor validation", func(t *testing.T) {
-		if _, err := storage.NewS3Store(config.StorageConfig{}); err == nil {
-			t.Fatal("expected error for empty S3 config")
-		}
-		if _, err := storage.NewS3Store(config.StorageConfig{
+		_, err := storage.NewS3Store(config.StorageConfig{})
+		require.Error(t, err)
+		_, err = storage.NewS3Store(config.StorageConfig{
 			Endpoint:  "ftp://bad-scheme",
 			Bucket:    "b",
 			AccessKey: "a",
 			SecretKey: "s",
-		}); err == nil {
-			t.Fatal("expected error for invalid endpoint scheme")
-		}
-		if _, err := storage.NewS3Store(config.StorageConfig{
+		})
+		require.Error(t, err)
+		_, err = storage.NewS3Store(config.StorageConfig{
 			Endpoint:  "https://s3.example.com",
 			Bucket:    "b",
 			Prefix:    "../bad",
 			AccessKey: "a",
 			SecretKey: "s",
-		}); err == nil {
-			t.Fatal("expected error for traversal prefix")
-		}
+		})
+		require.Error(t, err)
 	})
 
 	t.Run("server 500 and malformed list responses", func(t *testing.T) {
@@ -681,38 +602,25 @@ func TestS3StoreErrorHandling(t *testing.T) {
 			AccessKey: "a",
 			SecretKey: "s",
 		}, storage.WithHTTPClient(server.Client()))
-		if err != nil {
-			t.Fatalf("NewS3Store failed: %v", err)
-		}
+		require.NoError(t, err)
 
 		ctx := context.Background()
 		_, err = store.Get(ctx, "vault/a.enc")
-		if err == nil || errors.Is(err, storage.ErrObjectNotFound) {
-			t.Fatalf("expected non-not-found error on 500 Get, got %v", err)
-		}
-		if err := store.Put(ctx, "vault/a.enc", []byte("x"), "application/octet-stream"); err == nil {
-			t.Fatal("expected Put error on 500")
-		}
-		if err := store.Delete(ctx, "vault/a.enc"); err == nil {
-			t.Fatal("expected Delete error on 500")
-		}
-		if err := store.Ping(ctx); err == nil {
-			t.Fatal("expected Ping error on 500")
-		}
-		if _, err := store.List(ctx, ""); err == nil {
-			t.Fatal("expected List error on 500")
-		}
+		require.Error(t, err)
+		require.NotErrorIs(t, err, storage.ErrObjectNotFound)
+		require.Error(t, store.Put(ctx, "vault/a.enc", []byte("x"), "application/octet-stream"))
+		require.Error(t, store.Delete(ctx, "vault/a.enc"))
+		require.Error(t, store.Ping(ctx))
+		_, err = store.List(ctx, "")
+		require.Error(t, err)
 
 		mode = "truncated-no-token"
 		_, err = store.List(ctx, "")
-		if err == nil || !strings.Contains(err.Error(), "continuation token") {
-			t.Fatalf("expected continuation token error, got %v", err)
-		}
+		require.ErrorContains(t, err, "continuation token")
 
 		mode = "bad-xml"
-		if _, err := store.List(ctx, ""); err == nil {
-			t.Fatal("expected XML decode error")
-		}
+		_, err = store.List(ctx, "")
+		require.Error(t, err)
 	})
 }
 
