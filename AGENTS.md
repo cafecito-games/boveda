@@ -11,6 +11,7 @@
 - `internal/policy/` implements allow/deny path-glob, CIDR, and `network_scope` policy evaluation with dry-run diagnostics.
 - `internal/auth/` implements Ed25519 signed revocable tokens, Universal Auth verification, GitHub/generic OIDC JWKS discovery and RS256/ES256/EdDSA JWT validation, OIDC claim simulation, snippet generation, and optional Tailscale WhoIs verification.
 - `internal/audit/` implements the structured audit ring buffer, secret-safe event sanitization, async `zstd`-compressed JSONL S3 batch archival, and audit log querying.
+- `internal/telemetry/` wraps the Observe Go SDK (`observe`, `slogobserve`) for secret-safe structured logging fanout, metrics, distributed tracing, instrumented object storage, and periodic runtime gauges.
 - `internal/vault/` implements the core vault engine coordinating storage, crypto, policy, auth, audit, secret version history/rollback, rekey, and encrypted backup/restore.
 - `internal/server/` wires the split Workload (`:8443`) and Admin (`:8444`) HTTP servers, rate limiting, trusted-proxy IP extraction, and graceful shutdown.
 - `internal/broker/` implements the local token-broker daemon (`boveda agent`) writing rotating short-lived tokens atomically to tmpfs sinks.

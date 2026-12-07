@@ -334,6 +334,53 @@ client, err := client.New(
 )
 ```
 
+## Observability ([Observe](https://github.com/cafecito-games/observe))
+
+Both `boveda serve` and `boveda agent` integrate natively with the zero-dependency
+[Observe Go SDK](https://github.com/cafecito-games/observe/tree/main/sdk/go) (`observe:` in
+`boveda.yaml` / `agent.yaml`). When enabled, Boveda exports:
+
+- **Structured logs (`log/slog` via `slogobserve`)**: fans out to stderr and Observe with automatic
+  `trace_id`/`span_id` correlation across HTTP access logs, mirrored vault audit events, startup
+  hydration, storage failures, audit archive flush failures, and token-broker renewals. Sensitive
+  keys and token patterns (`Bearer`, `bvd_tok_*`, `bvd_sec_*`) are redacted before emission.
+- **Metrics**:
+  - HTTP: `boveda.http.requests`, `boveda.http.request.duration_ms`, `boveda.http.requests_in_flight`,
+    `boveda.http.response_bytes`, `boveda.http.rate_limited`, `boveda.http.panics`,
+    `boveda.http.ratelimit.tracked_clients`.
+  - Auth & Policy: `boveda.auth.attempts`, `boveda.auth.login.duration_ms`,
+    `boveda.auth.tokens.issued`, `boveda.auth.tokens.renewed`, `boveda.auth.tokens.revoked`,
+    `boveda.policy.evaluations`.
+  - Vault & Audit: `boveda.vault.operations`, `boveda.vault.hydration.duration_ms`,
+    `boveda.vault.rekey.duration_ms`, `boveda.vault.rekey.objects_rewrapped`,
+    `boveda.vault.backup.duration_ms`, `boveda.vault.backup.bytes`, periodic inventory gauges
+    (`boveda.vault.projects`, `boveda.vault.environments`, `boveda.vault.secrets`,
+    `boveda.vault.secret_versions`, `boveda.vault.identities`, `boveda.vault.identities.disabled`,
+    `boveda.vault.revoked_tokens`, `boveda.vault.uptime_seconds`), and audit archiver metrics
+    (`boveda.audit.buffered_events`, `boveda.audit.ring_events`, `boveda.audit.flush.duration_ms`,
+    `boveda.audit.flush.events`, `boveda.audit.flush.bytes`, `boveda.audit.dropped_events`).
+  - Storage & Runtime: `boveda.storage.operations`, `boveda.storage.operation.duration_ms`,
+    `boveda.storage.bytes`, and Go runtime gauges (`boveda.runtime.goroutines`,
+    `boveda.runtime.memory.alloc_bytes`, `boveda.runtime.memory.sys_bytes`,
+    `boveda.runtime.gc.pause_total_ms`).
+  - Token Broker (`boveda agent`): `boveda.agent.auth.operations`, `boveda.agent.auth.duration_ms`,
+    `boveda.agent.sink.writes`, `boveda.agent.token.ttl_seconds`.
+- **Distributed traces & error capture**: W3C `traceparent` extraction on both HTTP listeners and
+  injection from `boveda agent`, root `http.server` transactions with child spans across auth, OIDC
+  JWT verification, vault operations, and storage calls, plus sanitized `CaptureError` events for
+  5xx errors, recovered panics, storage errors, and audit archive failures.
+
+```yaml
+observe:
+  enabled: true
+  endpoint: "https://observe.example.com"
+  project_id: "boveda"
+  project_key_env: "OBSERVE_PROJECT_KEY"
+  service: "boveda"
+  environment: "production"
+  metrics_interval: 30s
+```
+
 ## Agent Skills
 
 Two skills ship in [`skills/`](skills). Install both, or pick one:

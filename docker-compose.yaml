@@ -46,6 +46,8 @@ services:
       # Used only on initial bootstrap; unset or remove once permanent admin
       # identities have been created.
       BOVEDA_BOOTSTRAP_ADMIN_TOKEN: ${BOVEDA_BOOTSTRAP_ADMIN_TOKEN:-}
+      # Optional Observe public ingestion key when observe.enabled is true in boveda.yaml.
+      OBSERVE_PROJECT_KEY: ${OBSERVE_PROJECT_KEY:-}
       TZ: UTC
 
     # The image is distroless: it has no shell and no curl, so there is no

@@ -112,5 +112,16 @@ audit:
   flush_interval: 30s
   flush_batch_size: 500
 
+# Optional Observe telemetry export (metrics, structured logs, error capture, and traces).
+# Pass OBSERVE_PROJECT_KEY via container environment when enabled.
+observe:
+  enabled: false
+  endpoint: "https://observe.example.com"
+  project_id: "boveda"
+  project_key_env: "OBSERVE_PROJECT_KEY"
+  service: "boveda"
+  environment: "production"
+  metrics_interval: 30s
+
 log_level: "info"
 log_format: "json"

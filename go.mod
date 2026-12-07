@@ -3,6 +3,7 @@ module github.com/cafecito-games/boveda
 go 1.26.0
 
 require (
+	github.com/cafecito-games/observe/sdk/go v0.0.0-20261207210210-ce70576cfbc6
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/klauspost/compress v1.20.5

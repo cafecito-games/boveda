@@ -53,6 +53,12 @@ type BlobStore interface {
 	ListKeys(ctx context.Context, prefix string) ([]string, error)
 }
 
+// Hooks receives lifecycle notifications from the audit logger for metrics and structured logging.
+type Hooks struct {
+	OnFlush func(ctx context.Context, eventCount int, compressedBytes int, duration time.Duration, err error)
+	OnDrop  func(droppedCount int)
+}
+
 // Logger records structured, secret-safe audit events into a bounded in-memory ring buffer
 // and asynchronously flushes zstd-compressed JSONL batches to durable object storage.
 type Logger struct {
@@ -63,6 +69,7 @@ type Logger struct {
 	maxPendingSize int
 
 	mu                sync.Mutex
+	hooks             Hooks
 	ring              []model.AuditEvent
 	ringNext          int
 	ringCount         int
@@ -76,6 +83,13 @@ type Logger struct {
 	flushMu      sync.Mutex
 	flushTrigger chan struct{}
 	waitGroup    sync.WaitGroup
+}
+
+// SetHooks configures optional observability callbacks on the audit logger.
+func (l *Logger) SetHooks(hooks Hooks) {
+	l.mu.Lock()
+	l.hooks = hooks
+	l.mu.Unlock()
 }
 
 // NewLogger creates an audit logger backed by an optional BlobStore.
@@ -159,11 +173,14 @@ func (l *Logger) Record(event model.AuditEvent) {
 
 	shouldTriggerBackground := false
 	shouldSpawnAdHocFlush := false
+	droppedCount := 0
+	var onDrop func(int)
 	if l.store != nil {
 		l.pending = append(l.pending, event)
 		if len(l.pending) > l.maxPendingSize {
-			excess := len(l.pending) - l.maxPendingSize
-			l.pending = append([]model.AuditEvent(nil), l.pending[excess:]...)
+			droppedCount = len(l.pending) - l.maxPendingSize
+			l.pending = append([]model.AuditEvent(nil), l.pending[droppedCount:]...)
+			onDrop = l.hooks.OnDrop
 		}
 		if len(l.pending) >= l.flushBatchSize && !l.closed {
 			if l.started {
@@ -176,6 +193,10 @@ func (l *Logger) Record(event model.AuditEvent) {
 		}
 	}
 	l.mu.Unlock()
+
+	if droppedCount > 0 && onDrop != nil {
+		onDrop(droppedCount)
+	}
 
 	if shouldTriggerBackground {
 		select {
@@ -209,11 +230,21 @@ func (l *Logger) Flush(ctx context.Context) error {
 	}
 	batch := l.pending
 	l.pending = nil
+	onFlush := l.hooks.OnFlush
 	l.mu.Unlock()
 
 	if l.store == nil {
 		return nil
 	}
+
+	started := time.Now()
+	totalBytes := 0
+	var flushErr error
+	defer func() {
+		if onFlush != nil {
+			onFlush(ctx, len(batch), totalBytes, time.Since(started), flushErr)
+		}
+	}()
 
 	// Group events by UTC day so archive paths always align with event timestamps for date-range queries.
 	groupsByDate := make(map[string][]model.AuditEvent)
@@ -232,7 +263,8 @@ func (l *Logger) Flush(ctx context.Context) error {
 		compressed, err := encodeBatch(events)
 		if err != nil {
 			l.requeuePending(collectRemaining(dateKeys[groupIndex:], groupsByDate))
-			return fmt.Errorf("audit flush encode batch: %w", err)
+			flushErr = fmt.Errorf("audit flush encode batch: %w", err)
+			return flushErr
 		}
 
 		latestTimestamp := events[0].Timestamp.UTC()
@@ -251,8 +283,10 @@ func (l *Logger) Flush(ctx context.Context) error {
 
 		if err := l.store.Put(ctx, objectKey, compressed, auditContentType); err != nil {
 			l.requeuePending(collectRemaining(dateKeys[groupIndex:], groupsByDate))
-			return fmt.Errorf("audit flush put %q: %w", objectKey, err)
+			flushErr = fmt.Errorf("audit flush put %q: %w", objectKey, err)
+			return flushErr
 		}
+		totalBytes += len(compressed)
 	}
 
 	flushedAt := time.Now().UTC()
@@ -290,6 +324,13 @@ func (l *Logger) Stats() (buffered int, lastFlush *time.Time) {
 		lastFlush = &copied
 	}
 	return buffered, lastFlush
+}
+
+// RingCount returns the number of audit events currently retained in the in-memory ring buffer.
+func (l *Logger) RingCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ringCount
 }
 
 // Query merges recent in-memory ring events with archived batches from store, deduplicates by ID,
@@ -406,16 +447,22 @@ func (l *Logger) requeuePending(unsent []model.AuditEvent) {
 		return
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	combined := make([]model.AuditEvent, 0, len(unsent)+len(l.pending))
 	combined = append(combined, unsent...)
 	combined = append(combined, l.pending...)
+	droppedCount := 0
+	var onDrop func(int)
 	if len(combined) > l.maxPendingSize {
-		excess := len(combined) - l.maxPendingSize
-		combined = append([]model.AuditEvent(nil), combined[excess:]...)
+		droppedCount = len(combined) - l.maxPendingSize
+		combined = append([]model.AuditEvent(nil), combined[droppedCount:]...)
+		onDrop = l.hooks.OnDrop
 	}
 	l.pending = combined
+	l.mu.Unlock()
+
+	if droppedCount > 0 && onDrop != nil {
+		onDrop(droppedCount)
+	}
 }
 
 func (l *Logger) listArchiveKeys(ctx context.Context, filter model.AuditFilter) ([]string, error) {

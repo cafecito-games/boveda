@@ -95,5 +95,28 @@ audit:
   flush_interval: 30s
   flush_batch_size: 500
 
+# Optional Observe telemetry export (metrics, structured logs, error capture, and traces).
+# Secret values, bearer tokens, client secrets, and KEK/DEK bytes are never logged or exported.
+observe:
+  enabled: false
+  endpoint: "https://observe.example.com"
+  project_id: "boveda"
+  # Public ingestion key read from environment (never inline credentials in YAML).
+  project_key_env: "OBSERVE_PROJECT_KEY"
+  service: "boveda"
+  # server_id defaults to os.Hostname() when omitted.
+  # server_id: "vault-1"
+  environment: "production"
+  # release defaults to "boveda@<version>" when omitted.
+  # log_level defaults to the server's log_level when omitted.
+  # log_level: "info"
+  add_source: false
+  metrics_interval: 30s
+  # queue_size: 1024
+  # batch_size: 100
+  # flush_interval: 1s
+  # request_timeout: 10s
+  # max_attempts: 3
+
 log_level: "info"
 log_format: "json"

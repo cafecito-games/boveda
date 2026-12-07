@@ -88,3 +88,12 @@ func (limiter *ipRateLimiter) allow(clientKey string) (bool, int) {
 	retryAfter := max(int(math.Ceil(missingTokens/limiter.refillPerSecond)), 1)
 	return false, retryAfter
 }
+
+func (limiter *ipRateLimiter) trackedClients() int {
+	if limiter == nil {
+		return 0
+	}
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	return len(limiter.buckets)
+}

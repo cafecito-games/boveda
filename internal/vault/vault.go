@@ -13,12 +13,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	observe "github.com/cafecito-games/observe/sdk/go"
 
 	"github.com/cafecito-games/boveda/internal/audit"
 	"github.com/cafecito-games/boveda/internal/auth"
@@ -27,6 +30,7 @@ import (
 	"github.com/cafecito-games/boveda/internal/model"
 	"github.com/cafecito-games/boveda/internal/policy"
 	"github.com/cafecito-games/boveda/internal/storage"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 )
 
 const (
@@ -52,6 +56,8 @@ type Options struct {
 	Version           string
 	OIDCVerifier      *auth.OIDCVerifier
 	TailscaleVerifier *auth.TailscaleWhoIsVerifier
+	Logger            *slog.Logger
+	Telemetry         *telemetry.Telemetry
 	Now               func() time.Time
 }
 
@@ -66,6 +72,8 @@ type Vault struct {
 	version           string
 	oidcVerifier      *auth.OIDCVerifier
 	tailscaleVerifier *auth.TailscaleWhoIsVerifier
+	logger            *slog.Logger
+	telemetry         *telemetry.Telemetry
 	auditLogger       *audit.Logger
 	auditCancel       context.CancelFunc
 	now               func() time.Time
@@ -185,6 +193,8 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		version:           options.Version,
 		oidcVerifier:      oidcVerifier,
 		tailscaleVerifier: tailscaleVerifier,
+		logger:            options.Logger,
+		telemetry:         options.Telemetry,
 		auditLogger:       auditLogger,
 		auditCancel:       auditCancel,
 		now:               nowFunc,
@@ -197,10 +207,37 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		identities:        make(map[string]*model.Identity),
 		revocations:       make(map[string]int64),
 	}
+	vaultInstance.attachAuditHooks()
 
-	if err := vaultInstance.hydrateLocked(ctx); err != nil {
+	hydrateStart := time.Now()
+	hydrateCtx, hydrateSpan := vaultInstance.telemetry.StartSpan(ctx, "vault.hydrate", "vault", observe.Attributes{
+		"storage.driver": store.Driver(),
+	})
+	if err := vaultInstance.hydrateLocked(hydrateCtx); err != nil {
+		hydrateSpan.End(observe.SpanStatusInternalError)
 		auditCancel()
 		return nil, fmt.Errorf("hydrate vault: %w", err)
+	}
+	hydrateDurationMs := float64(time.Since(hydrateStart)) / float64(time.Millisecond)
+	hydrateSpan.End(observe.SpanStatusOK)
+	vaultInstance.telemetry.RecordDistribution(ctx, "boveda.vault.hydration.duration_ms", hydrateDurationMs, "millisecond", observe.Attributes{
+		"driver": store.Driver(),
+	})
+	if vaultInstance.logger != nil {
+		secretCount := 0
+		for _, environmentMap := range vaultInstance.secrets {
+			for _, secretMap := range environmentMap {
+				secretCount += len(secretMap)
+			}
+		}
+		vaultInstance.logger.InfoContext(ctx, "vault hydrated",
+			slog.String("storage_driver", store.Driver()),
+			slog.Int("projects", len(vaultInstance.projects)),
+			slog.Int("secrets", secretCount),
+			slog.Int("identities", len(vaultInstance.identities)),
+			slog.Int("revoked_tokens", len(vaultInstance.revocations)),
+			slog.Float64("duration_ms", hydrateDurationMs),
+		)
 	}
 
 	auditLogger.Start(auditCtx)
@@ -241,7 +278,7 @@ func (v *Vault) Status(ctx context.Context, caller *Caller) (model.VaultStatusRe
 	if err := ctx.Err(); err != nil {
 		return model.VaultStatusResponse{}, err
 	}
-	if err := v.authorizeAdmin(caller, "admin.status", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.status", "*", "*", "/"); err != nil {
 		return model.VaultStatusResponse{}, err
 	}
 
@@ -283,7 +320,7 @@ func (v *Vault) Status(ctx context.Context, caller *Caller) (model.VaultStatusRe
 
 // QueryAudit returns filtered audit log events from memory and archived S3 batches.
 func (v *Vault) QueryAudit(ctx context.Context, caller *Caller, filter model.AuditFilter) ([]model.AuditEvent, error) {
-	if err := v.authorizeAdmin(caller, "admin.audit.query", filter.Project, "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.audit.query", filter.Project, "*", "/"); err != nil {
 		return nil, err
 	}
 	events, err := v.auditLogger.Query(ctx, filter)
@@ -301,14 +338,21 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.authenticate_bearer", "auth", observe.Attributes{
+		"listener": string(listener),
+	})
+	defer span.End(observe.SpanStatusOK)
+
 	token := strings.TrimSpace(rawToken)
 	if token == "" {
+		v.recordAuthMetric(spanCtx, "bearer", listener, "denied", 0)
 		return nil, fmt.Errorf("%w: missing bearer token", model.ErrUnauthorized)
 	}
 
 	bootstrapToken := strings.TrimSpace(v.config.Auth.BootstrapAdminToken)
 	if bootstrapToken != "" && constantTimeTokenEqual(token, bootstrapToken) {
 		if listener != model.ListenerAdmin && !v.config.Server.AllowAdminOnWorkload {
+			v.recordAuthMetric(spanCtx, "bootstrap_token", listener, "denied", 0)
 			return nil, fmt.Errorf("%w: bootstrap admin token is restricted to the admin listener", model.ErrForbidden)
 		}
 		networkScope := model.NetworkScopePrivateOnly
@@ -323,6 +367,7 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 			NetworkScope: networkScope,
 			Policies:     []model.PolicyRule{},
 		}
+		v.recordAuthMetric(spanCtx, "bootstrap_token", listener, "allowed", 0)
 		return &Caller{
 			Identity:   identity,
 			AuthMethod: "bootstrap_token",
@@ -337,6 +382,7 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 
 	claims, err := signer.Verify(token)
 	if err != nil {
+		v.recordAuthMetric(spanCtx, "bearer", listener, "denied", 0)
 		return nil, err
 	}
 
@@ -351,21 +397,27 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 	v.mu.RUnlock()
 
 	if isRevoked {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: token has been revoked", model.ErrUnauthorized)
 	}
 	if !exists || identityCopy == nil {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: token identity no longer exists", model.ErrUnauthorized)
 	}
 	if identityCopy.Disabled {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: identity is disabled", model.ErrUnauthorized)
 	}
 	if identityCopy.RevokedBefore != nil && claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: token was issued before identity revocation", model.ErrUnauthorized)
 	}
 	if err := checkIdentityNetworkAccess(identityCopy, listener, sourceIP); err != nil {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, err
 	}
 
+	v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "allowed", 0)
 	claimsCopy := claims
 	return &Caller{
 		Identity:   identityCopy,
@@ -378,15 +430,22 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 
 // AuthenticateTailscale verifies a Tailscale peer on the Admin Listener when Tailscale WhoIs is enabled.
 func (v *Vault) AuthenticateTailscale(ctx context.Context, request *http.Request, listener model.ListenerKind, sourceIP string) (*Caller, error) {
+	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.authenticate_tailscale", "auth", observe.Attributes{
+		"listener": string(listener),
+	})
+	defer span.End(observe.SpanStatusOK)
+
 	if listener != model.ListenerAdmin {
+		v.recordAuthMetric(spanCtx, "tailscale_whois", listener, "denied", 0)
 		return nil, fmt.Errorf("%w: tailscale authentication is restricted to the admin listener", model.ErrUnauthorized)
 	}
 	if !v.tailscaleVerifier.Enabled() {
 		return nil, fmt.Errorf("%w: tailscale authentication is disabled", model.ErrUnauthorized)
 	}
 
-	peer, err := v.tailscaleVerifier.VerifyRequest(ctx, request)
+	peer, err := v.tailscaleVerifier.VerifyRequest(spanCtx, request)
 	if err != nil {
+		v.recordAuthMetric(spanCtx, "tailscale_whois", listener, "denied", 0)
 		return nil, err
 	}
 
@@ -415,6 +474,7 @@ func (v *Vault) AuthenticateTailscale(ctx context.Context, request *http.Request
 		Policies:     []model.PolicyRule{},
 	}
 
+	v.recordAuthMetric(spanCtx, "tailscale_whois", listener, "allowed", 0)
 	return &Caller{
 		Identity:   identity,
 		AuthMethod: "tailscale_whois",
@@ -435,9 +495,16 @@ func (v *Vault) LoginUniversal(
 		return model.TokenResponse{}, err
 	}
 
+	started := time.Now()
+	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.login_universal", "auth", observe.Attributes{
+		"listener": string(listener),
+	})
+	defer span.End(observe.SpanStatusOK)
+
 	clientID := strings.TrimSpace(request.ClientID)
 	if clientID == "" || request.ClientSecret == "" {
-		v.recordAuthFailure(requestID, clientID, "", "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "missing client_id or client_secret")
+		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, clientID, "", "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "missing client_id or client_secret")
 		return model.TokenResponse{}, fmt.Errorf("%w: invalid client credentials", model.ErrUnauthorized)
 	}
 
@@ -452,7 +519,8 @@ func (v *Vault) LoginUniversal(
 	v.mu.RUnlock()
 
 	if !exists || identityCopy == nil || (identityCopy.AuthType != model.AuthTypeUniversal && identityCopy.AuthType != model.AuthTypeAdmin) {
-		v.recordAuthFailure(requestID, clientID, "", "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "unknown or incompatible universal identity")
+		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, clientID, "", "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "unknown or incompatible universal identity")
 		return model.TokenResponse{}, fmt.Errorf("%w: invalid client credentials", model.ErrUnauthorized)
 	}
 
@@ -473,26 +541,35 @@ func (v *Vault) LoginUniversal(
 	}
 
 	if !secretMatched {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "client secret mismatch or expired/revoked")
+		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "client secret mismatch or expired/revoked")
 		return model.TokenResponse{}, fmt.Errorf("%w: invalid client credentials", model.ErrUnauthorized)
 	}
 
 	if identityCopy.Disabled {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "identity is disabled")
+		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "identity is disabled")
 		return model.TokenResponse{}, fmt.Errorf("%w: identity is disabled", model.ErrUnauthorized)
 	}
 
 	if err := checkIdentityNetworkAccess(identityCopy, listener, sourceIP); err != nil {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "forbidden", err.Error())
+		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "forbidden", err.Error())
 		return model.TokenResponse{}, err
 	}
 
 	token, claims, err := signer.IssueForIdentity(identityCopy, "universal", listener, v.config.Auth.DefaultTokenTTL, v.config.Auth.DefaultMaxTTL)
 	if err != nil {
+		v.recordAuthMetric(spanCtx, "universal", listener, "error", time.Since(started))
 		return model.TokenResponse{}, err
 	}
 
-	v.auditLogger.Record(model.AuditEvent{
+	v.recordAuthMetric(spanCtx, "universal", listener, "allowed", time.Since(started))
+	v.telemetry.RecordCounter(spanCtx, "boveda.auth.tokens.issued", 1, observe.Attributes{
+		"method":   "universal",
+		"listener": string(listener),
+	})
+	v.recordAuditEvent(spanCtx, model.AuditEvent{
 		Timestamp:  v.currentTime().UTC(),
 		RequestID:  requestID,
 		ActorID:    identityCopy.ID,
@@ -519,10 +596,17 @@ func (v *Vault) LoginOIDC(
 		return model.TokenResponse{}, err
 	}
 
+	started := time.Now()
+	spanCtx, span := v.telemetry.StartSpan(ctx, "auth.login_oidc", "auth", observe.Attributes{
+		"listener": string(listener),
+	})
+	defer span.End(observe.SpanStatusOK)
+
 	identityID := strings.TrimSpace(request.IdentityID)
 	rawJWT := strings.TrimSpace(request.JWT)
 	if identityID == "" || rawJWT == "" {
-		v.recordAuthFailure(requestID, identityID, "", "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "missing identity_id or jwt")
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityID, "", "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "missing identity_id or jwt")
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
 
@@ -537,38 +621,54 @@ func (v *Vault) LoginOIDC(
 	v.mu.RUnlock()
 
 	if !exists || identityCopy == nil {
-		v.recordAuthFailure(requestID, identityID, "", "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", fmt.Sprintf("oidc identity %q not found", identityID))
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityID, "", "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", fmt.Sprintf("oidc identity %q not found", identityID))
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
 	if identityCopy.AuthType != model.AuthTypeOIDC || identityCopy.OIDC == nil {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity is not configured for oidc authentication")
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity is not configured for oidc authentication")
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
 	if identityCopy.Disabled {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity is disabled")
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity is disabled")
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
 	if err := checkIdentityNetworkAccess(identityCopy, listener, sourceIP); err != nil {
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "forbidden", err.Error())
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "forbidden", err.Error())
 		return model.TokenResponse{}, err
 	}
 
-	_, _, failureDetail, err := v.oidcVerifier.VerifyJWT(ctx, *identityCopy.OIDC, rawJWT)
+	verifyCtx, verifySpan := v.telemetry.StartSpan(spanCtx, "auth.oidc.verify_jwt", "auth.oidc", observe.Attributes{
+		"oidc.issuer": identityCopy.OIDC.Issuer,
+	})
+	_, _, failureDetail, err := v.oidcVerifier.VerifyJWT(verifyCtx, *identityCopy.OIDC, rawJWT)
 	if err != nil {
+		verifySpan.End(observe.SpanStatusInvalidArgument)
 		detail := failureDetail
 		if detail == "" {
 			detail = err.Error()
 		}
-		v.recordAuthFailure(requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", detail)
+		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", detail)
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
+	verifySpan.End(observe.SpanStatusOK)
 
 	token, claims, err := signer.IssueForIdentity(identityCopy, "oidc", listener, v.config.Auth.DefaultTokenTTL, v.config.Auth.DefaultMaxTTL)
 	if err != nil {
+		v.recordAuthMetric(spanCtx, "oidc", listener, "error", time.Since(started))
 		return model.TokenResponse{}, err
 	}
 
-	v.auditLogger.Record(model.AuditEvent{
+	v.recordAuthMetric(spanCtx, "oidc", listener, "allowed", time.Since(started))
+	v.telemetry.RecordCounter(spanCtx, "boveda.auth.tokens.issued", 1, observe.Attributes{
+		"method":   "oidc",
+		"listener": string(listener),
+	})
+	v.recordAuditEvent(spanCtx, model.AuditEvent{
 		Timestamp:  v.currentTime().UTC(),
 		RequestID:  requestID,
 		ActorID:    identityCopy.ID,
@@ -607,21 +707,46 @@ func (v *Vault) RenewToken(ctx context.Context, caller *Caller) (model.TokenResp
 	v.mu.RUnlock()
 
 	if isRevoked || !exists || identityCopy == nil || identityCopy.Disabled {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+			"method":   caller.AuthMethod,
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
 		return model.TokenResponse{}, fmt.Errorf("%w: token cannot be renewed", model.ErrUnauthorized)
 	}
 	if identityCopy.RevokedBefore != nil && caller.Claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+			"method":   caller.AuthMethod,
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
 		return model.TokenResponse{}, fmt.Errorf("%w: token has been revoked", model.ErrUnauthorized)
 	}
 	if err := checkIdentityNetworkAccess(identityCopy, caller.Listener, caller.SourceIP); err != nil {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+			"method":   caller.AuthMethod,
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
 		return model.TokenResponse{}, err
 	}
 
 	token, claims, err := signer.Renew(*caller.Claims, identityCopy, v.config.Auth.DefaultTokenTTL)
 	if err != nil {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+			"method":   caller.AuthMethod,
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
 		return model.TokenResponse{}, err
 	}
 
-	v.recordCallerAudit(caller, "auth.token.renew", "", "", "", "", "allowed", "", "")
+	v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+		"method":   caller.AuthMethod,
+		"listener": string(caller.Listener),
+		"outcome":  "allowed",
+	})
+	v.recordCallerAudit(ctx, caller, "auth.token.renew", "", "", "", "", "allowed", "", "")
 	return tokenResponseFromClaims(token, claims), nil
 }
 
@@ -656,7 +781,10 @@ func (v *Vault) RevokeCurrentToken(ctx context.Context, caller *Caller) error {
 	v.revocations = updated
 	v.mu.Unlock()
 
-	v.recordCallerAudit(caller, "auth.token.revoke", "", "", "", "", "allowed", "", "")
+	v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.revoked", 1, observe.Attributes{
+		"scope": "token",
+	})
+	v.recordCallerAudit(ctx, caller, "auth.token.revoke", "", "", "", "", "allowed", "", "")
 	return nil
 }
 
@@ -831,19 +959,24 @@ func (v *Vault) hydrateLocked(ctx context.Context) error {
 	return nil
 }
 
-func (v *Vault) authorizeAdmin(caller *Caller, auditAction, project, environment, path string) error {
+func (v *Vault) authorizeAdmin(ctx context.Context, caller *Caller, auditAction, project, environment, path string) error {
 	if caller == nil || caller.Identity == nil {
 		return fmt.Errorf("%w: authentication required", model.ErrUnauthorized)
 	}
 	if caller.Listener != model.ListenerAdmin && !v.config.Server.AllowAdminOnWorkload {
 		reason := "admin actions are restricted to the admin listener"
-		v.recordCallerAudit(caller, auditAction, project, environment, path, "", "denied", "forbidden", reason)
+		v.telemetry.RecordCounter(ctx, "boveda.policy.evaluations", 1, observe.Attributes{
+			"action":   string(model.ActionAdmin),
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
+		v.recordCallerAudit(ctx, caller, auditAction, project, environment, path, "", "denied", "forbidden", reason)
 		return fmt.Errorf("%w: %s", model.ErrForbidden, reason)
 	}
-	return v.authorizeAction(caller, model.ActionAdmin, auditAction, project, environment, path, "")
+	return v.authorizeAction(ctx, caller, model.ActionAdmin, auditAction, project, environment, path, "")
 }
 
-func (v *Vault) authorizeAction(caller *Caller, action model.Action, auditAction, project, environment, path, secretName string) error {
+func (v *Vault) authorizeAction(ctx context.Context, caller *Caller, action model.Action, auditAction, project, environment, path, secretName string) error {
 	if caller == nil || caller.Identity == nil {
 		return fmt.Errorf("%w: authentication required", model.ErrUnauthorized)
 	}
@@ -856,8 +989,17 @@ func (v *Vault) authorizeAction(caller *Caller, action model.Action, auditAction
 		Listener:    caller.Listener,
 		SourceIP:    caller.SourceIP,
 	})
+	outcome := "allowed"
 	if !decision.Allowed {
-		v.recordCallerAudit(caller, auditAction, project, environment, path, secretName, "denied", "forbidden", decision.Reason)
+		outcome = "denied"
+	}
+	v.telemetry.RecordCounter(ctx, "boveda.policy.evaluations", 1, observe.Attributes{
+		"action":   string(action),
+		"listener": string(caller.Listener),
+		"outcome":  outcome,
+	})
+	if !decision.Allowed {
+		v.recordCallerAudit(ctx, caller, auditAction, project, environment, path, secretName, "denied", "forbidden", decision.Reason)
 		return fmt.Errorf("%w: %s", model.ErrForbidden, decision.Reason)
 	}
 	return nil
@@ -935,7 +1077,7 @@ func (v *Vault) persistRevocationsLocked(ctx context.Context, revocations map[st
 	return nil
 }
 
-func (v *Vault) recordCallerAudit(caller *Caller, action, project, environment, path, secretName, outcome, errorCode, detail string) {
+func (v *Vault) recordCallerAudit(ctx context.Context, caller *Caller, action, project, environment, path, secretName, outcome, errorCode, detail string) {
 	event := model.AuditEvent{
 		Timestamp:   v.currentTime().UTC(),
 		Action:      action,
@@ -957,11 +1099,11 @@ func (v *Vault) recordCallerAudit(caller *Caller, action, project, environment, 
 			event.ActorName = caller.Identity.Name
 		}
 	}
-	v.auditLogger.Record(event)
+	v.recordAuditEvent(ctx, event)
 }
 
-func (v *Vault) recordAuthFailure(requestID, actorID, actorName, authMethod string, listener model.ListenerKind, sourceIP, action, errorCode, detail string) {
-	v.auditLogger.Record(model.AuditEvent{
+func (v *Vault) recordAuthFailure(ctx context.Context, requestID, actorID, actorName, authMethod string, listener model.ListenerKind, sourceIP, action, errorCode, detail string) {
+	v.recordAuditEvent(ctx, model.AuditEvent{
 		Timestamp:  v.currentTime().UTC(),
 		RequestID:  requestID,
 		ActorID:    actorID,

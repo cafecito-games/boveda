@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/cafecito-games/boveda/internal/broker"
 	"github.com/cafecito-games/boveda/internal/config"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 	"github.com/cafecito-games/boveda/pkg/client"
 )
 
@@ -295,4 +297,92 @@ func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
 	// WithRemoveSinkOnExit(true) should remove the sink file on clean shutdown.
 	_, err = os.Stat(sinkPath)
 	assert.ErrorIs(t, err, os.ErrNotExist, "expected sink file to be removed on exit")
+}
+
+func TestBrokerObserveTelemetryAndTracePropagation(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu          sync.Mutex
+		envelopes   []string
+		traceparent string
+	)
+	observeIngest := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		envelopes = append(envelopes, string(body))
+		mu.Unlock()
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer observeIngest.Close()
+
+	bovedaServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		traceparent = request.Header.Get("traceparent")
+		mu.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		now := time.Now().UTC()
+		_ = json.NewEncoder(writer).Encode(client.TokenResponse{
+			AccessToken:  "bvd_tok_super_secret_broker_token",
+			TokenType:    "Bearer",
+			ExpiresAt:    now.Add(15 * time.Minute),
+			MaxExpiresAt: now.Add(2 * time.Hour),
+			IdentityID:   "agent-obs",
+			IdentityName: "Agent Observe",
+		})
+	}))
+	defer bovedaServer.Close()
+
+	tel, err := telemetry.New(config.ObserveConfig{
+		Enabled:       true,
+		Endpoint:      observeIngest.URL,
+		ProjectID:     "boveda-agent",
+		ProjectKey:    "obs_agent_key",
+		FlushInterval: 20 * time.Millisecond,
+	}, telemetry.Options{HTTPClient: observeIngest.Client()})
+	require.NoError(t, err)
+
+	var localBuf bytes.Buffer
+	logger := tel.NewLogger(
+		slog.NewJSONHandler(&localBuf, &slog.HandlerOptions{Level: slog.LevelInfo}),
+		telemetry.LoggerOptions{ObserveLevel: slog.LevelInfo},
+	)
+
+	sinkPath := filepath.Join(t.TempDir(), "token")
+	agentBroker, err := broker.New(config.AgentConfig{
+		URL:          bovedaServer.URL,
+		ClientID:     "agent-obs",
+		ClientSecret: "bvd_sec_super_secret_agent_cred",
+		SinkPath:     sinkPath,
+	}, logger, broker.WithHTTPClient(bovedaServer.Client()), broker.WithTelemetry(tel))
+	require.NoError(t, err)
+
+	_, err = agentBroker.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, tel.Shutdown(shutdownCtx))
+
+	mu.Lock()
+	gotTraceparent := traceparent
+	allWire := strings.Join(envelopes, "\n")
+	mu.Unlock()
+
+	assert.Regexp(t, `^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`, gotTraceparent)
+	assert.Contains(t, allWire, "boveda.agent.auth.operations")
+	assert.Contains(t, allWire, "boveda.agent.auth.duration_ms")
+	assert.Contains(t, allWire, "boveda.agent.sink.writes")
+	assert.Contains(t, allWire, "boveda.agent.token.ttl_seconds")
+	assert.Contains(t, allWire, "broker.login")
+	assert.Contains(t, allWire, "broker updated token via universal auth")
+	assert.NotContains(t, allWire, "bvd_tok_super_secret_broker_token")
+	assert.NotContains(t, allWire, "bvd_sec_super_secret_agent_cred")
+	assert.NotContains(t, localBuf.String(), "bvd_tok_super_secret_broker_token")
+	assert.NotContains(t, localBuf.String(), "bvd_sec_super_secret_agent_cred")
 }

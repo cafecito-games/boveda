@@ -400,3 +400,54 @@ func TestConcurrentRecordFlushQuery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, events, 100)
 }
+
+func TestHooksReportFlushSuccessAndFailure(t *testing.T) {
+	t.Parallel()
+
+	store := newMemoryBlobStore()
+	logger := NewLogger(store, 16, time.Hour, 100)
+
+	var (
+		mu              sync.Mutex
+		flushedEvents   int
+		flushedBytes    int
+		flushErrors     int
+		recordedErrText string
+	)
+	logger.SetHooks(Hooks{
+		OnFlush: func(_ context.Context, eventCount int, compressedBytes int, _ time.Duration, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				flushErrors++
+				recordedErrText = err.Error()
+				return
+			}
+			flushedEvents += eventCount
+			flushedBytes += compressedBytes
+		},
+	})
+
+	logger.Record(model.AuditEvent{ID: "h1", Action: "secret.read", Outcome: "allowed"})
+	logger.Record(model.AuditEvent{ID: "h2", Action: "secret.write", Outcome: "allowed"})
+	assert.Equal(t, 2, logger.RingCount())
+
+	require.NoError(t, logger.Flush(context.Background()))
+	mu.Lock()
+	assert.Equal(t, 2, flushedEvents)
+	assert.Positive(t, flushedBytes)
+	assert.Zero(t, flushErrors)
+	mu.Unlock()
+
+	store.mu.Lock()
+	store.putErr = errors.New("s3 timeout")
+	store.mu.Unlock()
+
+	logger.Record(model.AuditEvent{ID: "h3", Action: "secret.delete", Outcome: "allowed"})
+	require.ErrorContains(t, logger.Flush(context.Background()), "s3 timeout")
+
+	mu.Lock()
+	assert.Equal(t, 1, flushErrors)
+	assert.Contains(t, recordedErrText, "s3 timeout")
+	mu.Unlock()
+}

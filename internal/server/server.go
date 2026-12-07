@@ -14,10 +14,12 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/internal/model"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 	"github.com/cafecito-games/boveda/internal/vault"
 )
 
@@ -28,13 +30,27 @@ const (
 	httpIdleTimeout       = 120 * time.Second
 )
 
+// Option customizes a Server instance.
+type Option func(*Server)
+
+// WithTelemetry attaches an Observe telemetry provider to the HTTP server.
+func WithTelemetry(tel *telemetry.Telemetry) Option {
+	return func(srv *Server) {
+		srv.telemetry = tel
+	}
+}
+
 // Server hosts Boveda's split Workload and Admin HTTP listeners.
 type Server struct {
 	vault           *vault.Vault
 	config          config.Config
 	logger          *slog.Logger
+	telemetry       *telemetry.Telemetry
 	trustedProxies  []netip.Prefix
 	workloadLimiter *ipRateLimiter
+
+	workloadInFlight atomic.Int64
+	adminInFlight    atomic.Int64
 
 	workloadHandler http.Handler
 	adminHandler    http.Handler
@@ -47,7 +63,7 @@ type Server struct {
 }
 
 // New constructs a split-listener HTTP Server wired to vault and cfg.
-func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger) (*Server, error) {
+func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger, options ...Option) (*Server, error) {
 	if vaultEngine == nil {
 		return nil, errors.New("server: vault engine is required")
 	}
@@ -73,6 +89,11 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger) (*Ser
 		trustedProxies:  trustedProxies,
 		workloadLimiter: newIPRateLimiter(cfg.Server.RateLimitPerMin, nil),
 	}
+	for _, option := range options {
+		if option != nil {
+			option(srv)
+		}
+	}
 
 	workloadMux := http.NewServeMux()
 	srv.registerWorkloadRoutes(workloadMux, model.ListenerWorkload)
@@ -87,6 +108,15 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger) (*Ser
 	srv.adminHandler = srv.wrapHandler(model.ListenerAdmin, adminMux)
 
 	return srv, nil
+}
+
+// CollectMetrics emits periodic server and vault gauges into tel.
+func (s *Server) CollectMetrics(ctx context.Context, tel *telemetry.Telemetry) {
+	if !tel.Enabled() {
+		return
+	}
+	tel.RecordGauge(ctx, "boveda.http.ratelimit.tracked_clients", float64(s.workloadLimiter.trackedClients()), "", nil)
+	s.vault.CollectMetrics(ctx, tel)
 }
 
 // WorkloadHandler returns the HTTP handler for the Workload Listener (useful for httptest).

@@ -313,3 +313,133 @@ sink_path: /run/boveda/token
 		}
 	})
 }
+
+func TestObserveConfigParseAndValidation(t *testing.T) {
+	t.Setenv("TEST_OBSERVE_KEY", "obs_pub_key_123")
+	hexKey := hex.EncodeToString(sampleMasterKeyBytes())
+
+	yamlConfig := []byte(`
+storage:
+  driver: memory
+  kek: ` + hexKey + `
+observe:
+  enabled: true
+  endpoint: https://observe.example.com/ingest
+  project_id: boveda
+  project_key_env: TEST_OBSERVE_KEY
+  service: boveda-prod
+  server_id: vault-1
+  environment: production
+  release: boveda@1.2.3
+  log_level: debug
+  add_source: true
+  metrics_interval: 15s
+  queue_size: 2048
+  batch_size: 50
+  flush_interval: 2s
+  request_timeout: 5s
+  max_attempts: 4
+`)
+	cfg, err := config.Parse(yamlConfig)
+	require.NoError(t, err)
+	assert.True(t, cfg.Observe.Enabled)
+	assert.Equal(t, "https://observe.example.com/ingest", cfg.Observe.Endpoint)
+	assert.Equal(t, "boveda", cfg.Observe.ProjectID)
+	assert.Equal(t, "obs_pub_key_123", cfg.Observe.ProjectKey)
+	assert.Equal(t, "boveda-prod", cfg.Observe.Service)
+	assert.Equal(t, "vault-1", cfg.Observe.ServerID)
+	assert.Equal(t, "production", cfg.Observe.Environment)
+	assert.Equal(t, "boveda@1.2.3", cfg.Observe.Release)
+	assert.Equal(t, "debug", cfg.Observe.LogLevel)
+	assert.True(t, cfg.Observe.AddSource)
+	assert.Equal(t, 15*time.Second, cfg.Observe.MetricsInterval)
+	assert.Equal(t, 2048, cfg.Observe.QueueSize)
+	assert.Equal(t, 50, cfg.Observe.BatchSize)
+	assert.Equal(t, 2*time.Second, cfg.Observe.FlushInterval)
+	assert.Equal(t, 5*time.Second, cfg.Observe.RequestTimeout)
+	assert.Equal(t, 4, cfg.Observe.MaxAttempts)
+
+	t.Run("agent observe env resolution", func(t *testing.T) {
+		agentCfg, err := config.ParseAgent([]byte(`
+url: https://boveda.example.com
+client_id: client-1
+client_secret: secret-1
+sink_path: /run/boveda/token
+observe:
+  enabled: true
+  endpoint: http://127.0.0.1:8080
+  project_id: "1"
+  project_key_env: TEST_OBSERVE_KEY
+`))
+		require.NoError(t, err)
+		assert.True(t, agentCfg.Observe.Enabled)
+		assert.Equal(t, "obs_pub_key_123", agentCfg.Observe.ProjectKey)
+		assert.Equal(t, 30*time.Second, agentCfg.Observe.MetricsInterval)
+	})
+
+	t.Run("validation failures", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			observe   config.ObserveConfig
+			expectErr string
+		}{
+			{
+				name:      "missing endpoint",
+				observe:   config.ObserveConfig{Enabled: true, ProjectID: "1", ProjectKey: "k"},
+				expectErr: "observe.endpoint",
+			},
+			{
+				name:      "endpoint with userinfo",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://user:pass@observe.example.com", ProjectID: "1", ProjectKey: "k"},
+				expectErr: "userinfo",
+			},
+			{
+				name:      "endpoint with query",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com?a=1", ProjectID: "1", ProjectKey: "k"},
+				expectErr: "query string",
+			},
+			{
+				name:      "endpoint with fragment",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com#frag", ProjectID: "1", ProjectKey: "k"},
+				expectErr: "fragment",
+			},
+			{
+				name:      "missing project id",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectKey: "k"},
+				expectErr: "observe.project_id",
+			},
+			{
+				name:      "invalid project id with slash",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectID: "a/b", ProjectKey: "k"},
+				expectErr: "observe.project_id",
+			},
+			{
+				name:      "missing project key",
+				observe:   config.ObserveConfig{Enabled: true, Endpoint: "https://observe.example.com", ProjectID: "1"},
+				expectErr: "observe.project_key",
+			},
+			{
+				name:      "invalid log level",
+				observe:   config.ObserveConfig{LogLevel: "verbose"},
+				expectErr: "observe.log_level",
+			},
+			{
+				name:      "negative queue size",
+				observe:   config.ObserveConfig{QueueSize: -1},
+				expectErr: "observe.queue_size",
+			},
+			{
+				name:      "negative metrics interval",
+				observe:   config.ObserveConfig{MetricsInterval: -time.Second},
+				expectErr: "observe.metrics_interval",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				err := tc.observe.Validate()
+				require.ErrorContains(t, err, tc.expectErr)
+			})
+		}
+	})
+}

@@ -36,3 +36,18 @@ retry_interval: 5s
 
 # Per-request HTTP timeout for login and token renewal calls.
 request_timeout: 15s
+
+# Structured stderr logging defaults for the broker daemon (overridable by CLI flags).
+log_level: "info"
+log_format: "json"
+
+# Optional Observe telemetry export for the token-broker daemon.
+# Propagates W3C traceparent headers onto outbound login/renew calls to Boveda.
+observe:
+  enabled: false
+  endpoint: "https://observe.example.com"
+  project_id: "boveda"
+  project_key_env: "OBSERVE_PROJECT_KEY"
+  service: "boveda-agent"
+  environment: "production"
+  metrics_interval: 30s
