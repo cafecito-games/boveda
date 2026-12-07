@@ -1,0 +1,27 @@
+id: github-ci
+name: github-ci
+description: "Read-only GitHub Actions OIDC identity for acme/platform"
+auth_type: oidc
+network_scope: any
+token_ttl_seconds: 7200
+max_ttl_seconds: 7200
+oidc:
+  provider: github
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://boveda.example.com
+  subject: "repo:acme/platform:environment:*"
+  claims:
+    repository: ["acme/platform"]
+    ref: ["refs/heads/main"]
+    environment: ["production", "staging"]
+policies:
+  - effect: allow
+    projects: ["platform"]
+    environments: ["prod"]
+    paths: ["/**"]
+    actions: ["list", "read"]
+  - effect: deny
+    projects: ["platform"]
+    environments: ["prod"]
+    paths: ["/release-signing/**"]
+    actions: ["*"]

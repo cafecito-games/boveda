@@ -13,7 +13,7 @@ One static binary. Zero database. S3-backed.
 <img src="https://img.shields.io/badge/cgo-disabled-2ea44f" alt="CGO_ENABLED=0">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
 
-[Install](#install) · [Quickstart](#quickstart) · [Docker](#docker) · [Security Model](#security-model) · [CLI](#cli-reference) · [Agent Setup](#let-an-agent-set-it-up-for-you) · [Spec](SPEC.md)
+[Demo](#demo) · [Install](#install) · [Quickstart](#quickstart) · [Docker](#docker) · [Security Model](#security-model) · [CLI](#cli-reference) · [Agent Setup](#let-an-agent-set-it-up-for-you) · [Spec](SPEC.md)
 
 </div>
 
@@ -48,6 +48,26 @@ Cloudflare R2, or MinIO.
         [Pure-Go SigV4 S3 Store]   [Async zstd Audit Archive]
          (S3 Versioning = DR)       (Zero secret values logged)
 ```
+
+## Demo
+
+<p align="center">
+  <img src="demo/boveda-demo.gif" alt="Boveda demo: CLI secret injection, GitHub OIDC dry-run, split-listener defense, and interactive TUI" width="100%">
+</p>
+
+Metadata-only listing, zero-`.env` `boveda run` injection, GitHub OIDC claim simulation, allow/deny
+path policies, split-listener `private_only` enforcement, and a live tour of the four-view TUI
+(fuzzy search, reveal, live version rollback `v3 -> v4`, OIDC snippet modal, client-secret minting,
+and denied audit log filtering). Nothing in the recording is staged — it is driven end to end
+against a real server by [`demo/record.sh`](demo/record.sh), and you can replay or re-record it
+yourself:
+
+```sh
+asciinema play demo/boveda-demo.cast   # replay
+demo/record.sh                         # re-record the .cast and .gif
+```
+
+See [demo/README.md](demo/README.md) for the seed script, storyboard, and recording options.
 
 ## Why Boveda
 

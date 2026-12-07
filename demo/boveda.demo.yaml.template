@@ -1,0 +1,30 @@
+# Demo configuration used by demo/record.sh.
+# Uses the local file driver on a throwaway temp directory so the recording runs
+# with zero cloud credentials while exercising the real split-listener server,
+# XChaCha20-Poly1305 envelope encryption, policies, OIDC verification, and audit log.
+
+server:
+  workload_listen: "127.0.0.1:18443"
+  admin_listen: "127.0.0.1:18444"
+  public_url: "https://boveda.example.com"
+  rate_limit_per_min: 600
+  default_version_limit: 25
+
+storage:
+  driver: "file"
+  file_dir: "__DATA_DIR__"
+  kek_file: "__KEK_FILE__"
+  kek_id: "kek-v1"
+
+auth:
+  bootstrap_admin_token_env: "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+  default_token_ttl: 15m
+  default_max_ttl: 2h
+
+audit:
+  ring_size: 2000
+  flush_interval: 30s
+  flush_batch_size: 500
+
+log_level: "info"
+log_format: "text"
