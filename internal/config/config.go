@@ -1,0 +1,369 @@
+// Copyright (c) 2026 Cafecito Games LLC
+// SPDX-License-Identifier: MIT
+
+package config
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	defaultWorkloadListen    = "127.0.0.1:8443"
+	defaultAdminListen       = "127.0.0.1:8444"
+	defaultRateLimitPerMin   = 120
+	defaultMaxBodyBytes      = 4 << 20 // 4 MiB
+	defaultVersionLimit      = 25
+	defaultShutdownTimeout   = 15 * time.Second
+	defaultTokenTTL          = 15 * time.Minute
+	defaultMaxTTL            = 2 * time.Hour
+	defaultAuditRingSize     = 2000
+	defaultAuditFlushEvery   = 30 * time.Second
+	defaultAuditFlushBatch   = 500
+	defaultAgentRenewRatio   = 0.7
+	defaultAgentRetryEvery   = 5 * time.Second
+	defaultAgentReqTimeout   = 15 * time.Second
+	defaultAgentSinkMode     = 0o640
+	defaultTailscaleSocket   = "/var/run/tailscale/tailscaled.sock"
+	requiredMasterKeyByteLen = 32
+)
+
+// Config is the root server configuration loaded from boveda.yaml.
+type Config struct {
+	Server    ServerConfig  `yaml:"server"`
+	Storage   StorageConfig `yaml:"storage"`
+	Auth      AuthConfig    `yaml:"auth"`
+	Audit     AuditConfig   `yaml:"audit"`
+	LogLevel  string        `yaml:"log_level"`
+	LogFormat string        `yaml:"log_format"`
+}
+
+// ServerConfig controls HTTP listeners, rate limiting, and proxy trust.
+type ServerConfig struct {
+	WorkloadListen       string        `yaml:"workload_listen"`
+	AdminListen          string        `yaml:"admin_listen"`
+	PublicURL            string        `yaml:"public_url"`
+	TrustedProxies       []string      `yaml:"trusted_proxies"`
+	AllowAdminOnWorkload bool          `yaml:"allow_admin_on_workload"`
+	RateLimitPerMin      int           `yaml:"rate_limit_per_min"`
+	MaxBodyBytes         int64         `yaml:"max_body_bytes"`
+	DefaultVersionLimit  int           `yaml:"default_version_limit"`
+	ShutdownTimeout      time.Duration `yaml:"shutdown_timeout"`
+}
+
+// StorageConfig configures the durable backing store and Master Key (KEK) source.
+type StorageConfig struct {
+	Driver           string `yaml:"driver"` // "s3", "file", "memory"
+	Endpoint         string `yaml:"endpoint"`
+	Region           string `yaml:"region"`
+	Bucket           string `yaml:"bucket"`
+	Prefix           string `yaml:"prefix"`
+	AccessKey        string `yaml:"access_key"`
+	AccessKeyEnv     string `yaml:"access_key_env"`
+	SecretKey        string `yaml:"secret_key"`
+	SecretKeyEnv     string `yaml:"secret_key_env"`
+	VirtualHostStyle bool   `yaml:"virtual_host_style"`
+	FileDir          string `yaml:"file_dir"`
+
+	KEKFile string `yaml:"kek_file"`
+	KEKEnv  string `yaml:"kek_env"`
+	KEK     string `yaml:"kek"`
+	KEKID   string `yaml:"kek_id"`
+}
+
+// TailscaleWhoIsConfig enables optional Tailscale peer identity verification on the Admin Listener.
+type TailscaleWhoIsConfig struct {
+	Enabled           bool     `yaml:"enabled"`
+	SocketPath        string   `yaml:"socket_path"`
+	TrustProxyHeaders bool     `yaml:"trust_proxy_headers"`
+	AllowedLogins     []string `yaml:"allowed_logins"`
+}
+
+// AuthConfig configures token lifetimes, bootstrap admin credentials, and optional Tailscale WhoIs.
+type AuthConfig struct {
+	BootstrapAdminToken    string               `yaml:"bootstrap_admin_token"`
+	BootstrapAdminTokenEnv string               `yaml:"bootstrap_admin_token_env"`
+	DefaultTokenTTL        time.Duration        `yaml:"default_token_ttl"`
+	DefaultMaxTTL          time.Duration        `yaml:"default_max_ttl"`
+	TailscaleWhoIs         TailscaleWhoIsConfig `yaml:"tailscale_whois"`
+}
+
+// AuditConfig configures in-memory audit buffering and S3 batch flushing.
+type AuditConfig struct {
+	RingSize       int           `yaml:"ring_size"`
+	FlushInterval  time.Duration `yaml:"flush_interval"`
+	FlushBatchSize int           `yaml:"flush_batch_size"`
+}
+
+// AgentConfig configures the local rotating token-broker daemon (`boveda agent`).
+type AgentConfig struct {
+	URL              string        `yaml:"url"`
+	ClientID         string        `yaml:"client_id"`
+	ClientIDFile     string        `yaml:"client_id_file"`
+	ClientSecret     string        `yaml:"client_secret"`
+	ClientSecretFile string        `yaml:"client_secret_file"`
+	SinkPath         string        `yaml:"sink_path"`
+	SinkMode         uint32        `yaml:"sink_mode"`
+	RenewRatio       float64       `yaml:"renew_ratio"`
+	RetryInterval    time.Duration `yaml:"retry_interval"`
+	RequestTimeout   time.Duration `yaml:"request_timeout"`
+}
+
+// Load reads, applies defaults, resolves environment references, and validates a server config file.
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config %q: %w", path, err)
+	}
+	return Parse(data)
+}
+
+// Parse decodes YAML server configuration, applies defaults, resolves env references, and validates fail-closed.
+func Parse(data []byte) (Config, error) {
+	var cfg Config
+	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("decode config yaml: %w", err)
+	}
+	cfg.ApplyDefaults()
+	cfg.ResolveEnv()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// ApplyDefaults fills omitted optional configuration values.
+func (c *Config) ApplyDefaults() {
+	if c.Server.WorkloadListen == "" && c.Server.AdminListen == "" {
+		c.Server.WorkloadListen = defaultWorkloadListen
+		c.Server.AdminListen = defaultAdminListen
+	}
+	if c.Server.RateLimitPerMin <= 0 {
+		c.Server.RateLimitPerMin = defaultRateLimitPerMin
+	}
+	if c.Server.MaxBodyBytes <= 0 {
+		c.Server.MaxBodyBytes = defaultMaxBodyBytes
+	}
+	if c.Server.DefaultVersionLimit <= 0 {
+		c.Server.DefaultVersionLimit = defaultVersionLimit
+	}
+	if c.Server.ShutdownTimeout <= 0 {
+		c.Server.ShutdownTimeout = defaultShutdownTimeout
+	}
+	if c.Storage.Driver == "" {
+		c.Storage.Driver = "s3"
+	}
+	if c.Storage.Region == "" {
+		c.Storage.Region = "us-east-1"
+	}
+	if c.Storage.KEKID == "" {
+		c.Storage.KEKID = "kek-v1"
+	}
+	if c.Auth.DefaultTokenTTL <= 0 {
+		c.Auth.DefaultTokenTTL = defaultTokenTTL
+	}
+	if c.Auth.DefaultMaxTTL <= 0 {
+		c.Auth.DefaultMaxTTL = defaultMaxTTL
+	}
+	if c.Auth.TailscaleWhoIs.SocketPath == "" {
+		c.Auth.TailscaleWhoIs.SocketPath = defaultTailscaleSocket
+	}
+	if c.Audit.RingSize <= 0 {
+		c.Audit.RingSize = defaultAuditRingSize
+	}
+	if c.Audit.FlushInterval <= 0 {
+		c.Audit.FlushInterval = defaultAuditFlushEvery
+	}
+	if c.Audit.FlushBatchSize <= 0 {
+		c.Audit.FlushBatchSize = defaultAuditFlushBatch
+	}
+	if c.LogLevel == "" {
+		c.LogLevel = "info"
+	}
+	if c.LogFormat == "" {
+		c.LogFormat = "text"
+	}
+}
+
+// ResolveEnv resolves *_env secret fields from process environment variables.
+func (c *Config) ResolveEnv() {
+	if c.Storage.AccessKey == "" && c.Storage.AccessKeyEnv != "" {
+		c.Storage.AccessKey = strings.TrimSpace(os.Getenv(c.Storage.AccessKeyEnv))
+	}
+	if c.Storage.SecretKey == "" && c.Storage.SecretKeyEnv != "" {
+		c.Storage.SecretKey = strings.TrimSpace(os.Getenv(c.Storage.SecretKeyEnv))
+	}
+	if c.Storage.KEK == "" && c.Storage.KEKEnv != "" {
+		c.Storage.KEK = strings.TrimSpace(os.Getenv(c.Storage.KEKEnv))
+	}
+	if c.Auth.BootstrapAdminToken == "" && c.Auth.BootstrapAdminTokenEnv != "" {
+		c.Auth.BootstrapAdminToken = strings.TrimSpace(os.Getenv(c.Auth.BootstrapAdminTokenEnv))
+	}
+}
+
+// Validate checks configuration fail-closed before startup.
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.Server.WorkloadListen) == "" && strings.TrimSpace(c.Server.AdminListen) == "" {
+		return errors.New("config: at least one of server.workload_listen or server.admin_listen must be set")
+	}
+	if c.Server.PublicURL != "" {
+		parsed, err := url.Parse(c.Server.PublicURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("config: server.public_url %q must be a valid http(s) URL", c.Server.PublicURL)
+		}
+	}
+	for _, rawProxy := range c.Server.TrustedProxies {
+		if _, err := netip.ParsePrefix(rawProxy); err != nil {
+			if _, addrErr := netip.ParseAddr(rawProxy); addrErr != nil {
+				return fmt.Errorf("config: invalid server.trusted_proxies entry %q", rawProxy)
+			}
+		}
+	}
+	switch c.Storage.Driver {
+	case "s3":
+		if strings.TrimSpace(c.Storage.Endpoint) == "" {
+			return errors.New("config: storage.endpoint is required for s3 driver")
+		}
+		if strings.TrimSpace(c.Storage.Bucket) == "" {
+			return errors.New("config: storage.bucket is required for s3 driver")
+		}
+		if strings.TrimSpace(c.Storage.AccessKey) == "" || strings.TrimSpace(c.Storage.SecretKey) == "" {
+			return errors.New("config: storage access_key and secret_key (or *_env) are required for s3 driver")
+		}
+	case "file":
+		if strings.TrimSpace(c.Storage.FileDir) == "" {
+			return errors.New("config: storage.file_dir is required for file driver")
+		}
+	case "memory":
+	default:
+		return fmt.Errorf("config: unsupported storage.driver %q (supported: s3, file, memory)", c.Storage.Driver)
+	}
+	if strings.TrimSpace(c.Storage.KEKFile) == "" && strings.TrimSpace(c.Storage.KEK) == "" {
+		return errors.New("config: master key is required via storage.kek_file, storage.kek_env, or storage.kek")
+	}
+	if c.Auth.DefaultTokenTTL > c.Auth.DefaultMaxTTL {
+		return errors.New("config: auth.default_token_ttl cannot exceed auth.default_max_ttl")
+	}
+	if c.Auth.TailscaleWhoIs.Enabled && len(c.Auth.TailscaleWhoIs.AllowedLogins) == 0 {
+		return errors.New("config: auth.tailscale_whois.allowed_logins must be non-empty when enabled")
+	}
+	return nil
+}
+
+// ResolveKEK reads and decodes the 32-byte Master Key (KEK) from kek_file or kek.
+func (c *Config) ResolveKEK() ([]byte, error) {
+	raw := strings.TrimSpace(c.Storage.KEK)
+	if raw == "" && strings.TrimSpace(c.Storage.KEKFile) != "" {
+		data, err := os.ReadFile(c.Storage.KEKFile)
+		if err != nil {
+			return nil, fmt.Errorf("read master key file %q: %w", c.Storage.KEKFile, err)
+		}
+		raw = strings.TrimSpace(string(data))
+	}
+	return DecodeMasterKey(raw)
+}
+
+// DecodeMasterKey parses a 32-byte master key encoded as hex (64 chars) or base64.
+func DecodeMasterKey(encoded string) ([]byte, error) {
+	trimmed := strings.TrimSpace(encoded)
+	if trimmed == "" {
+		return nil, errors.New("master key is empty")
+	}
+	if len(trimmed) == requiredMasterKeyByteLen*2 {
+		if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == requiredMasterKeyByteLen {
+			return decoded, nil
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if decoded, err := enc.DecodeString(trimmed); err == nil && len(decoded) == requiredMasterKeyByteLen {
+			return decoded, nil
+		}
+	}
+	return nil, fmt.Errorf("master key must decode to exactly %d bytes (64 hex chars or base64)", requiredMasterKeyByteLen)
+}
+
+// LoadAgent reads and validates an agent broker configuration file.
+func LoadAgent(path string) (AgentConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return AgentConfig{}, fmt.Errorf("read agent config %q: %w", path, err)
+	}
+	return ParseAgent(data)
+}
+
+// ParseAgent decodes, applies defaults, resolves credential files, and validates an AgentConfig.
+func ParseAgent(data []byte) (AgentConfig, error) {
+	var cfg AgentConfig
+	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return AgentConfig{}, fmt.Errorf("decode agent config yaml: %w", err)
+	}
+	if cfg.SinkMode == 0 {
+		cfg.SinkMode = defaultAgentSinkMode
+	}
+	if cfg.RenewRatio <= 0 || cfg.RenewRatio >= 1 {
+		cfg.RenewRatio = defaultAgentRenewRatio
+	}
+	if cfg.RetryInterval <= 0 {
+		cfg.RetryInterval = defaultAgentRetryEvery
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = defaultAgentReqTimeout
+	}
+	if err := cfg.ResolveCredentials(); err != nil {
+		return AgentConfig{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return AgentConfig{}, err
+	}
+	return cfg, nil
+}
+
+// ResolveCredentials reads client_id_file and client_secret_file when inline values are omitted.
+func (a *AgentConfig) ResolveCredentials() error {
+	if strings.TrimSpace(a.ClientID) == "" && strings.TrimSpace(a.ClientIDFile) != "" {
+		data, err := os.ReadFile(a.ClientIDFile)
+		if err != nil {
+			return fmt.Errorf("read client_id_file %q: %w", a.ClientIDFile, err)
+		}
+		a.ClientID = strings.TrimSpace(string(data))
+	}
+	if strings.TrimSpace(a.ClientSecret) == "" && strings.TrimSpace(a.ClientSecretFile) != "" {
+		data, err := os.ReadFile(a.ClientSecretFile)
+		if err != nil {
+			return fmt.Errorf("read client_secret_file %q: %w", a.ClientSecretFile, err)
+		}
+		a.ClientSecret = strings.TrimSpace(string(data))
+	}
+	return nil
+}
+
+// Validate verifies required fields on AgentConfig.
+func (a *AgentConfig) Validate() error {
+	parsed, err := url.Parse(strings.TrimSpace(a.URL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("agent config: url %q must be a valid http(s) URL", a.URL)
+	}
+	if strings.TrimSpace(a.ClientID) == "" {
+		return errors.New("agent config: client_id or client_id_file is required")
+	}
+	if strings.TrimSpace(a.ClientSecret) == "" {
+		return errors.New("agent config: client_secret or client_secret_file is required")
+	}
+	if strings.TrimSpace(a.SinkPath) == "" {
+		return errors.New("agent config: sink_path is required")
+	}
+	return nil
+}
