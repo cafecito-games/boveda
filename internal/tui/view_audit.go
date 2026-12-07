@@ -321,7 +321,17 @@ func (m *Model) renderAudit(width, height int) string {
 			} else if strings.EqualFold(event.Outcome, "denied") {
 				lines = append(lines, m.styles.errorBadge.Render(trimmed))
 			} else {
-				lines = append(lines, m.styles.rowNormal.Render(trimmed))
+				outcomeCol := fmt.Sprintf("%-*s", outcomeWidth, truncateText(event.Outcome, outcomeWidth))
+				styledRow := fmt.Sprintf("%-*s %s %-*s %-*s %-*s %-*s %s",
+					timestampWidth, formatTimestampShort(event.Timestamp),
+					m.styles.okBadge.Render(outcomeCol),
+					actionWidth, truncateText(event.Action, actionWidth),
+					actorWidth, truncateText(actor, actorWidth),
+					listenerWidth, truncateText(event.Listener, listenerWidth),
+					targetWidth, truncateText(target, targetWidth),
+					truncateText(detail, detailWidth),
+				)
+				lines = append(lines, styledRow)
 			}
 		}
 

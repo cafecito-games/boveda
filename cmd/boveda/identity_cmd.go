@@ -850,18 +850,20 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 				return app.writeJSON(cmd, response)
 			}
 
-			verdict := "DENY"
-			if response.Allowed {
-				verdict = "ALLOW"
-			}
 			output := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(output, "Decision: %s\n", verdict)
-			_, _ = fmt.Fprintf(output, "Reason:   %s\n", response.Reason)
+			palette := newCLIPalette(output)
+			verdict := palette.boldRed("DENY")
+			if response.Allowed {
+				verdict = palette.boldGreen("ALLOW")
+			}
+			_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Decision:"), verdict)
+			_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Reason:  "), response.Reason)
 			if response.MatchedRule != nil {
 				_, _ = fmt.Fprintf(
 					output,
-					"Matched:  %s projects=[%s] envs=[%s] paths=[%s] actions=[%s]\n",
-					response.MatchedRule.Effect,
+					"%s %s projects=[%s] envs=[%s] paths=[%s] actions=[%s]\n",
+					palette.dim("Matched: "),
+					palette.green(response.MatchedRule.Effect),
 					strings.Join(response.MatchedRule.Projects, ","),
 					strings.Join(response.MatchedRule.Environments, ","),
 					strings.Join(response.MatchedRule.Paths, ","),
@@ -871,8 +873,9 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 			if response.DeniedByRule != nil {
 				_, _ = fmt.Fprintf(
 					output,
-					"DeniedBy: %s projects=[%s] envs=[%s] paths=[%s] actions=[%s]\n",
-					response.DeniedByRule.Effect,
+					"%s %s projects=[%s] envs=[%s] paths=[%s] actions=[%s]\n",
+					palette.dim("DeniedBy:"),
+					palette.red(response.DeniedByRule.Effect),
 					strings.Join(response.DeniedByRule.Projects, ","),
 					strings.Join(response.DeniedByRule.Environments, ","),
 					strings.Join(response.DeniedByRule.Paths, ","),
@@ -1097,30 +1100,48 @@ func (app *cliApp) newIdentityOIDCTestCommand() *cobra.Command {
 				return app.writeJSON(cmd, response)
 			}
 
-			verdict := "FAIL"
-			if response.Allowed {
-				verdict = "PASS"
-			}
 			output := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(output, "OIDC Simulation (%s): %s\n", identityID, verdict)
-			writer := newTabWriter(output)
-			_, _ = fmt.Fprintln(writer, "STATUS\tCHECK\tEXPECTED\tACTUAL\tDETAIL")
+			palette := newCLIPalette(output)
+			verdict := palette.boldRed("FAIL")
+			if response.Allowed {
+				verdict = palette.boldGreen("PASS")
+			}
+			_, _ = fmt.Fprintf(output, "OIDC Simulation (%s): %s\n", palette.boldCyan(identityID), verdict)
+			widths := [4]int{len("STATUS"), len("CHECK"), len("EXPECTED"), len("ACTUAL")}
 			for _, check := range response.Checks {
-				status := "FAIL"
+				widths[1] = max(widths[1], len(check.Name))
+				widths[2] = max(widths[2], len(check.Expected))
+				widths[3] = max(widths[3], len(check.Actual))
+			}
+			pad := func(value string, width int) string {
+				if len(value) >= width {
+					return value
+				}
+				return value + strings.Repeat(" ", width-len(value))
+			}
+			_, _ = fmt.Fprintf(output, "%s  %s  %s  %s  %s\n",
+				palette.boldCyan(pad("STATUS", widths[0])),
+				palette.boldCyan(pad("CHECK", widths[1])),
+				palette.boldCyan(pad("EXPECTED", widths[2])),
+				palette.boldCyan(pad("ACTUAL", widths[3])),
+				palette.boldCyan("DETAIL"),
+			)
+			for _, check := range response.Checks {
+				status := palette.boldRed(pad("FAIL", widths[0]))
 				if check.Passed {
-					status = "PASS"
+					status = palette.boldGreen(pad("PASS", widths[0]))
 				}
 				_, _ = fmt.Fprintf(
-					writer,
-					"%s\t%s\t%s\t%s\t%s\n",
+					output,
+					"%s  %s  %s  %s  %s\n",
 					status,
-					check.Name,
-					check.Expected,
-					check.Actual,
-					check.Detail,
+					palette.bold(pad(check.Name, widths[1])),
+					pad(check.Expected, widths[2]),
+					pad(check.Actual, widths[3]),
+					palette.dim(check.Detail),
 				)
 			}
-			return runtimeError(writer.Flush())
+			return nil
 		},
 	}
 

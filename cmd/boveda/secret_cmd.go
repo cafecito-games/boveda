@@ -80,47 +80,81 @@ func (app *cliApp) newSecretListCommand() *cobra.Command {
 				return nil
 			}
 
-			writer := newTabWriter(cmd.OutOrStdout())
-			if reveal {
-				_, _ = fmt.Fprintln(writer, "PATH\tNAME\tVERSION\tBYTES\tSHA256\tVALUE")
-			} else {
-				_, _ = fmt.Fprintln(writer, "PATH\tNAME\tVERSION\tBYTES\tSHA256\tUPDATED")
-			}
+			output := cmd.OutOrStdout()
+			palette := newCLIPalette(output)
 
+			type secretRow struct {
+				path    string
+				name    string
+				version string
+				bytes   string
+				digest  string
+				tail    string
+			}
+			tailHeader := "UPDATED"
+			if reveal {
+				tailHeader = "VALUE"
+			}
+			rows := make([]secretRow, 0, len(response.Secrets))
+			widths := [5]int{len("PATH"), len("NAME"), len("VERSION"), len("BYTES"), len("SHA256")}
 			for _, item := range response.Secrets {
 				shortDigest := item.SHA256
 				if len(shortDigest) > 12 {
 					shortDigest = shortDigest[:12]
 				}
+				tail := item.UpdatedAt.UTC().Format(time.RFC3339)
 				if reveal {
-					displayValue := item.Value
+					tail = item.Value
 					if item.Encoding == client.EncodingBase64 {
-						displayValue = "base64:" + item.Value
+						tail = "base64:" + item.Value
 					}
-					_, _ = fmt.Fprintf(
-						writer,
-						"%s\t%s\tv%d\t%d\t%s\t%s\n",
-						item.Path,
-						item.Name,
-						item.Version,
-						item.ByteLength,
-						shortDigest,
-						displayValue,
-					)
-				} else {
-					_, _ = fmt.Fprintf(
-						writer,
-						"%s\t%s\tv%d\t%d\t%s\t%s\n",
-						item.Path,
-						item.Name,
-						item.Version,
-						item.ByteLength,
-						shortDigest,
-						item.UpdatedAt.UTC().Format(time.RFC3339),
-					)
 				}
+				row := secretRow{
+					path:    item.Path,
+					name:    item.Name,
+					version: fmt.Sprintf("v%d", item.Version),
+					bytes:   fmt.Sprintf("%d", item.ByteLength),
+					digest:  shortDigest,
+					tail:    tail,
+				}
+				widths[0] = max(widths[0], len(row.path))
+				widths[1] = max(widths[1], len(row.name))
+				widths[2] = max(widths[2], len(row.version))
+				widths[3] = max(widths[3], len(row.bytes))
+				widths[4] = max(widths[4], len(row.digest))
+				rows = append(rows, row)
 			}
-			return runtimeError(writer.Flush())
+
+			pad := func(value string, width int) string {
+				if len(value) >= width {
+					return value
+				}
+				return value + strings.Repeat(" ", width-len(value))
+			}
+
+			_, _ = fmt.Fprintf(output, "%s  %s  %s  %s  %s  %s\n",
+				palette.boldCyan(pad("PATH", widths[0])),
+				palette.boldCyan(pad("NAME", widths[1])),
+				palette.boldCyan(pad("VERSION", widths[2])),
+				palette.boldCyan(pad("BYTES", widths[3])),
+				palette.boldCyan(pad("SHA256", widths[4])),
+				palette.boldCyan(tailHeader),
+			)
+			for _, row := range rows {
+				tailOut := palette.dim(row.tail)
+				if reveal {
+					tailOut = row.tail
+				}
+				_, _ = fmt.Fprintf(output, "%s  %s  %s  %s  %s  %s\n",
+					palette.cyan(pad(row.path, widths[0])),
+					palette.bold(pad(row.name, widths[1])),
+					palette.yellow(pad(row.version, widths[2])),
+					pad(row.bytes, widths[3]),
+					palette.dim(pad(row.digest, widths[4])),
+					tailOut,
+				)
+			}
+			return nil
 		},
 	}
 

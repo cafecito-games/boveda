@@ -682,7 +682,7 @@ func (m *Model) renderExplorerSecrets(innerWidth, innerHeight int) string {
 		return strings.Join(lines, "\n")
 	}
 
-	maxRows := max(innerHeight-5, 4)
+	maxRows := max(innerHeight-9, 4)
 	cursor := clampIndex(m.explorer.secretCursor, len(filtered))
 	start, end := visibleWindow(cursor, len(filtered), maxRows)
 
@@ -719,8 +719,37 @@ func (m *Model) renderExplorerSecrets(innerWidth, innerHeight int) string {
 		}
 	}
 
-	if selected, ok := m.explorer.selectedSecret(); ok && selected.Notes != "" {
-		lines = append(lines, "", m.styles.muted.Render("Notes: "+truncateText(selected.Notes, max(innerWidth-7, 12))))
+	if selected, ok := m.explorer.selectedSecret(); ok {
+		dividerWidth := max(min(innerWidth, 80), 20)
+		shortHash := selected.SHA256
+		if len(shortHash) > 16 {
+			shortHash = shortHash[:16]
+		}
+		updatedBy := selected.UpdatedBy
+		if updatedBy == "" {
+			updatedBy = "-"
+		}
+		notes := selected.Notes
+		if notes == "" {
+			notes = "—"
+		}
+		lines = append(
+			lines,
+			"",
+			m.styles.muted.Render(strings.Repeat("─", dividerWidth)),
+			fmt.Sprintf("%s %s   %s %s   %s %s",
+				m.styles.fieldLabel.Render("SHA256:"),
+				m.styles.accent.Render(shortHash),
+				m.styles.fieldLabel.Render("Version:"),
+				m.styles.warnBadge.Render(fmt.Sprintf("v%d", selected.Version)),
+				m.styles.fieldLabel.Render("By:"),
+				m.styles.rowNormal.Render(updatedBy),
+			),
+			fmt.Sprintf("%s %s",
+				m.styles.fieldLabel.Render("Notes: "),
+				m.styles.rowNormal.Render(truncateText(notes, max(innerWidth-8, 12))),
+			),
+		)
 	}
 	return strings.Join(lines, "\n")
 }
