@@ -1064,6 +1064,15 @@ func (app *cliApp) newIdentityOIDCTestCommand() *cobra.Command {
 					claimMap[key] = value
 				}
 
+				if _, hasSub := claimMap["sub"]; !hasSub && repo != "" {
+					switch {
+					case env != "":
+						claimMap["sub"] = fmt.Sprintf("repo:%s:environment:%s", repo, env)
+					case ref != "":
+						claimMap["sub"] = fmt.Sprintf("repo:%s:ref:%s", repo, ref)
+					}
+				}
+
 				_, hasIssuer := claimMap["iss"]
 				_, hasAudience := claimMap["aud"]
 				if !hasIssuer || !hasAudience {

@@ -422,7 +422,7 @@ func (m *Model) renderTabBar(width int) string {
 	if m.loading {
 		bar += "  " + m.styles.accent.Render("loading...")
 	}
-	return truncateText(bar, width*2)
+	return lipgloss.NewStyle().MaxWidth(width).Render(bar)
 }
 
 func (m *Model) renderToastBar(width int) string {

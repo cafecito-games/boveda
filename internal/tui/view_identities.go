@@ -120,7 +120,8 @@ func (m *Model) mintSelectedIdentitySecret() (tea.Model, tea.Cmd) {
 
 func (m *Model) renderIdentities(width, height int) string {
 	leftWidth := max(min(width*4/10, 48), 28)
-	rightWidth := max(width-leftWidth-2, 34)
+	// Account for 2 border columns on each panel plus 1 space separator.
+	rightWidth := max(width-leftWidth-5, 34)
 	paneHeight := max(height, 10)
 
 	leftContent := m.renderIdentitiesList(leftWidth-4, paneHeight-2)

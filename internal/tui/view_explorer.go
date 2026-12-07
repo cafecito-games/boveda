@@ -577,7 +577,8 @@ func (m *Model) copySelectedSecret() (tea.Model, tea.Cmd) {
 
 func (m *Model) renderExplorer(width, height int) string {
 	leftWidth := max(min(width/3, 36), 24)
-	rightWidth := max(width-leftWidth-2, 32)
+	// Account for 2 border columns on each panel plus 1 space separator.
+	rightWidth := max(width-leftWidth-5, 32)
 	paneHeight := max(height, 10)
 
 	leftStyle := m.styles.panel

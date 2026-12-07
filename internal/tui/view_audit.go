@@ -336,7 +336,7 @@ func (m *Model) renderAudit(width, height int) string {
 		lines = append(lines, "", m.styles.muted.Render(truncateText(summary, innerWidth)))
 	}
 
-	return m.styles.panelFocused.Width(width).Height(max(height, 10)).Render(strings.Join(lines, "\n"))
+	return m.styles.panelFocused.Width(max(width-2, 40)).Height(max(height, 10)).Render(strings.Join(lines, "\n"))
 }
 
 func fallbackDash(value string) string {

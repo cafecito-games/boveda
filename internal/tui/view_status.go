@@ -75,7 +75,8 @@ func (m *Model) handleStatusKey(_ tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) renderStatus(width, height int) string {
 	vaultStatus := m.status.vaultStatus
-	cardWidth := max((width-6)/4, 14)
+	// 4 bordered KPI cards (2 border cols each) + 3 space separators = 11 cols.
+	cardWidth := max((width-11)/4, 14)
 
 	kpiRow := lipgloss.JoinHorizontal(
 		lipgloss.Top,
@@ -88,11 +89,13 @@ func (m *Model) renderStatus(width, height int) string {
 		m.renderKPICard("Identities", fmt.Sprintf("%d", vaultStatus.IdentityCount), cardWidth),
 	)
 
-	halfWidth := max((width-2)/2, 24)
+	// 2 bordered detail panels (2 border cols each) + 1 space separator = 5 cols.
+	halfWidth := max((width-5)/2, 24)
+	rightWidth := max(width-halfWidth-5, 24)
 	bodyHeight := max(height-6, 10)
 
 	vaultPanel := m.styles.panelFocused.Width(halfWidth).Height(bodyHeight).Render(m.renderVaultHealthSection(halfWidth - 4))
-	callerPanel := m.styles.panel.Width(max(width-halfWidth-2, 24)).Height(bodyHeight).Render(m.renderWhoAmISection(max(width-halfWidth-6, 20)))
+	callerPanel := m.styles.panel.Width(rightWidth).Height(bodyHeight).Render(m.renderWhoAmISection(max(rightWidth-4, 20)))
 
 	detailsRow := lipgloss.JoinHorizontal(lipgloss.Top, vaultPanel, " ", callerPanel)
 	return lipgloss.JoinVertical(lipgloss.Left, kpiRow, detailsRow)
