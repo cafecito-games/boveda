@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cafecito-games/boveda/internal/model"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 )
 
 func (s *Server) handleHealthz(listener model.ListenerKind) http.HandlerFunc {
@@ -902,17 +903,31 @@ func writeJSON(writer http.ResponseWriter, status int, payload any) {
 
 func (s *Server) writeError(writer http.ResponseWriter, request *http.Request, err error) {
 	status, code := model.HTTPStatusForError(err)
-	requestID := requestIDFromContext(request.Context())
+	ctx := request.Context()
+	requestID := requestIDFromContext(ctx)
+	route, _ := normalizeRoutePattern(request.Method, request.Pattern)
+	actorID := ""
+	if meta := telemetryMetaFromContext(ctx); meta != nil {
+		meta.errorCode = code
+		actorID = meta.actorID
+	}
 
 	message := err.Error()
 	if status >= http.StatusInternalServerError {
 		message = "internal server error"
+		s.telemetry.CaptureError(ctx, err, map[string]string{
+			"component": "http_server",
+			"method":    request.Method,
+			"route":     route,
+			"code":      code,
+		}, actorID)
 		if s.logger != nil {
-			s.logger.Error("HTTP handler internal error",
+			s.logger.ErrorContext(ctx, "HTTP handler internal error",
 				slog.String("request_id", requestID),
 				slog.String("method", request.Method),
-				slog.String("path", request.URL.Path),
+				slog.String("route", route),
 				slog.String("code", code),
+				slog.String("error", telemetry.SanitizeText(err.Error())),
 			)
 		}
 	}

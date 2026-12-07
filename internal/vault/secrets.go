@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	observe "github.com/cafecito-games/observe/sdk/go"
+
 	"github.com/cafecito-games/boveda/internal/model"
 	"github.com/cafecito-games/boveda/internal/policy"
 )
@@ -21,7 +23,7 @@ func (v *Vault) ListProjects(ctx context.Context, caller *Caller) ([]model.Proje
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := v.authorizeAdmin(caller, "project.list", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "project.list", "*", "*", "/"); err != nil {
 		return nil, err
 	}
 
@@ -46,7 +48,7 @@ func (v *Vault) GetProject(ctx context.Context, caller *Caller, slug string) (mo
 	if err := model.ValidateSlug(slug); err != nil {
 		return model.Project{}, err
 	}
-	if err := v.authorizeAdmin(caller, "project.get", slug, "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "project.get", slug, "*", "/"); err != nil {
 		return model.Project{}, err
 	}
 
@@ -70,7 +72,7 @@ func (v *Vault) CreateProject(ctx context.Context, caller *Caller, request model
 	if err := model.ValidateSlug(slug); err != nil {
 		return model.Project{}, err
 	}
-	if err := v.authorizeAdmin(caller, "project.create", slug, "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "project.create", slug, "*", "/"); err != nil {
 		return model.Project{}, err
 	}
 
@@ -139,7 +141,7 @@ func (v *Vault) CreateProject(ctx context.Context, caller *Caller, request model
 		v.secrets[slug][environmentSlug] = make(map[string]*model.SecretRecord)
 	}
 
-	v.recordCallerAudit(caller, "project.create", slug, "", "/", "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "project.create", slug, "", "/", "", "allowed", "", "")
 	return cloneProject(project), nil
 }
 
@@ -151,7 +153,7 @@ func (v *Vault) UpdateProject(ctx context.Context, caller *Caller, slug string, 
 	if err := model.ValidateSlug(slug); err != nil {
 		return model.Project{}, err
 	}
-	if err := v.authorizeAdmin(caller, "project.update", slug, "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "project.update", slug, "*", "/"); err != nil {
 		return model.Project{}, err
 	}
 
@@ -177,7 +179,7 @@ func (v *Vault) UpdateProject(ctx context.Context, caller *Caller, slug string, 
 	}
 
 	v.projects[slug] = &updated
-	v.recordCallerAudit(caller, "project.update", slug, "", "/", "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "project.update", slug, "", "/", "", "allowed", "", "")
 	return cloneProject(&updated), nil
 }
 
@@ -189,7 +191,7 @@ func (v *Vault) DeleteProject(ctx context.Context, caller *Caller, slug string) 
 	if err := model.ValidateSlug(slug); err != nil {
 		return err
 	}
-	if err := v.authorizeAdmin(caller, "project.delete", slug, "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "project.delete", slug, "*", "/"); err != nil {
 		return err
 	}
 
@@ -221,7 +223,7 @@ func (v *Vault) DeleteProject(ctx context.Context, caller *Caller, slug string) 
 
 	delete(v.projects, slug)
 	delete(v.secrets, slug)
-	v.recordCallerAudit(caller, "project.delete", slug, "", "/", "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "project.delete", slug, "", "/", "", "allowed", "", "")
 	return nil
 }
 
@@ -237,7 +239,7 @@ func (v *Vault) CreateEnvironment(ctx context.Context, caller *Caller, projectSl
 	if err := model.ValidateSlug(environmentSlug); err != nil {
 		return model.Environment{}, err
 	}
-	if err := v.authorizeAdmin(caller, "environment.create", projectSlug, environmentSlug, "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "environment.create", projectSlug, environmentSlug, "/"); err != nil {
 		return model.Environment{}, err
 	}
 
@@ -274,7 +276,7 @@ func (v *Vault) CreateEnvironment(ctx context.Context, caller *Caller, projectSl
 	}
 	v.secrets[projectSlug][environmentSlug] = make(map[string]*model.SecretRecord)
 
-	v.recordCallerAudit(caller, "environment.create", projectSlug, environmentSlug, "/", "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "environment.create", projectSlug, environmentSlug, "/", "", "allowed", "", "")
 	return cloneEnvironment(newEnvironment), nil
 }
 
@@ -289,7 +291,7 @@ func (v *Vault) DeleteEnvironment(ctx context.Context, caller *Caller, projectSl
 	if err := model.ValidateSlug(environmentSlug); err != nil {
 		return err
 	}
-	if err := v.authorizeAdmin(caller, "environment.delete", projectSlug, environmentSlug, "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "environment.delete", projectSlug, environmentSlug, "/"); err != nil {
 		return err
 	}
 
@@ -322,7 +324,7 @@ func (v *Vault) DeleteEnvironment(ctx context.Context, caller *Caller, projectSl
 	v.projects[projectSlug] = &updatedProject
 	delete(v.secrets[projectSlug], environmentSlug)
 
-	v.recordCallerAudit(caller, "environment.delete", projectSlug, environmentSlug, "/", "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "environment.delete", projectSlug, environmentSlug, "/", "", "allowed", "", "")
 	return nil
 }
 
@@ -348,7 +350,7 @@ func (v *Vault) ListFolders(
 	if err != nil {
 		return model.ListFoldersResponse{}, err
 	}
-	if err := v.authorizeAction(caller, model.ActionList, "folder.list", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionList, "folder.list", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.ListFoldersResponse{}, err
 	}
 
@@ -418,7 +420,7 @@ func (v *Vault) ListFolders(
 		return cmp.Compare(left.Path, right.Path)
 	})
 
-	v.recordCallerAudit(caller, "folder.list", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "folder.list", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
 	return model.ListFoldersResponse{
 		Project:     projectSlug,
 		Environment: environmentSlug,
@@ -448,7 +450,7 @@ func (v *Vault) CreateFolder(
 	if err != nil {
 		return model.FolderInfo{}, err
 	}
-	if err := v.authorizeAction(caller, model.ActionWrite, "folder.create", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "folder.create", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.FolderInfo{}, err
 	}
 
@@ -487,7 +489,7 @@ func (v *Vault) CreateFolder(
 		}
 	}
 
-	v.recordCallerAudit(caller, "folder.create", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "folder.create", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
 	return model.FolderInfo{
 		Path:        folderPath,
 		SecretCount: secretCount,
@@ -519,7 +521,7 @@ func (v *Vault) DeleteFolder(
 	if folderPath == "/" {
 		return fmt.Errorf("%w: root folder '/' cannot be deleted", model.ErrInvalidInput)
 	}
-	if err := v.authorizeAction(caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return err
 	}
 
@@ -558,13 +560,13 @@ func (v *Vault) DeleteFolder(
 
 	if recursive {
 		for _, childFolder := range childFolders {
-			if err := v.authorizeAction(caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, childFolder, ""); err != nil {
+			if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, childFolder, ""); err != nil {
 				return err
 			}
 		}
 		for _, record := range affectedSecrets {
 			secretPath := model.JoinSecretPath(record.Path, record.Name)
-			if err := v.authorizeAction(caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, secretPath, record.Name); err != nil {
+			if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, secretPath, record.Name); err != nil {
 				return err
 			}
 		}
@@ -593,7 +595,7 @@ func (v *Vault) DeleteFolder(
 	}
 	v.projects[projectSlug] = &updatedProject
 
-	v.recordCallerAudit(caller, "folder.delete", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "folder.delete", projectSlug, environmentSlug, folderPath, "", "allowed", "", "")
 	return nil
 }
 
@@ -626,9 +628,17 @@ func (v *Vault) ListSecrets(
 	if includeValues {
 		requiredAction = model.ActionRead
 	}
-	if err := v.authorizeAction(caller, requiredAction, auditAction, projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeAction(ctx, caller, requiredAction, auditAction, projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.ListSecretsResponse{}, err
 	}
+
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.list_secrets", "vault", observe.Attributes{
+		"project":        projectSlug,
+		"environment":    environmentSlug,
+		"recursive":      recursive,
+		"include_values": includeValues,
+	})
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.RLock()
 	project, exists := v.projects[projectSlug]
@@ -689,7 +699,7 @@ func (v *Vault) ListSecrets(
 	if includeValues {
 		detail = "include_values=true"
 	}
-	v.recordCallerAudit(caller, auditAction, projectSlug, environmentSlug, folderPath, "", "allowed", "", detail)
+	v.recordCallerAudit(ctx, caller, auditAction, projectSlug, environmentSlug, folderPath, "", "allowed", "", detail)
 	return model.ListSecretsResponse{
 		Project:     projectSlug,
 		Environment: environmentSlug,
@@ -727,9 +737,15 @@ func (v *Vault) GetSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(caller, model.ActionRead, "secret.read", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionRead, "secret.read", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
+
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.get_secret", "vault", observe.Attributes{
+		"project":     projectSlug,
+		"environment": environmentSlug,
+	})
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	targetVersion := 0
 	trimmedVersion := strings.TrimSpace(versionSpec)
@@ -769,7 +785,7 @@ func (v *Vault) GetSecret(
 	item := secretItemFromVersion(record, selectedVersion, true)
 	v.mu.RUnlock()
 
-	v.recordCallerAudit(caller, "secret.read", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "secret.read", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
 	return item, nil
 }
 
@@ -800,9 +816,15 @@ func (v *Vault) PutSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(caller, model.ActionWrite, "secret.write", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "secret.write", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
+
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.put_secret", "vault", observe.Attributes{
+		"project":     projectSlug,
+		"environment": environmentSlug,
+	})
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	rawBytes, err := model.DecodeSecretBytes(request.Value, request.Encoding)
 	if err != nil {
@@ -898,7 +920,7 @@ func (v *Vault) PutSecret(
 	}
 	v.secrets[projectSlug][environmentSlug][key] = &updatedRecord
 
-	v.recordCallerAudit(caller, "secret.write", projectSlug, environmentSlug, folderPath, name, "allowed", "", fmt.Sprintf("version=%d", nextVersionNumber))
+	v.recordCallerAudit(ctx, caller, "secret.write", projectSlug, environmentSlug, folderPath, name, "allowed", "", fmt.Sprintf("version=%d", nextVersionNumber))
 	return secretItemFromVersion(&updatedRecord, newVersion, false), nil
 }
 
@@ -929,9 +951,15 @@ func (v *Vault) DeleteSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(caller, model.ActionDelete, "secret.delete", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionDelete, "secret.delete", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return err
 	}
+
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.delete_secret", "vault", observe.Attributes{
+		"project":     projectSlug,
+		"environment": environmentSlug,
+	})
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -947,7 +975,7 @@ func (v *Vault) DeleteSecret(
 	}
 	delete(v.secrets[projectSlug][environmentSlug], secretMapKey(folderPath, name))
 
-	v.recordCallerAudit(caller, "secret.delete", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "secret.delete", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
 	return nil
 }
 
@@ -983,7 +1011,7 @@ func (v *Vault) ListSecretVersions(
 	if includeValues {
 		requiredAction = model.ActionRead
 	}
-	if err := v.authorizeAction(caller, requiredAction, "secret.versions", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeAction(ctx, caller, requiredAction, "secret.versions", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.ListSecretVersionsResponse{}, err
 	}
 
@@ -1015,7 +1043,7 @@ func (v *Vault) ListSecretVersions(
 	currentVersion := record.CurrentVersion
 	v.mu.RUnlock()
 
-	v.recordCallerAudit(caller, "secret.versions", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
+	v.recordCallerAudit(ctx, caller, "secret.versions", projectSlug, environmentSlug, folderPath, name, "allowed", "", "")
 	return model.ListSecretVersionsResponse{
 		Project:        projectSlug,
 		Environment:    environmentSlug,
@@ -1056,9 +1084,15 @@ func (v *Vault) RollbackSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(caller, model.ActionWrite, "secret.rollback", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "secret.rollback", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
+
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.rollback_secret", "vault", observe.Attributes{
+		"project":     projectSlug,
+		"environment": environmentSlug,
+	})
+	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -1116,7 +1150,7 @@ func (v *Vault) RollbackSecret(
 	}
 
 	v.secrets[projectSlug][environmentSlug][secretMapKey(folderPath, name)] = &updatedRecord
-	v.recordCallerAudit(caller, "secret.rollback", projectSlug, environmentSlug, folderPath, name, "allowed", "", fmt.Sprintf("target_version=%d new_version=%d", target.Version, nextVersionNumber))
+	v.recordCallerAudit(ctx, caller, "secret.rollback", projectSlug, environmentSlug, folderPath, name, "allowed", "", fmt.Sprintf("target_version=%d new_version=%d", target.Version, nextVersionNumber))
 	return secretItemFromVersion(&updatedRecord, newVersion, false), nil
 }
 

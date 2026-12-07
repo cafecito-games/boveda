@@ -4,7 +4,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 
 	"github.com/cafecito-games/boveda/internal/broker"
 	"github.com/cafecito-games/boveda/internal/config"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 )
 
 type agentOnceResult struct {
@@ -42,12 +45,52 @@ func (app *cliApp) newAgentCommand() *cobra.Command {
 				return runtimeError(err)
 			}
 
-			var options []broker.Option
+			defaultLevel := slog.LevelInfo
+			if once {
+				defaultLevel = slog.LevelWarn
+			}
+			localHandler, localLevel, err := app.buildLocalLogHandler(cmd, agentConfig.LogLevel, agentConfig.LogFormat, defaultLevel)
+			if err != nil {
+				return err
+			}
+			localLogger := slog.New(localHandler)
+
+			tel, err := telemetry.New(agentConfig.Observe, telemetry.Options{
+				DefaultService: "boveda-agent",
+				DefaultRelease: "boveda-agent@" + version,
+				HTTPClient:     app.httpClient,
+				ErrorLogger:    localLogger,
+			})
+			if err != nil {
+				return runtimeError(err)
+			}
+
+			observeLevel, err := telemetry.ParseSlogLevel(agentConfig.Observe.LogLevel, localLevel)
+			if err != nil {
+				_ = tel.Shutdown(context.Background())
+				return usageError("%v", err)
+			}
+			logger := tel.NewLogger(localHandler, telemetry.LoggerOptions{
+				ObserveLevel: observeLevel,
+				AddSource:    agentConfig.Observe.AddSource,
+			})
+
+			defer func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if shutdownErr := tel.Shutdown(shutdownCtx); shutdownErr != nil {
+					localLogger.Warn("observe telemetry shutdown incomplete", slog.String("error", telemetry.SanitizeText(shutdownErr.Error())))
+				}
+			}()
+
+			options := []broker.Option{
+				broker.WithTelemetry(tel),
+			}
 			if app.httpClient != nil {
 				options = append(options, broker.WithHTTPClient(app.httpClient))
 			}
 
-			tokenBroker, err := broker.New(agentConfig, app.logger, options...)
+			tokenBroker, err := broker.New(agentConfig, logger, options...)
 			if err != nil {
 				return runtimeError(err)
 			}
@@ -77,6 +120,13 @@ func (app *cliApp) newAgentCommand() *cobra.Command {
 				)
 				return nil
 			}
+
+			metricsCtx, cancelMetrics := context.WithCancel(context.Background())
+			waitMetrics := tel.StartMetricsLoop(metricsCtx, nil)
+			defer func() {
+				cancelMetrics()
+				waitMetrics()
+			}()
 
 			if err := tokenBroker.Run(cmd.Context()); err != nil {
 				return runtimeError(err)

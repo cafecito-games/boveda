@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	observe "github.com/cafecito-games/observe/sdk/go"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,6 +35,7 @@ const (
 	defaultAgentReqTimeout   = 15 * time.Second
 	defaultAgentSinkMode     = 0o640
 	defaultTailscaleSocket   = "/var/run/tailscale/tailscaled.sock"
+	defaultObserveMetricsInt = 30 * time.Second
 	requiredMasterKeyByteLen = 32
 )
 
@@ -43,6 +45,7 @@ type Config struct {
 	Storage   StorageConfig `yaml:"storage"`
 	Auth      AuthConfig    `yaml:"auth"`
 	Audit     AuditConfig   `yaml:"audit"`
+	Observe   ObserveConfig `yaml:"observe"`
 	LogLevel  string        `yaml:"log_level"`
 	LogFormat string        `yaml:"log_format"`
 }
@@ -104,6 +107,27 @@ type AuditConfig struct {
 	FlushBatchSize int           `yaml:"flush_batch_size"`
 }
 
+// ObserveConfig configures structured logging, metrics, error capture, and tracing export to Observe.
+type ObserveConfig struct {
+	Enabled         bool          `yaml:"enabled"`
+	Endpoint        string        `yaml:"endpoint"`
+	ProjectID       string        `yaml:"project_id"`
+	ProjectKey      string        `yaml:"project_key"`
+	ProjectKeyEnv   string        `yaml:"project_key_env"`
+	Service         string        `yaml:"service"`
+	ServerID        string        `yaml:"server_id"`
+	Environment     string        `yaml:"environment"`
+	Release         string        `yaml:"release"`
+	LogLevel        string        `yaml:"log_level"`
+	AddSource       bool          `yaml:"add_source"`
+	MetricsInterval time.Duration `yaml:"metrics_interval"`
+	QueueSize       int           `yaml:"queue_size"`
+	BatchSize       int           `yaml:"batch_size"`
+	FlushInterval   time.Duration `yaml:"flush_interval"`
+	RequestTimeout  time.Duration `yaml:"request_timeout"`
+	MaxAttempts     int           `yaml:"max_attempts"`
+}
+
 // AgentConfig configures the local rotating token-broker daemon (`boveda agent`).
 type AgentConfig struct {
 	URL              string        `yaml:"url"`
@@ -116,6 +140,9 @@ type AgentConfig struct {
 	RenewRatio       float64       `yaml:"renew_ratio"`
 	RetryInterval    time.Duration `yaml:"retry_interval"`
 	RequestTimeout   time.Duration `yaml:"request_timeout"`
+	Observe          ObserveConfig `yaml:"observe"`
+	LogLevel         string        `yaml:"log_level"`
+	LogFormat        string        `yaml:"log_format"`
 }
 
 // Load reads, applies defaults, resolves environment references, and validates a server config file.
@@ -188,6 +215,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Audit.FlushBatchSize <= 0 {
 		c.Audit.FlushBatchSize = defaultAuditFlushBatch
 	}
+	c.Observe.ApplyDefaults()
 	if c.LogLevel == "" {
 		c.LogLevel = "info"
 	}
@@ -210,6 +238,7 @@ func (c *Config) ResolveEnv() {
 	if c.Auth.BootstrapAdminToken == "" && c.Auth.BootstrapAdminTokenEnv != "" {
 		c.Auth.BootstrapAdminToken = strings.TrimSpace(os.Getenv(c.Auth.BootstrapAdminTokenEnv))
 	}
+	c.Observe.ResolveEnv()
 }
 
 // Validate checks configuration fail-closed before startup.
@@ -257,6 +286,75 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.TailscaleWhoIs.Enabled && len(c.Auth.TailscaleWhoIs.AllowedLogins) == 0 {
 		return errors.New("config: auth.tailscale_whois.allowed_logins must be non-empty when enabled")
+	}
+	if err := c.Observe.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	return nil
+}
+
+// ApplyDefaults fills omitted optional Observe configuration values.
+func (o *ObserveConfig) ApplyDefaults() {
+	if o.MetricsInterval == 0 {
+		o.MetricsInterval = defaultObserveMetricsInt
+	}
+}
+
+// ResolveEnv resolves observe.project_key_env from process environment variables.
+func (o *ObserveConfig) ResolveEnv() {
+	if o.ProjectKey == "" && o.ProjectKeyEnv != "" {
+		o.ProjectKey = strings.TrimSpace(os.Getenv(o.ProjectKeyEnv))
+	}
+}
+
+// Validate checks ObserveConfig fail-closed, delegating SDK field validation
+// to observe.Config.Validate when enabled.
+func (o *ObserveConfig) Validate() error {
+	if o.QueueSize < 0 {
+		return errors.New("observe.queue_size must not be negative")
+	}
+	if o.BatchSize < 0 {
+		return errors.New("observe.batch_size must not be negative")
+	}
+	if o.FlushInterval < 0 {
+		return errors.New("observe.flush_interval must not be negative")
+	}
+	if o.RequestTimeout < 0 {
+		return errors.New("observe.request_timeout must not be negative")
+	}
+	if o.MaxAttempts < 0 {
+		return errors.New("observe.max_attempts must not be negative")
+	}
+	if o.MetricsInterval < 0 {
+		return errors.New("observe.metrics_interval must not be negative")
+	}
+	if trimmedLevel := strings.ToLower(strings.TrimSpace(o.LogLevel)); trimmedLevel != "" {
+		switch trimmedLevel {
+		case "trace", "debug", "info", "warn", "warning", "error":
+		default:
+			return fmt.Errorf("observe.log_level %q must be trace, debug, info, warn, or error", o.LogLevel)
+		}
+	}
+	if !o.Enabled {
+		return nil
+	}
+
+	sdkConfig := observe.Config{
+		Endpoint:       o.Endpoint,
+		ProjectID:      o.ProjectID,
+		ProjectKey:     o.ProjectKey,
+		Service:        o.Service,
+		ServerID:       o.ServerID,
+		Environment:    o.Environment,
+		Release:        o.Release,
+		QueueSize:      o.QueueSize,
+		BatchSize:      o.BatchSize,
+		FlushInterval:  o.FlushInterval,
+		RequestTimeout: o.RequestTimeout,
+		MaxAttempts:    o.MaxAttempts,
+	}
+	if err := sdkConfig.Validate(); err != nil {
+		return fmt.Errorf("observe: %w", err)
 	}
 	return nil
 }
@@ -322,6 +420,8 @@ func ParseAgent(data []byte) (AgentConfig, error) {
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = defaultAgentReqTimeout
 	}
+	cfg.Observe.ApplyDefaults()
+	cfg.Observe.ResolveEnv()
 	if err := cfg.ResolveCredentials(); err != nil {
 		return AgentConfig{}, err
 	}
@@ -364,6 +464,9 @@ func (a *AgentConfig) Validate() error {
 	}
 	if strings.TrimSpace(a.SinkPath) == "" {
 		return errors.New("agent config: sink_path is required")
+	}
+	if err := a.Observe.Validate(); err != nil {
+		return fmt.Errorf("agent config: %w", err)
 	}
 	return nil
 }

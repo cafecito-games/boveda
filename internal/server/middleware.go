@@ -15,20 +15,41 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
+
+	observe "github.com/cafecito-games/observe/sdk/go"
 
 	"github.com/cafecito-games/boveda/internal/model"
+	"github.com/cafecito-games/boveda/internal/telemetry"
 	"github.com/cafecito-games/boveda/internal/vault"
 )
 
 type contextKey string
 
 const (
-	contextKeyRequestID contextKey = "request_id"
-	contextKeySourceIP  contextKey = "source_ip"
+	contextKeyRequestID     contextKey = "request_id"
+	contextKeySourceIP      contextKey = "source_ip"
+	contextKeyTelemetryMeta contextKey = "telemetry_meta"
 
 	maxRequestIDLength = 128
 	requestIDByteLen   = 12
 )
+
+type requestTelemetryMeta struct {
+	route      string
+	actorID    string
+	actorName  string
+	authMethod string
+	errorCode  string
+}
+
+func telemetryMetaFromContext(ctx context.Context) *requestTelemetryMeta {
+	if value, ok := ctx.Value(contextKeyTelemetryMeta).(*requestTelemetryMeta); ok {
+		return value
+	}
+	return nil
+}
 
 func requestIDFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(contextKeyRequestID).(string); ok {
@@ -161,13 +182,211 @@ func (s *Server) wrapHandler(listener model.ListenerKind, next http.Handler) htt
 		handler = maxBodyMiddleware(s.config.Server.MaxBodyBytes, handler)
 	}
 	if listener == model.ListenerWorkload && s.workloadLimiter != nil {
-		handler = rateLimitMiddleware(s.workloadLimiter, handler)
+		handler = s.rateLimitMiddleware(listener, s.workloadLimiter, handler)
 	}
+	handler = recoveryMiddlewareWithTelemetry(listener, s.logger, s.telemetry, handler)
+	handler = s.observabilityMiddleware(listener, handler)
 	handler = sourceIPMiddleware(s.trustedProxies, handler)
-	handler = recoveryMiddleware(s.logger, handler)
 	handler = requestIDMiddleware(handler)
 	handler = securityHeadersMiddleware(handler)
 	return handler
+}
+
+type responseCaptureWriter struct {
+	http.ResponseWriter
+	statusCode   int
+	wroteHeader  bool
+	bytesWritten int64
+}
+
+func (w *responseCaptureWriter) WriteHeader(statusCode int) {
+	if !w.wroteHeader {
+		w.statusCode = statusCode
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *responseCaptureWriter) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.statusCode = http.StatusOK
+		w.wroteHeader = true
+	}
+	written, err := w.ResponseWriter.Write(data)
+	w.bytesWritten += int64(written)
+	return written, err
+}
+
+func (w *responseCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (s *Server) inFlightCounter(listener model.ListenerKind) *atomic.Int64 {
+	if listener == model.ListenerAdmin {
+		return &s.adminInFlight
+	}
+	return &s.workloadInFlight
+}
+
+func (s *Server) observabilityMiddleware(listener model.ListenerKind, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		started := time.Now()
+
+		ctx := s.telemetry.ExtractHTTP(request.Context(), request.Header)
+		requestID := requestIDFromContext(ctx)
+		sourceIP := sourceIPFromContext(ctx)
+
+		meta := &requestTelemetryMeta{}
+		ctx = context.WithValue(ctx, contextKeyTelemetryMeta, meta)
+
+		ctx, span := s.telemetry.StartSpan(ctx, request.Method, "http.server", observe.Attributes{
+			"http.method": request.Method,
+			"listener":    string(listener),
+			"request_id":  requestID,
+		})
+
+		inFlightCounter := s.inFlightCounter(listener)
+		currentInFlight := inFlightCounter.Add(1)
+		s.telemetry.RecordGauge(ctx, "boveda.http.requests_in_flight", float64(currentInFlight), "", observe.Attributes{
+			"listener": string(listener),
+		})
+
+		capture := &responseCaptureWriter{
+			ResponseWriter: writer,
+			statusCode:     http.StatusOK,
+		}
+
+		requestWithContext := request.WithContext(ctx)
+		next.ServeHTTP(capture, requestWithContext)
+
+		remainingInFlight := inFlightCounter.Add(-1)
+		elapsed := time.Since(started)
+		durationMs := float64(elapsed) / float64(time.Millisecond)
+		statusCode := capture.statusCode
+		statusClass := httpStatusClass(statusCode)
+		route, spanName := normalizeRoutePattern(requestWithContext.Method, requestWithContext.Pattern)
+		meta.route = route
+
+		_ = span.SetName(spanName)
+		_ = span.SetAttribute("http.route", route)
+		_ = span.SetAttribute("http.status_code", int64(statusCode))
+		_ = span.SetAttribute("http.response_bytes", capture.bytesWritten)
+		if meta.actorID != "" {
+			_ = span.SetAttribute("actor.id", meta.actorID)
+		}
+		if meta.authMethod != "" {
+			_ = span.SetAttribute("auth.method", meta.authMethod)
+		}
+		if meta.errorCode != "" {
+			_ = span.SetAttribute("error.code", meta.errorCode)
+		}
+
+		s.telemetry.RecordCounter(ctx, "boveda.http.requests", 1, observe.Attributes{
+			"listener":     string(listener),
+			"method":       request.Method,
+			"route":        route,
+			"status":       statusCode,
+			"status_class": statusClass,
+		})
+		s.telemetry.RecordDuration(ctx, "boveda.http.request.duration_ms", elapsed, observe.Attributes{
+			"listener":     string(listener),
+			"method":       request.Method,
+			"route":        route,
+			"status_class": statusClass,
+		})
+		s.telemetry.RecordDistribution(ctx, "boveda.http.response_bytes", float64(capture.bytesWritten), observe.UnitByte, observe.Attributes{
+			"listener": string(listener),
+			"route":    route,
+		})
+		s.telemetry.RecordGauge(ctx, "boveda.http.requests_in_flight", float64(remainingInFlight), "", observe.Attributes{
+			"listener": string(listener),
+		})
+
+		s.logHTTPRequest(ctx, listener, request.Method, route, statusCode, durationMs, capture.bytesWritten, requestID, sourceIP, meta)
+		_ = span.End(telemetry.SpanStatusForHTTP(statusCode, request.Context().Err()))
+	})
+}
+
+func (s *Server) logHTTPRequest(
+	ctx context.Context,
+	listener model.ListenerKind,
+	method string,
+	route string,
+	statusCode int,
+	durationMs float64,
+	bytesOut int64,
+	requestID string,
+	sourceIP string,
+	meta *requestTelemetryMeta,
+) {
+	if s.logger == nil {
+		return
+	}
+	level := slog.LevelInfo
+	switch {
+	case statusCode >= http.StatusInternalServerError:
+		level = slog.LevelError
+	case statusCode == http.StatusTooManyRequests || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		level = slog.LevelWarn
+	case (route == "/v1/healthz" || route == "/v1/readyz") && statusCode < http.StatusBadRequest:
+		level = slog.LevelDebug
+	}
+
+	attrs := make([]slog.Attr, 0, 13)
+	attrs = append(attrs,
+		slog.String("listener", string(listener)),
+		slog.String("method", method),
+		slog.String("route", route),
+		slog.Int("status", statusCode),
+		slog.Float64("duration_ms", durationMs),
+		slog.Int64("bytes_out", bytesOut),
+		slog.String("request_id", requestID),
+	)
+	if sourceIP != "" {
+		attrs = append(attrs, slog.String("source_ip", sourceIP))
+	}
+	if meta != nil {
+		if meta.actorID != "" {
+			attrs = append(attrs, slog.String("actor_id", meta.actorID))
+		}
+		if meta.actorName != "" {
+			attrs = append(attrs, slog.String("actor_name", meta.actorName))
+		}
+		if meta.authMethod != "" {
+			attrs = append(attrs, slog.String("auth_method", meta.authMethod))
+		}
+		if meta.errorCode != "" {
+			attrs = append(attrs, slog.String("error_code", meta.errorCode))
+		}
+	}
+
+	s.logger.LogAttrs(ctx, level, "http request", attrs...)
+}
+
+func normalizeRoutePattern(method, pattern string) (route, spanName string) {
+	trimmed := strings.TrimSpace(pattern)
+	if trimmed == "" {
+		return "unmatched", method + " /unmatched"
+	}
+	if _, path, ok := strings.Cut(trimmed, " "); ok {
+		return path, trimmed
+	}
+	return trimmed, method + " " + trimmed
+}
+
+func httpStatusClass(statusCode int) string {
+	switch {
+	case statusCode >= 500:
+		return "5xx"
+	case statusCode >= 400:
+		return "4xx"
+	case statusCode >= 300:
+		return "3xx"
+	case statusCode >= 200:
+		return "2xx"
+	default:
+		return "1xx"
+	}
 }
 
 func securityHeadersMiddleware(next http.Handler) http.Handler {
@@ -209,7 +428,7 @@ func maxBodyMiddleware(maxBodyBytes int64, next http.Handler) http.Handler {
 	})
 }
 
-func rateLimitMiddleware(limiter *ipRateLimiter, next http.Handler) http.Handler {
+func (s *Server) rateLimitMiddleware(listener model.ListenerKind, limiter *ipRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/v1/healthz" || request.URL.Path == "/v1/readyz" {
 			next.ServeHTTP(writer, request)
@@ -218,6 +437,17 @@ func rateLimitMiddleware(limiter *ipRateLimiter, next http.Handler) http.Handler
 		sourceIP := sourceIPFromContext(request.Context())
 		allowed, retryAfter := limiter.allow(sourceIP)
 		if !allowed {
+			route := "unmatched"
+			if meta := telemetryMetaFromContext(request.Context()); meta != nil {
+				meta.errorCode = "rate_limited"
+				if meta.route != "" {
+					route = meta.route
+				}
+			}
+			s.telemetry.RecordCounter(request.Context(), "boveda.http.rate_limited", 1, observe.Attributes{
+				"listener": string(listener),
+				"route":    route,
+			})
 			writer.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			writeJSON(writer, http.StatusTooManyRequests, model.ErrorResponse{
 				Error:     "rate limit exceeded",
@@ -231,15 +461,36 @@ func rateLimitMiddleware(limiter *ipRateLimiter, next http.Handler) http.Handler
 }
 
 func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+	return recoveryMiddlewareWithTelemetry(model.ListenerWorkload, logger, nil, next)
+}
+
+func recoveryMiddlewareWithTelemetry(listener model.ListenerKind, logger *slog.Logger, tel *telemetry.Telemetry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				requestID := requestIDFromContext(request.Context())
+				ctx := request.Context()
+				requestID := requestIDFromContext(ctx)
+				route, _ := normalizeRoutePattern(request.Method, request.Pattern)
+				if meta := telemetryMetaFromContext(ctx); meta != nil {
+					meta.errorCode = "internal_error"
+				}
+				tel.RecordCounter(ctx, "boveda.http.panics", 1, observe.Attributes{
+					"listener": string(listener),
+					"route":    route,
+				})
+				// Never log or export the raw panic value because it may contain secret bytes.
+				tel.CaptureError(ctx, errors.New("panic recovered in HTTP handler"), map[string]string{
+					"component": "http_server",
+					"listener":  string(listener),
+					"method":    request.Method,
+					"route":     route,
+				}, "")
 				if logger != nil {
-					logger.Error("panic recovered in HTTP handler",
+					logger.ErrorContext(ctx, "panic recovered in HTTP handler",
 						slog.String("request_id", requestID),
+						slog.String("listener", string(listener)),
 						slog.String("method", request.Method),
-						slog.String("path", request.URL.Path),
+						slog.String("route", route),
 					)
 				}
 				writeJSON(writer, http.StatusInternalServerError, model.ErrorResponse{
@@ -268,6 +519,7 @@ func (s *Server) authenticateRequest(request *http.Request, listener model.Liste
 			return nil, err
 		}
 		caller.RequestID = requestID
+		recordCallerTelemetryMeta(request.Context(), caller)
 		return caller, nil
 	}
 
@@ -275,6 +527,7 @@ func (s *Server) authenticateRequest(request *http.Request, listener model.Liste
 		caller, err := s.vault.AuthenticateTailscale(request.Context(), request, listener, sourceIP)
 		if err == nil {
 			caller.RequestID = requestID
+			recordCallerTelemetryMeta(request.Context(), caller)
 			return caller, nil
 		}
 		if errors.Is(err, model.ErrForbidden) {
@@ -283,6 +536,18 @@ func (s *Server) authenticateRequest(request *http.Request, listener model.Liste
 	}
 
 	return nil, fmt.Errorf("%w: missing bearer token", model.ErrUnauthorized)
+}
+
+func recordCallerTelemetryMeta(ctx context.Context, caller *vault.Caller) {
+	meta := telemetryMetaFromContext(ctx)
+	if meta == nil || caller == nil {
+		return
+	}
+	meta.authMethod = caller.AuthMethod
+	if caller.Identity != nil {
+		meta.actorID = caller.Identity.ID
+		meta.actorName = caller.Identity.Name
+	}
 }
 
 func sanitizeIncomingRequestID(raw string) string {

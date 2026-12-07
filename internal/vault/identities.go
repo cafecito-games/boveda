@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	observe "github.com/cafecito-games/observe/sdk/go"
+
 	"github.com/cafecito-games/boveda/internal/auth"
 	"github.com/cafecito-games/boveda/internal/crypto"
 	"github.com/cafecito-games/boveda/internal/model"
@@ -28,7 +30,7 @@ func (v *Vault) ListIdentities(ctx context.Context, caller *Caller) ([]model.Ide
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := v.authorizeAdmin(caller, "identity.list", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.list", "*", "*", "/"); err != nil {
 		return nil, err
 	}
 
@@ -53,7 +55,7 @@ func (v *Vault) GetIdentity(ctx context.Context, caller *Caller, identityID stri
 	if err := model.ValidateSlug(identityID); err != nil {
 		return model.Identity{}, err
 	}
-	if err := v.authorizeAdmin(caller, "identity.get", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.get", "*", "*", "/"); err != nil {
 		return model.Identity{}, err
 	}
 
@@ -73,7 +75,7 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 	if err := ctx.Err(); err != nil {
 		return model.Identity{}, err
 	}
-	if err := v.authorizeAdmin(caller, "identity.create", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.create", "*", "*", "/"); err != nil {
 		return model.Identity{}, err
 	}
 
@@ -170,7 +172,7 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 	}
 
 	v.identities[identityID] = identity
-	v.recordCallerAudit(caller, "identity.create", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	v.recordCallerAudit(ctx, caller, "identity.create", "", "", "/", "", "allowed", "", "identity_id="+identityID)
 	return identity.Sanitized(), nil
 }
 
@@ -182,7 +184,7 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	if err := model.ValidateSlug(identityID); err != nil {
 		return model.Identity{}, err
 	}
-	if err := v.authorizeAdmin(caller, "identity.update", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.update", "*", "*", "/"); err != nil {
 		return model.Identity{}, err
 	}
 
@@ -259,7 +261,7 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	}
 
 	v.identities[identityID] = &updated
-	v.recordCallerAudit(caller, "identity.update", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	v.recordCallerAudit(ctx, caller, "identity.update", "", "", "/", "", "allowed", "", "identity_id="+identityID)
 	return updated.Sanitized(), nil
 }
 
@@ -271,7 +273,7 @@ func (v *Vault) DeleteIdentity(ctx context.Context, caller *Caller, identityID s
 	if err := model.ValidateSlug(identityID); err != nil {
 		return err
 	}
-	if err := v.authorizeAdmin(caller, "identity.delete", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.delete", "*", "*", "/"); err != nil {
 		return err
 	}
 
@@ -286,7 +288,7 @@ func (v *Vault) DeleteIdentity(ctx context.Context, caller *Caller, identityID s
 		return fmt.Errorf("delete identity object %q: %w", identityID, err)
 	}
 	delete(v.identities, identityID)
-	v.recordCallerAudit(caller, "identity.delete", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	v.recordCallerAudit(ctx, caller, "identity.delete", "", "", "/", "", "allowed", "", "identity_id="+identityID)
 	return nil
 }
 
@@ -303,7 +305,7 @@ func (v *Vault) CreateClientSecret(
 	if err := model.ValidateSlug(identityID); err != nil {
 		return model.CreateClientSecretResponse{}, err
 	}
-	if err := v.authorizeAdmin(caller, "identity.secret.create", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.secret.create", "*", "*", "/"); err != nil {
 		return model.CreateClientSecretResponse{}, err
 	}
 
@@ -370,7 +372,7 @@ func (v *Vault) CreateClientSecret(
 	}
 	v.identities[identityID] = &updated
 
-	v.recordCallerAudit(caller, "identity.secret.create", "", "", "/", "", "allowed", "", fmt.Sprintf("identity_id=%s secret_id=%s", identityID, secretID))
+	v.recordCallerAudit(ctx, caller, "identity.secret.create", "", "", "/", "", "allowed", "", fmt.Sprintf("identity_id=%s secret_id=%s", identityID, secretID))
 	return model.CreateClientSecretResponse{
 		SecretID:     secretID,
 		ClientID:     identityID,
@@ -393,7 +395,7 @@ func (v *Vault) RevokeClientSecret(ctx context.Context, caller *Caller, identity
 	if strings.TrimSpace(secretID) == "" {
 		return fmt.Errorf("%w: secret_id is required", model.ErrInvalidInput)
 	}
-	if err := v.authorizeAdmin(caller, "identity.secret.revoke", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.secret.revoke", "*", "*", "/"); err != nil {
 		return err
 	}
 
@@ -424,7 +426,7 @@ func (v *Vault) RevokeClientSecret(ctx context.Context, caller *Caller, identity
 		return err
 	}
 	v.identities[identityID] = &updated
-	v.recordCallerAudit(caller, "identity.secret.revoke", "", "", "/", "", "allowed", "", fmt.Sprintf("identity_id=%s secret_id=%s", identityID, secretID))
+	v.recordCallerAudit(ctx, caller, "identity.secret.revoke", "", "", "/", "", "allowed", "", fmt.Sprintf("identity_id=%s secret_id=%s", identityID, secretID))
 	return nil
 }
 
@@ -436,7 +438,7 @@ func (v *Vault) RevokeIdentityTokens(ctx context.Context, caller *Caller, identi
 	if err := model.ValidateSlug(identityID); err != nil {
 		return err
 	}
-	if err := v.authorizeAdmin(caller, "identity.tokens.revoke", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "identity.tokens.revoke", "*", "*", "/"); err != nil {
 		return err
 	}
 
@@ -457,7 +459,10 @@ func (v *Vault) RevokeIdentityTokens(ctx context.Context, caller *Caller, identi
 		return err
 	}
 	v.identities[identityID] = &updated
-	v.recordCallerAudit(caller, "identity.tokens.revoke", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.revoked", 1, observe.Attributes{
+		"scope": "identity",
+	})
+	v.recordCallerAudit(ctx, caller, "identity.tokens.revoke", "", "", "/", "", "allowed", "", "identity_id="+identityID)
 	return nil
 }
 
@@ -466,7 +471,7 @@ func (v *Vault) CheckPolicy(ctx context.Context, caller *Caller, request model.P
 	if err := ctx.Err(); err != nil {
 		return model.PolicyCheckResponse{}, err
 	}
-	if err := v.authorizeAdmin(caller, "admin.policy.check", request.Project, request.Environment, request.Path); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.policy.check", request.Project, request.Environment, request.Path); err != nil {
 		return model.PolicyCheckResponse{}, err
 	}
 
@@ -511,7 +516,7 @@ func (v *Vault) SimulateOIDC(ctx context.Context, caller *Caller, request model.
 	if err := ctx.Err(); err != nil {
 		return model.OIDCSimulateResponse{}, err
 	}
-	if err := v.authorizeAdmin(caller, "admin.oidc.simulate", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.oidc.simulate", "*", "*", "/"); err != nil {
 		return model.OIDCSimulateResponse{}, err
 	}
 

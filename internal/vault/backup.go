@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	observe "github.com/cafecito-games/observe/sdk/go"
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/cafecito-games/boveda/internal/auth"
@@ -38,12 +39,22 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	if err := ctx.Err(); err != nil {
 		return model.RekeyResponse{}, err
 	}
-	if err := v.authorizeAdmin(caller, "admin.rekey", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.rekey", "*", "*", "/"); err != nil {
 		return model.RekeyResponse{}, err
 	}
 
+	started := time.Now()
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.rekey", "vault", observe.Attributes{
+		"rewrap_all": request.RewrapAll,
+	})
+	rekeyStatus := observe.SpanStatusInternalError
+	defer func() {
+		_ = span.End(rekeyStatus)
+	}()
+
 	newKEK, err := config.DecodeMasterKey(request.NewKEK)
 	if err != nil {
+		rekeyStatus = observe.SpanStatusInvalidArgument
 		return model.RekeyResponse{}, fmt.Errorf("%w: invalid new_kek: %v", model.ErrInvalidInput, err)
 	}
 
@@ -108,7 +119,16 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	activeKEKID := v.keyring.ActiveKEKID()
 	completedAt := v.currentTime().UTC()
 
-	v.recordCallerAudit(caller, "admin.rekey", "", "", "/", "", "allowed", "", fmt.Sprintf("previous_kek_id=%s active_kek_id=%s rewrap_all=%t rewrapped_count=%d", previousKEKID, activeKEKID, request.RewrapAll, rewrappedCount))
+	rekeyStatus = observe.SpanStatusOK
+	_ = span.SetAttribute("rewrapped_count", int64(rewrappedCount))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.rekey.duration_ms", time.Since(started), observe.Attributes{
+		"rewrap_all": request.RewrapAll,
+	})
+	if rewrappedCount > 0 {
+		v.telemetry.RecordCounter(ctx, "boveda.vault.rekey.objects_rewrapped", int64(rewrappedCount), nil)
+	}
+
+	v.recordCallerAudit(ctx, caller, "admin.rekey", "", "", "/", "", "allowed", "", fmt.Sprintf("previous_kek_id=%s active_kek_id=%s rewrap_all=%t rewrapped_count=%d", previousKEKID, activeKEKID, request.RewrapAll, rewrappedCount))
 	return model.RekeyResponse{
 		PreviousKEKID:   previousKEKID,
 		ActiveKEKID:     activeKEKID,
@@ -122,9 +142,16 @@ func (v *Vault) ExportBackup(ctx context.Context, caller *Caller) ([]byte, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := v.authorizeAdmin(caller, "admin.backup", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.backup", "*", "*", "/"); err != nil {
 		return nil, err
 	}
+
+	started := time.Now()
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.backup_export", "vault", nil)
+	exportStatus := observe.SpanStatusInternalError
+	defer func() {
+		_ = span.End(exportStatus)
+	}()
 
 	v.mu.RLock()
 	activeKEK := bytes.Clone(v.activeKEK)
@@ -171,7 +198,16 @@ func (v *Vault) ExportBackup(ctx context.Context, caller *Caller) ([]byte, error
 		return nil, fmt.Errorf("encrypt backup snapshot: %w", err)
 	}
 
-	v.recordCallerAudit(caller, "admin.backup", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(objects)))
+	exportStatus = observe.SpanStatusOK
+	_ = span.SetAttribute("object_count", int64(len(objects)))
+	_ = span.SetAttribute("backup_bytes", int64(len(sealed)))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.backup.duration_ms", time.Since(started), observe.Attributes{
+		"operation": "export",
+	})
+	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(sealed)), observe.UnitByte, observe.Attributes{
+		"operation": "export",
+	})
+	v.recordCallerAudit(ctx, caller, "admin.backup", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(objects)))
 	return sealed, nil
 }
 
@@ -180,12 +216,21 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := v.authorizeAdmin(caller, "admin.restore", "*", "*", "/"); err != nil {
+	if err := v.authorizeAdmin(ctx, caller, "admin.restore", "*", "*", "/"); err != nil {
 		return err
 	}
 	if len(bundle) == 0 {
 		return fmt.Errorf("%w: backup bundle is empty", model.ErrInvalidInput)
 	}
+
+	started := time.Now()
+	ctx, span := v.telemetry.StartSpan(ctx, "vault.backup_restore", "vault", observe.Attributes{
+		"backup_bytes": int64(len(bundle)),
+	})
+	restoreStatus := observe.SpanStatusInternalError
+	defer func() {
+		_ = span.End(restoreStatus)
+	}()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -258,7 +303,15 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 	v.identities = identities
 	v.revocations = revocations
 
-	v.recordCallerAudit(caller, "admin.restore", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(snapshot.Objects)))
+	restoreStatus = observe.SpanStatusOK
+	_ = span.SetAttribute("object_count", int64(len(snapshot.Objects)))
+	v.telemetry.RecordDuration(ctx, "boveda.vault.backup.duration_ms", time.Since(started), observe.Attributes{
+		"operation": "restore",
+	})
+	v.telemetry.RecordDistribution(ctx, "boveda.vault.backup.bytes", float64(len(bundle)), observe.UnitByte, observe.Attributes{
+		"operation": "restore",
+	})
+	v.recordCallerAudit(ctx, caller, "admin.restore", "", "", "/", "", "allowed", "", fmt.Sprintf("object_count=%d", len(snapshot.Objects)))
 	return nil
 }
 
