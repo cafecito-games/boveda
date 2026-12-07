@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="bovedaMascotTitle bovedaMascotDesc">
+	<title id="bovedaMascotTitle">Boveda mascot</title>
+	<desc id="bovedaMascotDesc">A cheerful bank vault with eyes, a smile, a brass combination dial, and little feet.</desc>
+
+	<defs>
+		<linearGradient id="bodySteel" x1="0" y1="0" x2="0.35" y2="1">
+			<stop offset="0" stop-color="#3d4f61"/>
+			<stop offset="0.5" stop-color="#2c3a48"/>
+			<stop offset="1" stop-color="#1e2832"/>
+		</linearGradient>
+		<linearGradient id="doorSteel" x1="0.15" y1="0" x2="0.8" y2="1">
+			<stop offset="0" stop-color="#55697e"/>
+			<stop offset="0.55" stop-color="#3b4b5c"/>
+			<stop offset="1" stop-color="#2a3744"/>
+		</linearGradient>
+		<linearGradient id="brass" x1="0" y1="0" x2="0.4" y2="1">
+			<stop offset="0" stop-color="#7fe3ff"/>
+			<stop offset="0.45" stop-color="#00ADD8"/>
+			<stop offset="1" stop-color="#0a7ea0"/>
+		</linearGradient>
+		<linearGradient id="limb" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#36465a"/>
+			<stop offset="1" stop-color="#202b36"/>
+		</linearGradient>
+		<radialGradient id="cheek" cx="0.5" cy="0.5" r="0.5">
+			<stop offset="0" stop-color="#ff9aa8" stop-opacity="0.85"/>
+			<stop offset="1" stop-color="#ff9aa8" stop-opacity="0"/>
+		</radialGradient>
+		<radialGradient id="shine" cx="0.3" cy="0.22" r="0.75">
+			<stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+			<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+		</radialGradient>
+	</defs>
+
+	<!-- ground shadow -->
+	<ellipse cx="256" cy="474" rx="150" ry="18" fill="#0b1118" opacity="0.18"/>
+
+	<!-- feet -->
+	<g fill="url(#limb)">
+		<rect x="140" y="428" width="86" height="46" rx="23"/>
+		<rect x="286" y="428" width="86" height="46" rx="23"/>
+	</g>
+
+	<!-- arms -->
+	<g fill="url(#limb)">
+		<rect x="38" y="262" width="60" height="44" rx="22"/>
+		<rect x="414" y="262" width="60" height="44" rx="22"/>
+	</g>
+
+	<!-- vault frame -->
+	<rect x="68" y="76" width="376" height="364" rx="60" fill="url(#bodySteel)"/>
+	<rect x="68" y="76" width="376" height="364" rx="60" fill="none" stroke="#141c24" stroke-width="6"/>
+
+	<!-- hinges -->
+	<g fill="#1a232c">
+		<rect x="46" y="130" width="40" height="58" rx="14"/>
+		<rect x="46" y="328" width="40" height="58" rx="14"/>
+	</g>
+
+	<!-- vault door -->
+	<rect x="96" y="104" width="320" height="308" rx="44" fill="url(#doorSteel)"/>
+	<rect x="96" y="104" width="320" height="308" rx="44" fill="url(#shine)"/>
+	<rect x="110" y="118" width="292" height="280" rx="34" fill="none" stroke="#263340" stroke-width="5" opacity="0.9"/>
+
+	<!-- door bolts -->
+	<g fill="#8aa0b4" opacity="0.75">
+		<circle cx="134" cy="142" r="7"/>
+		<circle cx="378" cy="142" r="7"/>
+		<circle cx="134" cy="374" r="7"/>
+		<circle cx="378" cy="374" r="7"/>
+	</g>
+
+	<!-- cheeks -->
+	<ellipse cx="146" cy="242" rx="36" ry="25" fill="url(#cheek)"/>
+	<ellipse cx="366" cy="242" rx="36" ry="25" fill="url(#cheek)"/>
+
+	<!-- eyes -->
+	<g>
+		<ellipse cx="202" cy="188" rx="38" ry="40" fill="#f4f9fc"/>
+		<ellipse cx="310" cy="188" rx="38" ry="40" fill="#f4f9fc"/>
+		<circle cx="207" cy="194" r="18" fill="#17202a"/>
+		<circle cx="315" cy="194" r="18" fill="#17202a"/>
+		<circle cx="199" cy="185" r="6.5" fill="#ffffff"/>
+		<circle cx="307" cy="185" r="6.5" fill="#ffffff"/>
+		<circle cx="214" cy="205" r="3.5" fill="#ffffff" opacity="0.7"/>
+		<circle cx="322" cy="205" r="3.5" fill="#ffffff" opacity="0.7"/>
+	</g>
+
+	<!-- smile -->
+	<path d="M216 246 Q256 286 296 246" fill="none" stroke="#17202a" stroke-width="11" stroke-linecap="round"/>
+
+	<!-- combination dial -->
+	<g transform="translate(0,10)">
+		<circle cx="256" cy="332" r="60" fill="#1b242e"/>
+		<circle cx="256" cy="332" r="52" fill="url(#brass)"/>
+		<circle cx="256" cy="332" r="38" fill="none" stroke="#0a3f52" stroke-width="4" opacity="0.5"/>
+		<g stroke="#0a3f52" stroke-width="7" stroke-linecap="round" opacity="0.85">
+			<line x1="256" y1="300" x2="256" y2="364"/>
+			<line x1="224" y1="332" x2="288" y2="332"/>
+			<line x1="233" y1="309" x2="279" y2="355"/>
+			<line x1="279" y1="309" x2="233" y2="355"/>
+		</g>
+		<circle cx="256" cy="332" r="13" fill="#e8f6fb"/>
+		<circle cx="256" cy="332" r="6" fill="#0a3f52"/>
+		<path d="M226 310 Q238 296 256 294" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" opacity="0.5"/>
+	</g>
+
+	<!-- dial tick marks -->
+	<g fill="#8aa0b4" opacity="0.85">
+		<circle cx="256" cy="262" r="4.5"/>
+		<circle cx="336" cy="342" r="4.5"/>
+		<circle cx="176" cy="342" r="4.5"/>
+	</g>
+</svg>

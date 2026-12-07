@@ -1,0 +1,82 @@
+# Boveda Security, Policy Patterns & Operations Guide
+
+## Agent Secret Hygiene
+
+1. **Never emit raw secret values** to chat responses, markdown summaries, git commits, or CI logs.
+2. **Default to metadata-only listings:** Use `boveda secret list --json` to verify key presence, version numbers, byte lengths, and SHA-256 digests without requesting values.
+3. **Avoid writing secrets to disk:** Use `boveda run --project <p> --env <e> --path </...> -- <cmd>` whenever the consumer accepts environment variables.
+4. **Restrict permissions when writing files:** Always pass `--out-file <path> --mode 0600` and verify `git ls-files --error-unmatch <path>` fails (not tracked by git).
+5. **Pass values via file or stdin, never argv:** Use `boveda secret set <name> --from-file <path>` or pipe via `--stdin` so values never appear in shell history or `ps`.
+6. **Verify caller scope first:** Run `boveda auth whoami --json` before attempting writes, and run `boveda identity policy check` after changing any identity policy.
+
+## Network Scope: `private_only` vs `any`
+
+| Scope | Allowed Listeners | When to Use |
+|---|---|---|
+| `private_only` (default) | Admin Listener only (Tailscale Serve / SSH tunnel / loopback) | All admin identities, write-capable operator/host identities (`uzirctl-*`), CA/control-plane access, and tailnet-joined Linux agent boxes |
+| `any` | Public Workload Listener (Caddy TLS 1.3) and Admin Listener | Read-only GitHub Actions OIDC identities used by ephemeral cloud runners (e.g. Blacksmith `infrastructure-plan.yml`) or off-tailnet workloads |
+
+Keep `server.allow_admin_on_workload: false` and keep public DNS (e.g. `boveda.uzir.net`) **DNS-only** (no Cloudflare orange-cloud proxy) so TLS 1.3 terminates directly at Caddy on your VM.
+
+## Least-Privilege Policy Patterns
+
+### Read-Only CI with Backup-Folder Exclusions
+
+Allow reads across an environment while carving out release-signing or backup-only folders:
+
+```yaml
+policies:
+  - effect: allow
+    projects: ["uzirctl"]
+    environments: ["prod"]
+    paths: ["/**"]
+    actions: ["list", "read"]
+  - effect: deny
+    projects: ["uzirctl"]
+    environments: ["prod"]
+    paths: ["/uziredit/**", "/client/**"]
+    actions: ["*"]
+```
+
+### Single-Folder Read-Only Agent Identity
+
+Limit an AI coding agent box strictly to non-production client config:
+
+```yaml
+network_scope: private_only
+policies:
+  - effect: allow
+    projects: ["uzir-agents"]
+    environments: ["dev"]
+    paths: ["/client", "/client/**"]
+    actions: ["list", "read"]
+```
+
+### Per-Host Identities for Surgical Revocation
+
+Create one identity per machine (`uzirctl-macbook`, `uzirctl-fabrica`, `uzir-agent-fabrica`) instead of sharing one credential across hosts. If a single host is compromised or retired:
+
+```sh
+boveda identity revoke-tokens uzirctl-fabrica --json
+boveda identity update uzirctl-fabrica --disabled=true --json
+```
+
+Revocation takes effect immediately on the next request because every API call verifies live identity state (`disabled`, `revoked_before`, and JTI revocations) in memory.
+
+## Local Token Broker (`boveda agent`)
+
+On shared or unattended Linux agent hosts, run `boveda agent` under a dedicated service user (`boveda-agent`) that exclusively owns the mode-`0400` Universal Auth files under `/etc/boveda/`. The systemd unit (`configs/systemd/boveda-agent@.service`) runs with:
+
+- `User=boveda-agent`, `Group=<reader-group>` (e.g. `uzir-agents`)
+- `RuntimeDirectory=boveda`, `RuntimeDirectoryMode=0750`, `RuntimeDirectoryPreserve=no`, `UMask=0027`
+- `sink_path: /run/boveda/<profile>-token`, `sink_mode: 0640`
+
+Consumers export `BOVEDA_TOKEN_FILE=/run/boveda/<profile>-token` (a path, not a token value). Processes running as the agent user can read only a short-lived rotating token on tmpfs — never the long-lived client secret — and deleting any legacy `~/.uzir/*.env` file completes the boundary.
+
+## Master Key (KEK) Backup, Rekey & Disaster Recovery
+
+- **Offline KEK backup:** Every S3 object is envelope-encrypted (`KEK -> Project DEK -> XChaCha20-Poly1305` with canonical path AAD). Back up `/etc/boveda/master.kek` offline immediately after `boveda init`; losing the KEK makes all S3 ciphertext unrecoverable.
+- **S3 Bucket Versioning:** Always enable Bucket Versioning on the backing S3 bucket for immutable per-object recovery.
+- **KEK rotation:** Rotate the Master Key with `boveda admin rekey --new-kek-file <path> --new-kek-id kek-v2` (add `--rewrap-all` to rotate project DEKs and re-encrypt all secret objects as well), then update `/etc/boveda/master.kek` and `kek_id` in `boveda.yaml`.
+- **Portable encrypted backup:** Run `boveda admin backup --out-file boveda-backup.enc` on the Admin Listener for offline DR snapshots, and test recovery with `boveda admin restore`.
+- **Remove bootstrap token:** Once permanent admin identities exist, delete `BOVEDA_BOOTSTRAP_ADMIN_TOKEN` from `/etc/boveda/boveda.env` and restart `boveda.service`.

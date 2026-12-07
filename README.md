@@ -1,0 +1,389 @@
+<div align="center">
+
+<img src="docs/assets/mascot.svg" alt="Boveda mascot: a friendly bank vault" width="168">
+
+# Boveda
+
+**Minimal self-hosted secrets.**<br>
+One static binary. Zero database. S3-backed.
+
+<a href="https://github.com/cafecito-games/boveda/actions/workflows/pr-checks.yml"><img src="https://github.com/cafecito-games/boveda/actions/workflows/pr-checks.yml/badge.svg" alt="PR Checks"></a>
+<a href="https://pkg.go.dev/github.com/cafecito-games/boveda"><img src="https://pkg.go.dev/badge/github.com/cafecito-games/boveda.svg" alt="Go Reference"></a>
+<img src="https://img.shields.io/badge/go-1.26%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
+<img src="https://img.shields.io/badge/cgo-disabled-2ea44f" alt="CGO_ENABLED=0">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+
+[Install](#install) · [Quickstart](#quickstart) · [Docker](#docker) · [Security Model](#security-model) · [CLI](#cli-reference) · [Agent Setup](#let-an-agent-set-it-up-for-you) · [Spec](SPEC.md)
+
+</div>
+
+---
+
+**Boveda** is a minimal, zero-database, single-binary secret manager, local token-broker daemon
+(`boveda agent`), CLI, interactive TUI, and Go SDK written in pure Go by
+[Cafecito Games](https://github.com/cafecito-games).
+
+It replaces hosted secret managers (and per-identity / RBAC paywalls) across operator workstations,
+AI agent hosts, production VMs, and GitHub Actions CI on a single **$5/mo Linux VM** (or co-located
+on an existing host) backed by any S3-compatible object store — Linode Object Storage, AWS S3,
+Cloudflare R2, or MinIO.
+
+### How it fits together
+
+```text
+  GitHub Actions / Blacksmith CI         Operators & Private Hosts
+                │                                    │
+                ▼ HTTPS (Caddy TLS 1.3)              ▼ Tailscale Serve / SSH
+     [Workload Listener :8443]            [Admin Listener :8444]
+      - Scoped secret/folder API           - Full Workload + Admin API
+      - Rejects private_only IDs           - Identity, Policy & Project CRUD
+      - Admin routes unmounted (404)       - Audit Log, Rekey & Backup
+                └──────────────┬───────────────┘
+                               ▼
+              [Ed25519 Tokens · Allow/Deny Path Policy]
+                               ▼
+       [Envelope Crypto: KEK → Project DEK → XChaCha20-Poly1305]
+                      ╱                 ╲
+                     ▼                   ▼
+        [Pure-Go SigV4 S3 Store]   [Async zstd Audit Archive]
+         (S3 Versioning = DR)       (Zero secret values logged)
+```
+
+## Why Boveda
+
+| | What you get |
+| --- | --- |
+| **One binary, zero database** | A static `CGO_ENABLED=0` executable. Encrypted objects live in S3 with atomic `PutObject`; no Postgres, Redis, Raft, or Shamir ceremony. |
+| **Fine-grained policies for free** | Unlimited Universal Auth and GitHub/generic OIDC machine identities, per-identity allow/deny path globs, CIDR allowlists, and `private_only` vs `any` network scoping. |
+| **Split-listener boundary** | Public Workload Listener (`:8443` behind Caddy TLS 1.3) lets ephemeral CI runners fetch scoped secrets without Tailscale, while `/v1/admin/*` and `private_only` identities live exclusively on the private Admin Listener (`:8444` via `tailscale serve` or SSH). |
+| **Exact-byte secret fidelity** | Preserves trailing spaces, trailing newlines, multiline PEM blocks, and raw binary files verbatim — with monotonic version history and one-command rollback. |
+| **Local token broker included** | `boveda agent` holds long-lived Universal Auth credentials under a dedicated system user and writes rotating short-lived tokens atomically to a tmpfs sink (`BOVEDA_TOKEN_FILE`). |
+| **CLI, TUI, SDK & agent-native** | Universal `--json`, strict stdout/stderr separation, `boveda describe --json`, a 4-view Bubble Tea TUI (`boveda tui`), a public Go SDK (`pkg/client`), and an installable `npx skills` package. |
+
+## Install
+
+```sh
+# Homebrew
+brew install cafecito-games/tap/boveda
+
+# Go
+go install github.com/cafecito-games/boveda/cmd/boveda@latest
+
+# Docker (multi-arch: linux/amd64, linux/arm64)
+docker run -d --name boveda \
+  -p 127.0.0.1:8443:8443 -p 127.0.0.1:8444:8444 \
+  -v boveda-data:/var/lib/boveda \
+  -v "$PWD/boveda.yaml:/etc/boveda/boveda.yaml:ro" \
+  -v "$PWD/master.kek:/etc/boveda/master.kek:ro" \
+  -e BOVEDA_S3_ACCESS_KEY -e BOVEDA_S3_SECRET_KEY -e BOVEDA_BOOTSTRAP_ADMIN_TOKEN \
+  --stop-timeout 30 \
+  ghcr.io/cafecito-games/boveda:latest
+
+# AI coding agent skills (boveda + setup-boveda)
+npx skills add cafecito-games/boveda
+```
+
+See [Docker](#docker) for the port-binding, KEK ownership, and shutdown details that matter.
+
+Prebuilt macOS, Linux, and Windows binaries (`amd64` / `arm64`) are attached to every
+[release](https://github.com/cafecito-games/boveda/releases).
+
+Or hand the whole setup to a coding agent — there is a
+[copy-paste prompt](#let-an-agent-set-it-up-for-you) that walks it through installing, configuring,
+daemonizing, and verifying a server.
+
+## Quickstart
+
+**1. Initialize a Master Key (KEK) and config.** Start from [`configs/example.yaml`](configs/example.yaml)
+or run `boveda init`:
+
+```sh
+boveda init --kek-file /etc/boveda/master.kek --config /etc/boveda/boveda.yaml
+```
+
+Back up `/etc/boveda/master.kek` offline immediately. S3 credentials and optional bootstrap tokens
+are always loaded from environment variables (never inlined in YAML).
+
+**2. Run the server.**
+
+```sh
+boveda serve --config /etc/boveda/boveda.yaml
+```
+
+Production deployments pair `configs/systemd/boveda.service` with [`configs/Caddyfile.example`](configs/Caddyfile.example)
+for the public Workload Listener (`127.0.0.1:8443`) and `tailscale serve --https=443 http://127.0.0.1:8444`
+for the private Admin Listener.
+
+**3. Explore interactively with the TUI.**
+
+```sh
+export BOVEDA_URL="https://boveda.<your-tailnet>.ts.net"
+export BOVEDA_TOKEN="$BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+boveda tui
+```
+
+Four Bubble Tea views: **Explorer** (Projects -> Environments -> Folders -> masked secrets with
+version history & rollback), **Identities & Policies**, **Audit Log**, and **Status & S3**.
+
+**4. Create a project and a scoped GitHub OIDC identity declaratively.**
+
+```sh
+boveda project create app --display-name "App" --env prod
+
+boveda identity apply -f - <<'YAML'
+id: app-ci
+name: app-ci
+auth_type: oidc
+network_scope: any
+token_ttl_seconds: 3600
+max_ttl_seconds: 3600
+oidc:
+  provider: github
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://boveda.example.com
+  subject: "repo:org/app:environment:*"
+  claims:
+    repository: ["org/app"]
+    ref: ["refs/heads/main"]
+    environment: ["production"]
+policies:
+  - effect: allow
+    projects: ["app"]
+    environments: ["prod"]
+    paths: ["/**"]
+    actions: ["list", "read"]
+  - effect: deny
+    projects: ["app"]
+    environments: ["prod"]
+    paths: ["/release-signing/**"]
+    actions: ["*"]
+YAML
+
+# Dry-run OIDC claims, verify policies, and generate a ready-to-paste workflow snippet
+boveda identity oidc test app-ci --claim iss=https://token.actions.githubusercontent.com \
+  --claim aud=https://boveda.example.com --claim sub=repo:org/app:environment:production \
+  --claim repository=org/app --claim ref=refs/heads/main --claim environment=production --json
+boveda identity policy check app-ci --action read --project app --env prod --path /release-signing/key --listener workload --json
+boveda identity snippet app-ci --format github-actions-curl
+```
+
+**5. Store secrets and inject them without `.env` files.**
+
+```sh
+# Write from stdin or file (exact bytes preserved)
+boveda secret set db_password --project app --env prod --path /db --create-folders --from-file ./db.pass
+
+# List metadata safely (values omitted by default)
+boveda secret list --project app --env prod --path /db --json
+
+# Inject into a child process directly
+boveda run --project app --env prod --path /db -- ./bin/migrate
+
+# Export cleanly (with non-destructive merge for INI files)
+boveda export --project app --env dev --path /client --format ini --merge-file ./local.cfg --out-file ./local.cfg --mode 0600
+```
+
+**6. Run the local token broker on Linux hosts (`boveda agent`).**
+
+Configure `/etc/boveda/agent-app.yaml` from [`configs/agent.example.yaml`](configs/agent.example.yaml)
+and run [`configs/systemd/boveda-agent@.service`](configs/systemd/boveda-agent@.service):
+
+```sh
+boveda agent --config /etc/boveda/agent-app.yaml
+```
+
+Consumers point `BOVEDA_TOKEN_FILE=/run/boveda/app-token` at the tmpfs sink and never hold the
+long-lived Universal Auth client secret.
+
+## Security Model
+
+- **Envelope encryption (`XChaCha20-Poly1305`):** A 256-bit Master Key (KEK) wraps the keyring
+  (`vault/meta/keyring.enc`), which holds isolated per-project 256-bit DEKs and the Ed25519
+  token-signing keypair. Every encrypted S3 object binds its canonical type and coordinates as AEAD
+  Associated Data (AAD) to prevent ciphertext swapping or path tampering. Zero plaintext is ever
+  written to S3.
+- **Signed, immediately revocable tokens:** Short-lived bearer tokens (`bvd_tok_...`) are Ed25519
+  signed so logins incur zero S3 writes and survive server restarts, while every request still
+  checks live identity state (`disabled`, `revoked_before`, JTI revocations, and current policies)
+  in memory.
+- **Default-deny authorization:** A request succeeds only when the identity's `network_scope`
+  permits the listener, at least one `allow` rule matches `(project, env, path, action)`, and no
+  `deny` rule matches.
+- **Secret-free audit trail:** Every auth attempt, secret operation, and admin mutation emits a
+  structured event buffered in memory and flushed periodically as `zstd`-compressed JSONL to S3.
+  Secret values and raw bearer tokens are structurally excluded.
+
+## Docker
+
+Every release publishes a multi-architecture (`linux/amd64`, `linux/arm64`) image to GHCR:
+
+```sh
+docker pull ghcr.io/cafecito-games/boveda:latest
+```
+
+Tags are `vX.Y.Z` and `X.Y.Z` (immutable), plus `X.Y` and `latest`, which only ever move to the
+newest stable release. The runtime stage is `gcr.io/distroless/static:nonroot` — no shell, no
+package manager, nothing but the static binary, CA certificates, and zoneinfo — and it runs as
+uid `65532`.
+
+The quickest correct deployment is [`docker-compose.yaml`](docker-compose.yaml) with
+[`configs/container.yaml`](configs/container.yaml) as `boveda.yaml`:
+
+```sh
+curl -O https://raw.githubusercontent.com/cafecito-games/boveda/main/docker-compose.yaml
+curl -o boveda.yaml https://raw.githubusercontent.com/cafecito-games/boveda/main/configs/container.yaml
+openssl rand -hex 32 > master.kek
+sudo chown 65532:65532 master.kek && chmod 0400 master.kek
+cat > .env <<'EOF'
+BOVEDA_S3_ACCESS_KEY=...
+BOVEDA_S3_SECRET_KEY=...
+BOVEDA_BOOTSTRAP_ADMIN_TOKEN=...
+EOF
+chmod 0600 .env
+docker compose up -d
+```
+
+Four things are easy to get wrong, and all four fail silently or lock you out:
+
+**Bind `:8443` and `:8444` inside the container, then restrict at the host.** [`configs/example.yaml`](configs/example.yaml)
+binds both listeners to `127.0.0.1`, which is right for a host install and unreachable from outside
+a container. Use [`configs/container.yaml`](configs/container.yaml) (`":8443"` and `":8444"`) and
+publish both ports on loopback only (`127.0.0.1:8443:8443` for Caddy TLS, `127.0.0.1:8444:8444`
+for `tailscale serve` or SSH) — never publish `:8444` on `0.0.0.0`.
+
+**Keep `master.kek` readable by uid `65532` and backed up offline.** The distroless container runs
+as `nonroot` (`65532:65532`), so a root-owned `0400` bind-mounted `master.kek` (or local `file`
+data directory) fails to open unless chowned to `65532:65532` (or passed via `BOVEDA_KEK` in `.env`
+with `kek_env: BOVEDA_KEK`). Losing `master.kek` permanently locks the S3 vault.
+
+**Raise the stop timeout above 10 seconds.** On `SIGTERM`, Boveda stops its listeners and flushes
+buffered audit batches to S3 with a 15-second internal budget. Docker's default 10-second grace
+period can `SIGKILL` mid-flush. Always pass `--stop-timeout 30` (compose: `stop_grace_period: 30s`).
+
+**Probe `/v1/readyz` from outside.** Distroless has no shell or `curl`, so run readiness checks
+against `http://127.0.0.1:8444/v1/readyz` from the host or reverse proxy.
+
+`ENTRYPOINT` is the binary itself, so the same image runs one-off CLI commands against a running
+container:
+
+```sh
+docker run --rm --network container:boveda ghcr.io/cafecito-games/boveda:latest \
+  admin status --url http://127.0.0.1:8444 --token "$BOVEDA_TOKEN" --json
+```
+
+To build an image from a source checkout instead, [`Dockerfile`](Dockerfile) still works:
+
+```sh
+docker build -t boveda .
+```
+
+([`Dockerfile.goreleaser`](Dockerfile.goreleaser) is the runtime-only variant GoReleaser uses for
+releases; it copies the already cross-compiled binaries and is not meant for `docker build`.)
+
+## CLI Reference
+
+| Command | Purpose |
+| --- | --- |
+| `init` | Generate a 256-bit KEK, starter `boveda.yaml`, and initial bootstrap admin token |
+| `serve` | Run the split Workload (`:8443`) and Admin (`:8444`) HTTP servers |
+| `tui` | Launch the 4-view interactive Bubble Tea TUI |
+| `agent` | Run the local rotating token-broker daemon writing atomic tmpfs sinks |
+| `auth` | `login`, `whoami`, `revoke`, and `profile set\|list\|use\|remove` |
+| `project`, `env`, `folder` | Manage projects, environments, and nested folders |
+| `secret` | `list` (metadata-only by default), `get`, `set`, `delete`, `versions`, `rollback` |
+| `identity` | CRUD, `apply -f`, `create-github-oidc`, `secret`, `oidc set\|test`, `policy set\|check`, `snippet`, `revoke-tokens` |
+| `run` | Inject secrets into a child process environment without writing files |
+| `export` | Render secrets as `dotenv`, `json`, `ini`, or `shell` (with `--merge-file`) |
+| `audit` | Query structured audit events by actor, project, action, outcome, and time window |
+| `admin` | `status`, `rekey` (KEK/DEK rotation), `backup`, and `restore` |
+| `import infisical` | Migrate projects, environments, folders, and secrets from Infisical with `--dry-run` and `--verify` |
+| `describe`, `version` | Machine-readable CLI schema and build metadata |
+
+Global flags: `--url` (`BOVEDA_URL`), `--token` (`BOVEDA_TOKEN`), `--token-file` (`BOVEDA_TOKEN_FILE`),
+`--profile` (`BOVEDA_PROFILE`), `--json`, `--log-level`, `--log-format`.
+
+## Go SDK (`pkg/client`)
+
+Embed Boveda directly in Go tools (`uzirctl`, CLIs, services) with automatic retries, single `401`
+re-authentication, broker sink reloading, Universal Auth, and GitHub OIDC auto-detection:
+
+```go
+client, err := client.New(
+    "https://boveda.uzir.net",
+    client.WithTokenFile("/run/boveda/uzirctl-token"),
+)
+```
+
+## Agent Skills
+
+Two skills ship in [`skills/`](skills). Install both, or pick one:
+
+```sh
+npx skills add cafecito-games/boveda                         # choose from the list
+npx skills add cafecito-games/boveda --skill setup-boveda    # just the server installer
+```
+
+| Skill | What it does |
+| --- | --- |
+| [`boveda`](skills/boveda) | Manage secrets, folders, projects, and machine identities safely, interactively guide GitHub OIDC and policy setup, inject secrets via `boveda run`, and migrate from Infisical. |
+| [`setup-boveda`](skills/setup-boveda) | Install and stand up a Boveda server: pick an install route, generate the Master Key (KEK) and bootstrap token, configure S3/local storage + Caddy TLS + Tailscale Admin Listener, run under `systemd`/`launchd`/Docker, and verify split-listener isolation end to end. |
+
+### Let an agent set it up for you
+
+Paste this into Claude Code, Codex, Cursor, or any agent with shell access:
+
+```text
+Set up a self-hosted Boveda secret manager on this machine.
+
+First read the setup skill and the reference files it links to, all under the same directory:
+https://raw.githubusercontent.com/cafecito-games/boveda/main/skills/setup-boveda/SKILL.md
+
+Then follow it exactly. In particular:
+- Ask me what this server is for, which install route I want, which backing store (S3 or local
+  file), how the public Workload and private Admin listeners should be exposed, and which initial
+  projects/identities to create before you install anything.
+- Generate the 256-bit Master Key (KEK) and bootstrap admin token yourself. Store them in
+  0400/0600 files (never inline in boveda.yaml), do not print them back to me, and remind me to
+  back up master.kek offline.
+- Do not tell me it is working until every check in references/verify.md passes, including:
+  1. /v1/admin/status returns 404 on the Workload listener even with a valid admin token,
+  2. /v1/admin/status returns 401 without a token and 200 with the token on the Admin listener,
+  3. a smoke secret round-trips byte-for-byte across a server restart, and
+  4. a private_only identity is rejected (403) on the Workload listener.
+```
+
+The verification step is the point: it proves split-listener isolation, fail-closed admin auth,
+exact-byte durability across restarts, and `network_scope` enforcement before declaring the vault
+ready.
+
+## Development
+
+Requires Go 1.26+, [Task](https://taskfile.dev), and golangci-lint v2.
+
+```sh
+task ci          # format check, tidy, license headers, vet, lint, race tests, CGO_ENABLED=0 build
+task build       # static CGO_ENABLED=0 build
+task test        # full test suite, uncached
+task test:race   # race detector
+task format      # gofmt + go mod tidy
+```
+
+Contributions follow [AGENTS.md](AGENTS.md): tabs, MixedCaps, no uncommon abbreviations, documented
+exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runtime.
+
+## Documentation
+
+- [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
+- [docs/uzir-migration.md](docs/uzir-migration.md) — step-by-step operator and agent runbook for migrating `cafecito-games/uzir` from Infisical to Boveda.
+- [configs/](configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
+
+## License
+
+MIT © Cafecito Games LLC. See [LICENSE](LICENSE).
+
+<div align="center">
+<br>
+<img src="docs/assets/mascot.svg" alt="" width="56">
+<br><br>
+<sub>Built with ☕ by <a href="https://github.com/cafecito-games">Cafecito Games</a>.</sub>
+</div>
