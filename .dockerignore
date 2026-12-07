@@ -1,0 +1,11 @@
+.git
+bin/
+dist/
+data/
+/boveda
+*.kek
+*.boveda-backup
+docs/
+skills/
+.worktrees/
+.DS_Store

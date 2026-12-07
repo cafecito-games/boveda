@@ -1,0 +1,42 @@
+# Caddyfile for Boveda Workload Listener (direct TLS 1.3 via Let's Encrypt).
+# Keep the DNS record for boveda.uzir.net DNS-only (grey cloud in Cloudflare)
+# so no third-party proxy terminates TLS or inspects bearer tokens/secrets.
+#
+# Do NOT proxy 127.0.0.1:8444 (Admin Listener) through public Caddy.
+# Expose the Admin Listener privately via:
+#   tailscale serve --https=443 http://127.0.0.1:8444
+
+boveda.uzir.net {
+	tls {
+		protocols tls1.3
+	}
+
+	# Reject oversized payloads before they reach Boveda (matches server.max_body_bytes).
+	request_body {
+		max_size 4MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		-Server
+	}
+
+	# Workload Listener only: /v1/admin/* is never mounted on :8443.
+	reverse_proxy 127.0.0.1:8443 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output file /var/log/caddy/boveda-access.log {
+			roll_size 50MiB
+			roll_keep 5
+		}
+		format json
+	}
+}

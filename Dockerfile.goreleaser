@@ -1,0 +1,23 @@
+# Runtime-only Dockerfile used by GoReleaser's dockers_v2 build. Its build context
+# is a temporary directory holding one already cross-compiled binary per platform
+# (linux/amd64/boveda, linux/arm64/boveda) and no source tree, so nothing is
+# compiled here. For building from a source checkout, use ./Dockerfile instead.
+
+# Creates the data directory with nonroot ownership; pinned to the build platform
+# so no foreign-architecture emulation is needed.
+FROM --platform=$BUILDPLATFORM busybox:1.37-musl AS datadir
+RUN install -d -m 0755 -o 65532 -g 65532 /out/data
+
+FROM gcr.io/distroless/static:nonroot
+ARG TARGETPLATFORM
+
+COPY $TARGETPLATFORM/boveda /usr/local/bin/boveda
+COPY --from=datadir --chown=65532:65532 /out/data /var/lib/boveda
+
+USER nonroot:nonroot
+WORKDIR /var/lib/boveda
+VOLUME ["/var/lib/boveda"]
+EXPOSE 8443 8444
+
+ENTRYPOINT ["/usr/local/bin/boveda"]
+CMD ["serve", "--config", "/etc/boveda/boveda.yaml"]

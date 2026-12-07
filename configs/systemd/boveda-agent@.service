@@ -1,0 +1,51 @@
+[Unit]
+Description=Boveda Token Broker Agent (%i profile)
+Documentation=https://github.com/cafecito-games/boveda
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated service account that exclusively owns the Universal Auth client_id
+# and client_secret files under /etc/boveda/ (mode 0400, boveda-agent:boveda-agent).
+User=boveda-agent
+
+# Reader group (e.g. `uzir-agents`), NOT the service user's private group:
+# systemd creates RuntimeDirectory (/run/boveda) as User:Group with mode 0750.
+# Using the reader group allows authorized users in that group to traverse
+# /run/boveda and read the 0640 token sink while keeping long-lived credentials
+# in /etc/boveda/ completely unreadable to them.
+Group=uzir-agents
+
+ExecStart=/usr/local/bin/boveda agent --config /etc/boveda/agent-%i.yaml
+Restart=always
+RestartSec=10
+
+# Tmpfs runtime directory recreated fresh on every start and removed on stop,
+# so short-lived bearer tokens never survive a reboot or outlive the broker.
+RuntimeDirectory=boveda
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
+UMask=0027
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadOnlyPaths=/etc/boveda
+ReadWritePaths=/run/boveda
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,99 @@
+# Boveda server configuration
+# Copy to /etc/boveda/boveda.yaml (mode 0640, root:boveda) and adjust values.
+# All unknown keys are rejected fail-closed at startup.
+
+server:
+  # Public/workload listener: mounted behind Caddy TLS 1.3 (e.g. https://boveda.uzir.net).
+  # Serves only /v1/healthz, /v1/readyz, /v1/auth/*, and scoped secret/folder endpoints.
+  # Admin endpoints (/v1/admin/*) are NOT mounted here (404), and identities with
+  # network_scope: private_only are rejected automatically.
+  workload_listen: "127.0.0.1:8443"
+
+  # Private/admin listener: exposed only to operators via `tailscale serve` or SSH tunnel.
+  # Serves both workload routes and full /v1/admin/* management routes (projects, envs,
+  # identities, policies, audit queries, rekey, backup).
+  admin_listen: "127.0.0.1:8444"
+
+  # Canonical public HTTPS URL for the workload listener.
+  # Also used as the default OIDC `audience` claim for GitHub Actions OIDC identities.
+  public_url: "https://boveda.uzir.net"
+
+  # Reverse proxies trusted to supply client IP headers (X-Forwarded-For / X-Real-IP)
+  # for rate limiting, audit logs, and per-identity allowed_cidrs checks.
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
+
+  # Keep false in production so admin routes stay strictly isolated to admin_listen.
+  allow_admin_on_workload: false
+
+  # Per-client-IP request budget per minute on the workload listener.
+  rate_limit_per_min: 120
+
+  # Maximum HTTP request body size in bytes (default 4 MiB).
+  max_body_bytes: 4194304
+
+  # Maximum retained versions per secret before oldest versions are pruned (default 25).
+  default_version_limit: 25
+
+  # Graceful shutdown timeout for in-flight HTTP requests and final audit batch flush.
+  shutdown_timeout: 15s
+
+storage:
+  # Supported drivers: "s3" (production), "file" (local dev), "memory" (ephemeral/tests).
+  driver: "s3"
+
+  # Linode Object Storage (or AWS S3 / Cloudflare R2 / MinIO) endpoint.
+  # Enable Bucket Versioning on this bucket for immutable DR across every object write.
+  endpoint: "https://us-east-1.linodeobjects.com"
+  region: "us-east-1"
+  bucket: "uzir-boveda-prod"
+  prefix: "boveda"
+
+  # S3 credentials read from environment variables (never inline secrets in YAML).
+  access_key_env: "BOVEDA_S3_ACCESS_KEY"
+  secret_key_env: "BOVEDA_S3_SECRET_KEY"
+
+  # Path-style addressing works reliably across Linode Object Storage / Ceph RGW and MinIO.
+  # Set true if your provider requires virtual-hosted-style bucket URLs.
+  virtual_host_style: false
+
+  # Local directory used only when driver: "file".
+  # file_dir: "/var/lib/boveda/data"
+
+  # 32-byte Master Key (KEK), 64 hex chars or base64, root/service-readable mode 0400.
+  # Generate with `boveda init` or `openssl rand -hex 32`.
+  # Alternatively set kek_env: "BOVEDA_KEK" or use systemd LoadCredential.
+  kek_file: "/etc/boveda/master.kek"
+  kek_id: "kek-v1"
+
+auth:
+  # Bootstrap admin bearer token used on first startup to create permanent admin
+  # identities. Remove this env var from the service environment once permanent
+  # operator identities are configured.
+  bootstrap_admin_token_env: "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+
+  # Default short-lived session token lifetime and maximum renewable lifetime.
+  default_token_ttl: 15m
+  default_max_ttl: 2h
+
+  # Optional Tailscale WhoIs auto-authentication on the private Admin Listener.
+  # When enabled, requests arriving via tailscale serve or direct tailnet peer are
+  # verified against the local tailscaled socket (or trusted tailscale serve headers).
+  tailscale_whois:
+    enabled: false
+    socket_path: "/var/run/tailscale/tailscaled.sock"
+    trust_proxy_headers: false
+    allowed_logins:
+      - "operator@example.com"
+
+audit:
+  # In-memory ring buffer size for immediate `boveda audit list` queries.
+  ring_size: 2000
+
+  # Flush interval and batch threshold for async zstd-compressed JSONL archival to S3.
+  flush_interval: 30s
+  flush_batch_size: 500
+
+log_level: "info"
+log_format: "json"

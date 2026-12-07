@@ -1,0 +1,56 @@
+# Copy this next to a boveda.yaml (start from configs/container.yaml), a
+# master.kek (`openssl rand -hex 32 > master.kek && chown 65532:65532 master.kek && chmod 0400 master.kek`),
+# and a .env holding the secrets, then `docker compose up -d`.
+
+services:
+  boveda:
+    image: ghcr.io/cafecito-games/boveda:latest
+    restart: unless-stopped
+
+    # The server's own graceful shutdown budget is 15s (server.shutdown_timeout):
+    # on SIGTERM it stops the listeners, drains in-flight requests, and flushes
+    # pending audit log batches to S3 before exiting. Docker's default 10s grace
+    # period can cut that short, so raise it.
+    stop_grace_period: 30s
+
+    ports:
+      # Workload listener: published on host loopback only so Caddy on the host
+      # terminates TLS 1.3 (see configs/Caddyfile.example) and proxies here.
+      - "127.0.0.1:8443:8443"
+      # Admin listener: serves /v1/admin/* management routes. Published on host
+      # loopback ONLY so it is never exposed to the public internet. Front it
+      # privately via `tailscale serve --https=443 http://127.0.0.1:8444` or an
+      # SSH tunnel (or change 127.0.0.1 to your Tailscale IP).
+      - "127.0.0.1:8444:8444"
+
+    volumes:
+      # Persistent working directory (also holds vault data when using
+      # storage.driver: "file" with file_dir: "/var/lib/boveda").
+      #
+      # A named volume inherits the image's nonroot (uid 65532) ownership and
+      # just works. A bind mount does not: host directories must be chowned to
+      # uid 65532 first (`sudo chown -R 65532:65532 ./data`).
+      - boveda-data:/var/lib/boveda
+      - ./boveda.yaml:/etc/boveda/boveda.yaml:ro
+      # Master Key (KEK) file. The container runs as nonroot (uid 65532, gid 65532),
+      # so ./master.kek MUST be readable by uid 65532 (e.g.
+      # `sudo chown 65532:65532 ./master.kek && chmod 0400 ./master.kek`), or
+      # switch to `kek_env: BOVEDA_KEK` in boveda.yaml and pass BOVEDA_KEK below.
+      - ./master.kek:/etc/boveda/master.kek:ro
+
+    # Secrets stay in the environment and never in an image layer or in YAML.
+    # Set them in a sibling .env file; compose substitutes them here.
+    environment:
+      BOVEDA_S3_ACCESS_KEY: ${BOVEDA_S3_ACCESS_KEY:?set BOVEDA_S3_ACCESS_KEY in .env}
+      BOVEDA_S3_SECRET_KEY: ${BOVEDA_S3_SECRET_KEY:?set BOVEDA_S3_SECRET_KEY in .env}
+      # Used only on initial bootstrap; unset or remove once permanent admin
+      # identities have been created.
+      BOVEDA_BOOTSTRAP_ADMIN_TOKEN: ${BOVEDA_BOOTSTRAP_ADMIN_TOKEN:-}
+      TZ: UTC
+
+    # The image is distroless: it has no shell and no curl, so there is no
+    # in-container healthcheck to run. Probe GET /v1/readyz (or /v1/healthz) on
+    # http://127.0.0.1:8443/v1/readyz from outside the container instead.
+
+volumes:
+  boveda-data:

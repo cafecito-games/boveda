@@ -1,0 +1,55 @@
+[Unit]
+Description=Boveda Secret Manager Server
+Documentation=https://github.com/cafecito-games/boveda
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boveda
+Group=boveda
+
+# S3 credentials and optional initial bootstrap token live in a root-owned
+# mode 0600 EnvironmentFile:
+#   BOVEDA_S3_ACCESS_KEY=...
+#   BOVEDA_S3_SECRET_KEY=...
+#   BOVEDA_BOOTSTRAP_ADMIN_TOKEN=...  # remove after creating permanent admin identity
+EnvironmentFile=/etc/boveda/boveda.env
+
+# Load the root-owned mode 0400 Master Key (KEK) into systemd's private
+# credential directory (%d/master.kek) so the `boveda` user never needs direct
+# read permission on /etc/boveda/master.kek. Alternatively, set
+# `kek_file: /run/credentials/boveda.service/master.kek` in boveda.yaml, or
+# chown /etc/boveda/master.kek to boveda:boveda mode 0400 and remove LoadCredential.
+LoadCredential=master.kek:/etc/boveda/master.kek
+
+ExecStart=/usr/local/bin/boveda serve --config /etc/boveda/boveda.yaml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+# Read-only config; add ReadWritePaths=/var/lib/boveda only if using driver: "file".
+ReadOnlyPaths=/etc/boveda
+# Uncomment if auth.tailscale_whois.enabled is true:
+# ReadOnlyPaths=/var/run/tailscale
+
+[Install]
+WantedBy=multi-user.target

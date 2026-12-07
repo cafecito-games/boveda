@@ -1,0 +1,38 @@
+# Boveda local token-broker daemon (`boveda agent`) configuration.
+# Copy to /etc/boveda/agent-<profile>.yaml (mode 0440, owner: boveda-agent).
+# All unknown keys are rejected fail-closed at startup.
+#
+# The broker holds long-lived Universal Auth credentials under a dedicated
+# service user and writes a continuously renewed, short-lived bearer token
+# atomically to a tmpfs sink file readable by the consumer group.
+
+# Boveda server URL.
+# - Use the private Tailscale Admin/Workload URL for `private_only` identities
+#   (e.g. `https://boveda-admin.tailnet.ts.net` for `uzirctl`).
+# - Use the public workload URL for `network_scope: any` identities
+#   (e.g. `https://boveda.uzir.net` for read-only agent hosts).
+url: "https://boveda.uzir.net"
+
+# Universal Auth credentials stored as mode 0400 files owned by the agent user.
+# Inline `client_id` / `client_secret` keys exist for tests but should not be
+# used in production configs.
+client_id_file: "/etc/boveda/uzirctl.client-id"
+client_secret_file: "/etc/boveda/uzirctl.client-secret"
+
+# Tmpfs token sink path. Written atomically via temp file + rename.
+# Consumers export BOVEDA_TOKEN_FILE=/run/boveda/uzirctl-token instead of
+# copying token bytes into their shell environment.
+sink_path: "/run/boveda/uzirctl-token"
+
+# File mode for the token sink (octal). 0640 allows the reader group (e.g.
+# `uzir-agents`) to read the short-lived token while blocking other local users.
+sink_mode: 0640
+
+# Fraction of the token's TTL elapsed before renewing (default 0.7).
+renew_ratio: 0.7
+
+# Backoff interval between retries when the server is unreachable.
+retry_interval: 5s
+
+# Per-request HTTP timeout for login and token renewal calls.
+request_timeout: 15s
