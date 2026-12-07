@@ -4,15 +4,15 @@
 package config_test
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/hex"
-	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/config"
 )
@@ -34,48 +34,28 @@ storage:
 `)
 
 	cfg, err := config.Parse(yamlConfig)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
+	require.NoError(t, err)
 
-	if cfg.Server.WorkloadListen != "127.0.0.1:8443" {
-		t.Fatalf("unexpected WorkloadListen: %q", cfg.Server.WorkloadListen)
-	}
-	if cfg.Server.AdminListen != "127.0.0.1:8444" {
-		t.Fatalf("unexpected AdminListen: %q", cfg.Server.AdminListen)
-	}
-	if cfg.Server.RateLimitPerMin != 120 {
-		t.Fatalf("unexpected RateLimitPerMin: %d", cfg.Server.RateLimitPerMin)
-	}
-	if cfg.Server.MaxBodyBytes != 4<<20 {
-		t.Fatalf("unexpected MaxBodyBytes: %d", cfg.Server.MaxBodyBytes)
-	}
-	if cfg.Server.DefaultVersionLimit != 25 {
-		t.Fatalf("unexpected DefaultVersionLimit: %d", cfg.Server.DefaultVersionLimit)
-	}
-	if cfg.Server.ShutdownTimeout != 15*time.Second {
-		t.Fatalf("unexpected ShutdownTimeout: %v", cfg.Server.ShutdownTimeout)
-	}
-	if cfg.Storage.Driver != "memory" || cfg.Storage.Region != "us-east-1" || cfg.Storage.KEKID != "kek-v1" {
-		t.Fatalf("unexpected storage defaults: %+v", cfg.Storage)
-	}
-	if cfg.Auth.DefaultTokenTTL != 15*time.Minute || cfg.Auth.DefaultMaxTTL != 2*time.Hour {
-		t.Fatalf("unexpected auth defaults: %+v", cfg.Auth)
-	}
-	if cfg.Audit.RingSize != 2000 || cfg.Audit.FlushInterval != 30*time.Second || cfg.Audit.FlushBatchSize != 500 {
-		t.Fatalf("unexpected audit defaults: %+v", cfg.Audit)
-	}
-	if cfg.LogLevel != "info" || cfg.LogFormat != "text" {
-		t.Fatalf("unexpected log defaults: level=%q format=%q", cfg.LogLevel, cfg.LogFormat)
-	}
+	assert.Equal(t, "127.0.0.1:8443", cfg.Server.WorkloadListen)
+	assert.Equal(t, "127.0.0.1:8444", cfg.Server.AdminListen)
+	assert.Equal(t, 120, cfg.Server.RateLimitPerMin)
+	assert.Equal(t, int64(4<<20), cfg.Server.MaxBodyBytes)
+	assert.Equal(t, 25, cfg.Server.DefaultVersionLimit)
+	assert.Equal(t, 15*time.Second, cfg.Server.ShutdownTimeout)
+	assert.Equal(t, "memory", cfg.Storage.Driver)
+	assert.Equal(t, "us-east-1", cfg.Storage.Region)
+	assert.Equal(t, "kek-v1", cfg.Storage.KEKID)
+	assert.Equal(t, 15*time.Minute, cfg.Auth.DefaultTokenTTL)
+	assert.Equal(t, 2*time.Hour, cfg.Auth.DefaultMaxTTL)
+	assert.Equal(t, 2000, cfg.Audit.RingSize)
+	assert.Equal(t, 30*time.Second, cfg.Audit.FlushInterval)
+	assert.Equal(t, 500, cfg.Audit.FlushBatchSize)
+	assert.Equal(t, "info", cfg.LogLevel)
+	assert.Equal(t, "text", cfg.LogFormat)
 
 	resolvedKey, err := cfg.ResolveKEK()
-	if err != nil {
-		t.Fatalf("ResolveKEK failed: %v", err)
-	}
-	if !bytes.Equal(resolvedKey, sampleMasterKeyBytes()) {
-		t.Fatalf("resolved KEK mismatch")
-	}
+	require.NoError(t, err)
+	assert.Equal(t, sampleMasterKeyBytes(), resolvedKey)
 }
 
 func TestParseRejectsUnknownFields(t *testing.T) {
@@ -85,9 +65,7 @@ storage:
   unknown_option: true
 `)
 	_, err := config.Parse(yamlConfig)
-	if err == nil || !strings.Contains(err.Error(), "unknown_option") {
-		t.Fatalf("expected unknown_option decode error, got %v", err)
-	}
+	require.ErrorContains(t, err, "unknown_option")
 }
 
 func TestParseResolvesEnvironmentVariables(t *testing.T) {
@@ -115,61 +93,37 @@ auth:
 `)
 
 	cfg, err := config.Parse(yamlConfig)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
+	require.NoError(t, err)
 
-	if cfg.Storage.AccessKey != "ak-from-env" || cfg.Storage.SecretKey != "sk-from-env" {
-		t.Fatalf("expected env credentials to resolve: %+v", cfg.Storage)
-	}
-	if cfg.Auth.BootstrapAdminToken != "bootstrap-secret-token" {
-		t.Fatalf("unexpected bootstrap token: %q", cfg.Auth.BootstrapAdminToken)
-	}
-	if cfg.Server.AdminListen != "" {
-		t.Fatalf("expected AdminListen to remain empty when WorkloadListen is explicitly set, got %q", cfg.Server.AdminListen)
-	}
+	assert.Equal(t, "ak-from-env", cfg.Storage.AccessKey)
+	assert.Equal(t, "sk-from-env", cfg.Storage.SecretKey)
+	assert.Equal(t, "bootstrap-secret-token", cfg.Auth.BootstrapAdminToken)
+	assert.Empty(t, cfg.Server.AdminListen, "expected AdminListen to remain empty when WorkloadListen is explicitly set")
 
 	kek, err := cfg.ResolveKEK()
-	if err != nil {
-		t.Fatalf("ResolveKEK failed: %v", err)
-	}
-	if !bytes.Equal(kek, sampleMasterKeyBytes()) {
-		t.Fatal("resolved KEK mismatch")
-	}
+	require.NoError(t, err)
+	assert.Equal(t, sampleMasterKeyBytes(), kek)
 }
 
 func TestLoadFromFileAndResolveKEKFile(t *testing.T) {
 	dir := t.TempDir()
 	kekPath := filepath.Join(dir, "master.key")
-	if err := os.WriteFile(kekPath, []byte(base64.RawURLEncoding.EncodeToString(sampleMasterKeyBytes())+"\n"), 0o600); err != nil {
-		t.Fatalf("write kek file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(kekPath, []byte(base64.RawURLEncoding.EncodeToString(sampleMasterKeyBytes())+"\n"), 0o600))
 
 	configPath := filepath.Join(dir, "boveda.yaml")
 	yamlBody := "storage:\n  driver: file\n  file_dir: " + filepath.Join(dir, "data") + "\n  kek_file: " + kekPath + "\n"
-	if err := os.WriteFile(configPath, []byte(yamlBody), 0o600); err != nil {
-		t.Fatalf("write config file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlBody), 0o600))
 
 	cfg, err := config.Load(configPath)
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-	if cfg.Storage.Driver != "file" {
-		t.Fatalf("expected file driver, got %q", cfg.Storage.Driver)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "file", cfg.Storage.Driver)
 
 	kek, err := cfg.ResolveKEK()
-	if err != nil {
-		t.Fatalf("ResolveKEK from file failed: %v", err)
-	}
-	if !bytes.Equal(kek, sampleMasterKeyBytes()) {
-		t.Fatal("resolved KEK from file mismatch")
-	}
+	require.NoError(t, err)
+	assert.Equal(t, sampleMasterKeyBytes(), kek)
 
-	if _, err := config.Load(filepath.Join(dir, "missing.yaml")); err == nil {
-		t.Fatal("expected error loading nonexistent config file")
-	}
+	_, err = config.Load(filepath.Join(dir, "missing.yaml"))
+	require.Error(t, err, "expected error loading nonexistent config file")
 }
 
 func TestConfigValidationFailures(t *testing.T) {
@@ -284,12 +238,7 @@ func TestConfigValidationFailures(t *testing.T) {
 			testCase.mutate(&cfg)
 
 			err := cfg.Validate()
-			if err == nil {
-				t.Fatalf("expected validation error containing %q, got nil", testCase.expectErr)
-			}
-			if !strings.Contains(err.Error(), testCase.expectErr) {
-				t.Fatalf("expected error containing %q, got %q", testCase.expectErr, err.Error())
-			}
+			require.ErrorContains(t, err, testCase.expectErr)
 		})
 	}
 }
@@ -306,52 +255,40 @@ func TestDecodeMasterKeyFormats(t *testing.T) {
 
 	for _, encoded := range encodings {
 		decoded, err := config.DecodeMasterKey("  " + encoded + "\n")
-		if err != nil {
-			t.Fatalf("DecodeMasterKey(%q) failed: %v", encoded, err)
-		}
-		if !bytes.Equal(decoded, expected) {
-			t.Fatalf("DecodeMasterKey(%q) mismatch", encoded)
-		}
+		require.NoError(t, err, "DecodeMasterKey(%q)", encoded)
+		assert.Equal(t, expected, decoded, "DecodeMasterKey(%q)", encoded)
 	}
 
-	if _, err := config.DecodeMasterKey(""); err == nil {
-		t.Fatal("expected error for empty master key")
-	}
-	if _, err := config.DecodeMasterKey("too-short"); err == nil {
-		t.Fatal("expected error for short master key")
-	}
+	_, err := config.DecodeMasterKey("")
+	require.Error(t, err, "expected error for empty master key")
+
+	_, err = config.DecodeMasterKey("too-short")
+	require.Error(t, err, "expected error for short master key")
 }
 
 func TestLoadAndParseAgentConfig(t *testing.T) {
 	dir := t.TempDir()
 	clientIDFile := filepath.Join(dir, "client_id")
 	clientSecretFile := filepath.Join(dir, "client_secret")
-	if err := os.WriteFile(clientIDFile, []byte("client-123\n"), 0o600); err != nil {
-		t.Fatalf("write client_id_file: %v", err)
-	}
-	if err := os.WriteFile(clientSecretFile, []byte("bvd_sec_supersecret\n"), 0o600); err != nil {
-		t.Fatalf("write client_secret_file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(clientIDFile, []byte("client-123\n"), 0o600))
+	require.NoError(t, os.WriteFile(clientSecretFile, []byte("bvd_sec_supersecret\n"), 0o600))
 
 	agentFile := filepath.Join(dir, "agent.yaml")
 	agentYAML := "url: https://boveda.example.com\n" +
 		"client_id_file: " + clientIDFile + "\n" +
 		"client_secret_file: " + clientSecretFile + "\n" +
 		"sink_path: /run/boveda/token\n"
-	if err := os.WriteFile(agentFile, []byte(agentYAML), 0o600); err != nil {
-		t.Fatalf("write agent.yaml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(agentFile, []byte(agentYAML), 0o600))
 
 	agentCfg, err := config.LoadAgent(agentFile)
-	if err != nil {
-		t.Fatalf("LoadAgent failed: %v", err)
-	}
-	if agentCfg.URL != "https://boveda.example.com" || agentCfg.ClientID != "client-123" || agentCfg.ClientSecret != "bvd_sec_supersecret" {
-		t.Fatalf("unexpected parsed agent credentials: %+v", agentCfg)
-	}
-	if agentCfg.SinkMode != 0o640 || math.Abs(agentCfg.RenewRatio-0.7) > 0.0001 || agentCfg.RetryInterval != 5*time.Second || agentCfg.RequestTimeout != 15*time.Second {
-		t.Fatalf("unexpected agent defaults: %+v", agentCfg)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "https://boveda.example.com", agentCfg.URL)
+	assert.Equal(t, "client-123", agentCfg.ClientID)
+	assert.Equal(t, "bvd_sec_supersecret", agentCfg.ClientSecret)
+	assert.Equal(t, uint32(0o640), agentCfg.SinkMode)
+	assert.InDelta(t, 0.7, agentCfg.RenewRatio, 0.0001)
+	assert.Equal(t, 5*time.Second, agentCfg.RetryInterval)
+	assert.Equal(t, 15*time.Second, agentCfg.RequestTimeout)
 
 	t.Run("missing credential file fails", func(t *testing.T) {
 		_, err := config.ParseAgent([]byte(`
@@ -360,9 +297,7 @@ client_id_file: /nonexistent/id
 client_secret: secret
 sink_path: /run/boveda/token
 `))
-		if err == nil {
-			t.Fatal("expected error for missing client_id_file")
-		}
+		require.Error(t, err, "expected error for missing client_id_file")
 	})
 
 	t.Run("invalid URL or missing fields fail", func(t *testing.T) {
@@ -373,9 +308,8 @@ sink_path: /run/boveda/token
 			"url: https://boveda.example.com\nclient_id: a\nclient_secret: b\n",
 		}
 		for _, raw := range invalidConfigs {
-			if _, err := config.ParseAgent([]byte(raw)); err == nil {
-				t.Errorf("expected ParseAgent to reject %q", raw)
-			}
+			_, err := config.ParseAgent([]byte(raw))
+			assert.Error(t, err, "expected ParseAgent to reject %q", raw)
 		}
 	})
 }

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/pkg/client"
 )
@@ -733,9 +735,7 @@ func execCmd(t *testing.T, modelValue *Model, command tea.Cmd, maxDepth int) {
 		return
 	}
 	nextModel, nextCommand := modelValue.Update(message)
-	if _, ok := nextModel.(*Model); !ok {
-		t.Fatalf("expected *Model from Update, got %T", nextModel)
-	}
+	require.IsType(t, (*Model)(nil), nextModel)
 	execCmd(t, modelValue, nextCommand, maxDepth-1)
 }
 
@@ -781,20 +781,6 @@ func typeText(t *testing.T, modelValue *Model, text string) {
 	}
 }
 
-func assertContains(t *testing.T, haystack, needle string) {
-	t.Helper()
-	if !strings.Contains(haystack, needle) {
-		t.Fatalf("expected view to contain %q, got:\n%s", needle, haystack)
-	}
-}
-
-func assertNotContains(t *testing.T, haystack, needle string) {
-	t.Helper()
-	if strings.Contains(haystack, needle) {
-		t.Fatalf("expected view NOT to contain %q, got:\n%s", needle, haystack)
-	}
-}
-
 func TestInitialLoadAndTabSwitching(t *testing.T) {
 	t.Parallel()
 
@@ -803,80 +789,62 @@ func TestInitialLoadAndTabSwitching(t *testing.T) {
 	tuiModel.Update(tea.WindowSizeMsg{Width: 132, Height: 40})
 	execCmd(t, tuiModel, tuiModel.Init(), 6)
 
-	if tuiModel.ActiveTab() != TabExplorer {
-		t.Fatalf("expected initial tab TabExplorer, got %v", tuiModel.ActiveTab())
-	}
+	assert.Equal(t, TabExplorer, tuiModel.ActiveTab())
 
 	viewExplorer := tuiModel.View()
-	assertContains(t, viewExplorer, "BOVEDA")
-	assertContains(t, viewExplorer, "[1] Explorer")
-	assertContains(t, viewExplorer, "[2] Identities")
-	assertContains(t, viewExplorer, "[3] Audit")
-	assertContains(t, viewExplorer, "[4] Status")
-	assertContains(t, viewExplorer, "christian-admin [admin]")
-	assertContains(t, viewExplorer, "uzirctl")
+	assert.Contains(t, viewExplorer, "BOVEDA")
+	assert.Contains(t, viewExplorer, "[1] Explorer")
+	assert.Contains(t, viewExplorer, "[2] Identities")
+	assert.Contains(t, viewExplorer, "[3] Audit")
+	assert.Contains(t, viewExplorer, "[4] Status")
+	assert.Contains(t, viewExplorer, "christian-admin [admin]")
+	assert.Contains(t, viewExplorer, "uzirctl")
 
 	// Switch to Identities via '2'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "2"), 4)
-	if tuiModel.ActiveTab() != TabIdentities {
-		t.Fatalf("expected TabIdentities, got %v", tuiModel.ActiveTab())
-	}
-	assertContains(t, tuiModel.View(), "uzirctl-prod-agent")
-	assertContains(t, tuiModel.View(), "gh-deploy-ci")
+	assert.Equal(t, TabIdentities, tuiModel.ActiveTab())
+	assert.Contains(t, tuiModel.View(), "uzirctl-prod-agent")
+	assert.Contains(t, tuiModel.View(), "gh-deploy-ci")
 
 	// Switch to Audit via '3'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "3"), 4)
-	if tuiModel.ActiveTab() != TabAudit {
-		t.Fatalf("expected TabAudit, got %v", tuiModel.ActiveTab())
-	}
-	assertContains(t, tuiModel.View(), "Audit Log")
-	assertContains(t, tuiModel.View(), "secret.read")
-	assertContains(t, tuiModel.View(), "secret.write")
+	assert.Equal(t, TabAudit, tuiModel.ActiveTab())
+	assert.Contains(t, tuiModel.View(), "Audit Log")
+	assert.Contains(t, tuiModel.View(), "secret.read")
+	assert.Contains(t, tuiModel.View(), "secret.write")
 
 	// Switch to Status via '4'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "4"), 4)
-	if tuiModel.ActiveTab() != TabStatus {
-		t.Fatalf("expected TabStatus, got %v", tuiModel.ActiveTab())
-	}
+	assert.Equal(t, TabStatus, tuiModel.ActiveTab())
 	viewStatus := tuiModel.View()
-	assertContains(t, viewStatus, "v1.0.0")
-	assertContains(t, viewStatus, "cafecito-boveda-prod")
-	assertContains(t, viewStatus, "vault-main")
-	assertContains(t, viewStatus, "kek-2026-q4")
-	assertContains(t, viewStatus, "14 events")
-	assertContains(t, viewStatus, "tailscale_whois")
-	assertContains(t, viewStatus, "2h 15m 35s")
+	assert.Contains(t, viewStatus, "v1.0.0")
+	assert.Contains(t, viewStatus, "cafecito-boveda-prod")
+	assert.Contains(t, viewStatus, "vault-main")
+	assert.Contains(t, viewStatus, "kek-2026-q4")
+	assert.Contains(t, viewStatus, "14 events")
+	assert.Contains(t, viewStatus, "tailscale_whois")
+	assert.Contains(t, viewStatus, "2h 15m 35s")
 
 	// Cycle tabs with tab / shift+tab.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "tab"), 4)
-	if tuiModel.ActiveTab() != TabExplorer {
-		t.Fatalf("expected wrap to TabExplorer on tab, got %v", tuiModel.ActiveTab())
-	}
+	assert.Equal(t, TabExplorer, tuiModel.ActiveTab())
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "shift+tab"), 4)
-	if tuiModel.ActiveTab() != TabStatus {
-		t.Fatalf("expected wrap to TabStatus on shift+tab, got %v", tuiModel.ActiveTab())
-	}
+	assert.Equal(t, TabStatus, tuiModel.ActiveTab())
 
 	// Toggle help overlay.
 	pressKey(t, tuiModel, "?")
-	assertContains(t, tuiModel.View(), "Boveda TUI Keybindings")
+	assert.Contains(t, tuiModel.View(), "Boveda TUI Keybindings")
 	pressKey(t, tuiModel, "esc")
-	assertNotContains(t, tuiModel.View(), "Boveda TUI Keybindings")
+	assert.NotContains(t, tuiModel.View(), "Boveda TUI Keybindings")
 
 	// Narrow terminal renders cleanly without panicking.
 	tuiModel.Update(tea.WindowSizeMsg{Width: 52, Height: 20})
-	if tuiModel.View() == "" {
-		t.Fatal("expected non-empty view at narrow terminal size")
-	}
+	assert.NotEmpty(t, tuiModel.View())
 
 	// Quit via 'q'.
 	quitCommand := pressKey(t, tuiModel, "q")
-	if quitCommand == nil {
-		t.Fatal("expected quit command on 'q'")
-	}
-	if _, ok := quitCommand().(tea.QuitMsg); !ok {
-		t.Fatal("expected tea.QuitMsg from 'q'")
-	}
+	require.NotNil(t, quitCommand, "expected quit command on 'q'")
+	assert.IsType(t, tea.QuitMsg{}, quitCommand())
 }
 
 func TestExplorerNavigationRevealFilterCRUDAndRollback(t *testing.T) {
@@ -894,16 +862,11 @@ func TestExplorerNavigationRevealFilterCRUDAndRollback(t *testing.T) {
 
 	// Verify ListSecrets never requested values automatically.
 	mock.mu.Lock()
-	for _, included := range mock.listSecretsIncludeValuesCalls {
-		if included {
-			t.Fatal("ListSecrets must never be called with includeValues=true during browsing")
-		}
-	}
+	includeValuesCalls := slices.Clone(mock.listSecretsIncludeValuesCalls)
 	initialGets := mock.getSecretCalls
 	mock.mu.Unlock()
-	if initialGets != 0 {
-		t.Fatalf("expected 0 GetSecret calls before reveal, got %d", initialGets)
-	}
+	assert.NotContains(t, includeValuesCalls, true, "ListSecrets must never be called with includeValues=true during browsing")
+	assert.Zero(t, initialGets)
 
 	// Navigate tree down from dev '/' to prod '/' and prod '/deploy'.
 	// Tree order: uzirctl -> dev -> / -> prod -> / -> /deploy.
@@ -914,130 +877,115 @@ func TestExplorerNavigationRevealFilterCRUDAndRollback(t *testing.T) {
 		}
 		execCmd(t, tuiModel, pressKey(t, tuiModel, "j"), 4)
 	}
-	if tuiModel.explorer.activeEnvironment != "prod" || tuiModel.explorer.activeFolder != "/" {
-		t.Fatalf("expected active prod:/, got %s:%s", tuiModel.explorer.activeEnvironment, tuiModel.explorer.activeFolder)
-	}
+	require.Equal(t, "prod", tuiModel.explorer.activeEnvironment)
+	require.Equal(t, "/", tuiModel.explorer.activeFolder)
 
 	// Values are masked by default.
 	viewMasked := tuiModel.View()
-	assertContains(t, viewMasked, "API_KEY")
-	assertContains(t, viewMasked, "DATABASE_URL")
-	assertContains(t, viewMasked, maskedDisplay)
-	assertNotContains(t, viewMasked, "sk_live_98765")
-	assertNotContains(t, viewMasked, "postgres://prod-v2-secret")
+	assert.Contains(t, viewMasked, "API_KEY")
+	assert.Contains(t, viewMasked, "DATABASE_URL")
+	assert.Contains(t, viewMasked, maskedDisplay)
+	assert.NotContains(t, viewMasked, "sk_live_98765")
+	assert.NotContains(t, viewMasked, "postgres://prod-v2-secret")
 
 	// Move to /deploy folder via 'j' and verify deploy secret loads.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "j"), 4)
-	if tuiModel.explorer.activeFolder != "/deploy" {
-		t.Fatalf("expected /deploy folder, got %s", tuiModel.explorer.activeFolder)
-	}
-	assertContains(t, tuiModel.View(), "SSH_DEPLOY_KEY")
+	require.Equal(t, "/deploy", tuiModel.explorer.activeFolder)
+	assert.Contains(t, tuiModel.View(), "SSH_DEPLOY_KEY")
 
 	// Move back up to prod:/ and switch focus to secrets pane with 'l'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "k"), 4)
 	pressKey(t, tuiModel, "l")
-	if tuiModel.explorer.focus != explorerPaneSecrets {
-		t.Fatal("expected focus on secrets pane after 'l'")
-	}
+	require.Equal(t, explorerPaneSecrets, tuiModel.explorer.focus)
 
 	// Reveal first secret (API_KEY) lazily with 'r'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "r"), 4)
-	assertContains(t, tuiModel.View(), "sk_live_98765")
+	assert.Contains(t, tuiModel.View(), "sk_live_98765")
 	mock.mu.Lock()
 	getsAfterReveal := mock.getSecretCalls
 	mock.mu.Unlock()
-	if getsAfterReveal != 1 {
-		t.Fatalf("expected 1 GetSecret call after reveal, got %d", getsAfterReveal)
-	}
+	assert.Equal(t, 1, getsAfterReveal)
 
 	// Copy revealed secret with 'c'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "c"), 4)
-	if copiedText != "sk_live_98765" {
-		t.Fatalf("expected clipboard text %q, got %q", "sk_live_98765", copiedText)
-	}
+	assert.Equal(t, "sk_live_98765", copiedText)
 
 	// Hide revealed secret with 'r'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "r"), 4)
-	assertNotContains(t, tuiModel.View(), "sk_live_98765")
+	assert.NotContains(t, tuiModel.View(), "sk_live_98765")
 
 	// Fuzzy filter secrets with '/'.
 	pressKey(t, tuiModel, "/")
 	typeText(t, tuiModel, "dburl")
-	if got := len(tuiModel.explorer.filteredSecrets()); got != 1 {
-		t.Fatalf("expected 1 filtered secret, got %d", got)
-	}
+	assert.Len(t, tuiModel.explorer.filteredSecrets(), 1)
 	viewFiltered := tuiModel.View()
-	assertContains(t, viewFiltered, "Secrets (1)")
-	assertContains(t, viewFiltered, "DATABASE_URL")
+	assert.Contains(t, viewFiltered, "Secrets (1)")
+	assert.Contains(t, viewFiltered, "DATABASE_URL")
 	pressKey(t, tuiModel, "esc")
-	if got := len(tuiModel.explorer.filteredSecrets()); got != 2 {
-		t.Fatalf("expected 2 secrets after clearing filter, got %d", got)
-	}
-	assertContains(t, tuiModel.View(), "Secrets (2)")
+	assert.Len(t, tuiModel.explorer.filteredSecrets(), 2)
+	assert.Contains(t, tuiModel.View(), "Secrets (2)")
 
 	// Create a new secret via 'n' modal.
 	pressKey(t, tuiModel, "n")
-	assertContains(t, tuiModel.View(), "Create Secret")
+	assert.Contains(t, tuiModel.View(), "Create Secret")
 	typeText(t, tuiModel, "NEW_TOKEN")
 	pressKey(t, tuiModel, "tab")
 	typeText(t, tuiModel, "tok_value_42")
 	pressKey(t, tuiModel, "tab")
 	typeText(t, tuiModel, "created from test")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.View(), "NEW_TOKEN")
-	assertContains(t, tuiModel.StatusMessage(), "Created secret NEW_TOKEN")
+	assert.Contains(t, tuiModel.View(), "NEW_TOKEN")
+	assert.Contains(t, tuiModel.StatusMessage(), "Created secret NEW_TOKEN")
 
 	// Edit NEW_TOKEN via 'e' modal (loads value lazily, updates value & notes).
 	tuiModel.explorer.secretCursor = 2
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "e"), 4)
-	assertContains(t, tuiModel.View(), "Edit Secret NEW_TOKEN")
+	assert.Contains(t, tuiModel.View(), "Edit Secret NEW_TOKEN")
 	pressKey(t, tuiModel, "ctrl+u")
 	typeText(t, tuiModel, "tok_value_updated")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Updated secret NEW_TOKEN (v2)")
+	assert.Contains(t, tuiModel.StatusMessage(), "Updated secret NEW_TOKEN (v2)")
 
 	// Move to DATABASE_URL (index 1: API_KEY, DATABASE_URL, NEW_TOKEN) and open version history with 'v'.
 	tuiModel.explorer.secretCursor = 1
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "v"), 4)
 	viewVersions := tuiModel.View()
-	assertContains(t, viewVersions, "Version History: DATABASE_URL")
-	assertContains(t, viewVersions, "v2 (cur)")
-	assertContains(t, viewVersions, "v1")
+	assert.Contains(t, viewVersions, "Version History: DATABASE_URL")
+	assert.Contains(t, viewVersions, "v2 (cur)")
+	assert.Contains(t, viewVersions, "v1")
 
 	// Select v1 (second row since newest-first) and rollback with 'b'.
 	pressKey(t, tuiModel, "j")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "b"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Rolled back DATABASE_URL to v1 (now v3)")
+	assert.Contains(t, tuiModel.StatusMessage(), "Rolled back DATABASE_URL to v1 (now v3)")
 
 	// Verify rolled-back value by revealing DATABASE_URL.
 	tuiModel.explorer.secretCursor = 1
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "r"), 4)
-	assertContains(t, tuiModel.View(), "postgres://prod-v1")
+	assert.Contains(t, tuiModel.View(), "postgres://prod-v1")
 
 	// Delete NEW_TOKEN via 'd' confirmation modal.
 	tuiModel.explorer.secretCursor = 2
 	pressKey(t, tuiModel, "d")
-	assertContains(t, tuiModel.View(), "Delete Secret")
-	assertContains(t, tuiModel.View(), "NEW_TOKEN")
+	assert.Contains(t, tuiModel.View(), "Delete Secret")
+	assert.Contains(t, tuiModel.View(), "NEW_TOKEN")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "y"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Deleted secret NEW_TOKEN")
-	if got := len(tuiModel.explorer.secrets); got != 2 {
-		t.Fatalf("expected 2 secrets after delete, got %d", got)
-	}
+	assert.Contains(t, tuiModel.StatusMessage(), "Deleted secret NEW_TOKEN")
+	assert.Len(t, tuiModel.explorer.secrets, 2)
 
 	// Create folder via 'f' modal.
 	pressKey(t, tuiModel, "f")
-	assertContains(t, tuiModel.View(), "Create Folder")
+	assert.Contains(t, tuiModel.View(), "Create Folder")
 	typeText(t, tuiModel, "keys")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Created folder /keys")
+	assert.Contains(t, tuiModel.StatusMessage(), "Created folder /keys")
 
 	// Create project via 'P' modal.
 	pressKey(t, tuiModel, "P")
-	assertContains(t, tuiModel.View(), "Create Project")
+	assert.Contains(t, tuiModel.View(), "Create Project")
 	typeText(t, tuiModel, "control")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Created project control")
+	assert.Contains(t, tuiModel.StatusMessage(), "Created project control")
 }
 
 func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
@@ -1055,15 +1003,15 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 
 	// Switch to Identities tab.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "2"), 4)
-	assertContains(t, tuiModel.View(), "gh-deploy-ci")
-	assertContains(t, tuiModel.View(), "uzirctl-prod-agent")
+	assert.Contains(t, tuiModel.View(), "gh-deploy-ci")
+	assert.Contains(t, tuiModel.View(), "uzirctl-prod-agent")
 
 	// Create a GitHub OIDC identity via the guided wizard ('n').
 	pressKey(t, tuiModel, "n")
-	assertContains(t, tuiModel.View(), "Create Identity")
+	assert.Contains(t, tuiModel.View(), "Create Identity")
 	// Focus is on Auth Mode (index 0); press 'right' to switch to GitHub OIDC Wizard.
 	pressKey(t, tuiModel, "right")
-	assertContains(t, tuiModel.View(), "Compiled OIDC Trust Preview")
+	assert.Contains(t, tuiModel.View(), "Compiled OIDC Trust Preview")
 
 	// Fill Name -> Repo -> Refs (keep default refs/heads/main) -> Environments -> Allow Policy -> Deny Policy.
 	pressKey(t, tuiModel, "tab")
@@ -1080,15 +1028,15 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 
 	// Verify live compiled OIDC trust preview before submitting!
 	previewView := tuiModel.View()
-	assertContains(t, previewView, "https://token.actions.githubusercontent.com")
-	assertContains(t, previewView, "https://boveda.cafecito.games")
-	assertContains(t, previewView, "cafecito-games/uzir")
-	assertContains(t, previewView, "production, infrastructure-plan")
+	assert.Contains(t, previewView, "https://token.actions.githubusercontent.com")
+	assert.Contains(t, previewView, "https://boveda.cafecito.games")
+	assert.Contains(t, previewView, "cafecito-games/uzir")
+	assert.Contains(t, previewView, "production, infrastructure-plan")
 
 	// Submit OIDC identity creation.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Created identity gh-infra-plan (oidc)")
-	assertContains(t, tuiModel.View(), "gh-infra-plan")
+	assert.Contains(t, tuiModel.StatusMessage(), "Created identity gh-infra-plan (oidc)")
+	assert.Contains(t, tuiModel.View(), "gh-infra-plan")
 
 	// Verify the created identity has both allow & deny rules and compiled OIDC claims.
 	var foundCreated *client.Identity
@@ -1100,35 +1048,28 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 		}
 	}
 	mock.mu.Unlock()
-	if foundCreated == nil {
-		t.Fatal("expected gh-infra-plan identity to be persisted")
-	}
-	if foundCreated.AuthType != client.AuthTypeOIDC || foundCreated.OIDC == nil {
-		t.Fatalf("expected OIDC identity, got %+v", foundCreated)
-	}
-	if len(foundCreated.Policies) != 2 {
-		t.Fatalf("expected 2 policy rules (allow + deny), got %d", len(foundCreated.Policies))
-	}
+	require.NotNil(t, foundCreated, "expected gh-infra-plan identity to be persisted")
+	assert.Equal(t, client.AuthTypeOIDC, foundCreated.AuthType)
+	assert.NotNil(t, foundCreated.OIDC)
+	assert.Len(t, foundCreated.Policies, 2)
 
 	// Open snippet modal ('g') for currently selected OIDC identity and cycle formats with 'tab'.
 	pressKey(t, tuiModel, "g")
 	snippetView1 := tuiModel.View()
-	assertContains(t, snippetView1, "Auth Snippet:")
-	assertContains(t, snippetView1, "id-token: write")
-	assertContains(t, snippetView1, "BOVEDA_OIDC_IDENTITY_ID")
+	assert.Contains(t, snippetView1, "Auth Snippet:")
+	assert.Contains(t, snippetView1, "id-token: write")
+	assert.Contains(t, snippetView1, "BOVEDA_OIDC_IDENTITY_ID")
 
 	pressKey(t, tuiModel, "tab")
 	snippetView2 := tuiModel.View()
-	assertContains(t, snippetView2, "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+	assert.Contains(t, snippetView2, "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 
 	pressKey(t, tuiModel, "tab")
 	snippetView3 := tuiModel.View()
-	assertContains(t, snippetView3, "BOVEDA_CLIENT_ID")
+	assert.Contains(t, snippetView3, "BOVEDA_CLIENT_ID")
 
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "c"), 2)
-	if !strings.Contains(copiedText, "BOVEDA_CLIENT_ID") {
-		t.Fatalf("expected copied snippet to contain BOVEDA_CLIENT_ID, got %q", copiedText)
-	}
+	assert.Contains(t, copiedText, "BOVEDA_CLIENT_ID")
 	pressKey(t, tuiModel, "esc")
 
 	// Navigate to Universal Auth identity (uzirctl-prod-agent) and mint a one-time client secret ('s').
@@ -1140,38 +1081,32 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 	}
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "s"), 4)
 	secretModalView := tuiModel.View()
-	assertContains(t, secretModalView, "One-Time Client Secret: uzirctl-prod-agent")
-	assertContains(t, secretModalView, "bvd_cs_m001_super_secret_plaintext_token")
+	assert.Contains(t, secretModalView, "One-Time Client Secret: uzirctl-prod-agent")
+	assert.Contains(t, secretModalView, "bvd_cs_m001_super_secret_plaintext_token")
 
 	// Copy minted client secret and close modal.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "c"), 2)
-	if copiedText != "bvd_cs_m001_super_secret_plaintext_token" {
-		t.Fatalf("expected minted secret copied, got %q", copiedText)
-	}
+	assert.Equal(t, "bvd_cs_m001_super_secret_plaintext_token", copiedText)
 	pressKey(t, tuiModel, "enter")
 
 	// Revoke all active tokens via 'x' + confirmation.
 	pressKey(t, tuiModel, "x")
-	assertContains(t, tuiModel.View(), "Revoke Active Tokens")
+	assert.Contains(t, tuiModel.View(), "Revoke Active Tokens")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "y"), 4)
-	assertContains(t, tuiModel.StatusMessage(), "Revoked all active tokens for uzirctl-prod-agent")
+	assert.Contains(t, tuiModel.StatusMessage(), "Revoked all active tokens for uzirctl-prod-agent")
 	mock.mu.Lock()
 	revoked := slices.Contains(mock.revokedIdentityIDs, "id_agent_1")
 	mock.mu.Unlock()
-	if !revoked {
-		t.Fatal("expected id_agent_1 tokens to be revoked")
-	}
+	assert.True(t, revoked, "expected id_agent_1 tokens to be revoked")
 
 	// Delete identity via 'd' + confirmation.
 	pressKey(t, tuiModel, "d")
-	assertContains(t, tuiModel.View(), "Delete Identity")
+	assert.Contains(t, tuiModel.View(), "Delete Identity")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "y"), 4)
-	assertContains(t, tuiModel.StatusMessage(), "Deleted identity uzirctl-prod-agent")
-	assertContains(t, tuiModel.View(), "Identities (2)")
+	assert.Contains(t, tuiModel.StatusMessage(), "Deleted identity uzirctl-prod-agent")
+	assert.Contains(t, tuiModel.View(), "Identities (2)")
 	for _, item := range tuiModel.identities.items {
-		if item.Name == "uzirctl-prod-agent" {
-			t.Fatal("expected uzirctl-prod-agent to be deleted from identities list")
-		}
+		assert.NotEqual(t, "uzirctl-prod-agent", item.Name, "expected uzirctl-prod-agent to be deleted from identities list")
 	}
 
 	// Create a Universal Auth identity via 'n' modal.
@@ -1184,8 +1119,8 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 	pressKey(t, tuiModel, "tab")
 	typeText(t, tuiModel, "uzirctl:dev:/**=read,list")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 5)
-	assertContains(t, tuiModel.StatusMessage(), "Created identity local-dev-agent (universal)")
-	assertContains(t, tuiModel.View(), "local-dev-agent")
+	assert.Contains(t, tuiModel.StatusMessage(), "Created identity local-dev-agent (universal)")
+	assert.Contains(t, tuiModel.View(), "local-dev-agent")
 }
 
 func TestAuditFilteringAndErrorHandling(t *testing.T) {
@@ -1199,55 +1134,54 @@ func TestAuditFilteringAndErrorHandling(t *testing.T) {
 	// Switch to Audit tab.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "3"), 4)
 	viewAll := tuiModel.View()
-	assertContains(t, viewAll, "secret.read")
-	assertContains(t, viewAll, "secret.write")
+	assert.Contains(t, viewAll, "secret.read")
+	assert.Contains(t, viewAll, "secret.write")
 
 	// Cycle outcome filter 'f': all -> allowed.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "f"), 4)
 	viewAllowed := tuiModel.View()
-	assertContains(t, viewAllowed, "outcome: allowed")
-	assertContains(t, viewAllowed, "secret.read")
-	assertNotContains(t, viewAllowed, "secret.write")
+	assert.Contains(t, viewAllowed, "outcome: allowed")
+	assert.Contains(t, viewAllowed, "secret.read")
+	assert.NotContains(t, viewAllowed, "secret.write")
 
 	// Cycle outcome filter 'f': allowed -> denied.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "f"), 4)
 	viewDenied := tuiModel.View()
-	assertContains(t, viewDenied, "outcome: denied")
-	assertContains(t, viewDenied, "secret.write")
-	assertNotContains(t, viewDenied, "secret.read")
+	assert.Contains(t, viewDenied, "outcome: denied")
+	assert.Contains(t, viewDenied, "secret.write")
+	assert.NotContains(t, viewDenied, "secret.read")
 
 	// Cycle outcome filter 'f': denied -> all.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "f"), 4)
-	assertContains(t, tuiModel.View(), "outcome: all")
+	assert.Contains(t, tuiModel.View(), "outcome: all")
 
 	// Filter by actor via '/'.
 	pressKey(t, tuiModel, "/")
 	typeText(t, tuiModel, "gh-deploy-ci")
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "enter"), 4)
 	viewFiltered := tuiModel.View()
-	assertContains(t, viewFiltered, "secret.write")
-	assertNotContains(t, viewFiltered, "secret.read")
+	assert.Contains(t, viewFiltered, "secret.write")
+	assert.NotContains(t, viewFiltered, "secret.read")
 
 	// Clear filter via 'esc'.
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "esc"), 4)
-	assertContains(t, tuiModel.View(), "secret.read")
+	assert.Contains(t, tuiModel.View(), "secret.read")
 
 	// Verify backend error surfaces cleanly without panicking.
 	mock.mu.Lock()
 	mock.err = errors.New("vault unreachable")
 	mock.mu.Unlock()
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "R"), 4)
-	assertContains(t, tuiModel.View(), "vault unreachable")
+	assert.Contains(t, tuiModel.View(), "vault unreachable")
 }
 
 func TestNewClientDataSourceNilSafety(t *testing.T) {
 	t.Parallel()
 
 	dataSource := NewClientDataSource(nil)
-	if _, err := dataSource.Status(context.Background()); !errors.Is(err, errNilClient) {
-		t.Fatalf("expected errNilClient, got %v", err)
-	}
-	if _, err := dataSource.ListProjects(context.Background()); !errors.Is(err, errNilClient) {
-		t.Fatalf("expected errNilClient, got %v", err)
-	}
+	_, err := dataSource.Status(context.Background())
+	require.ErrorIs(t, err, errNilClient)
+
+	_, err = dataSource.ListProjects(context.Background())
+	require.ErrorIs(t, err, errNilClient)
 }

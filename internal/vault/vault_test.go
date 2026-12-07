@@ -4,19 +4,20 @@
 package vault
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/auth"
 	"github.com/cafecito-games/boveda/internal/config"
@@ -28,9 +29,7 @@ import (
 func testKEKHex(t *testing.T) string {
 	t.Helper()
 	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("generate KEK: %v", err)
-	}
+	require.NoError(t, err, "generate KEK")
 	return hex.EncodeToString(key)
 }
 
@@ -74,19 +73,13 @@ func openTestVault(t *testing.T, store storage.Store, kekHex string, mutateConfi
 		Store:   store,
 		Version: "test-1.0.0",
 	})
-	if err != nil {
-		t.Fatalf("Open vault failed: %v", err)
-	}
+	require.NoError(t, err, "Open vault failed")
 	t.Cleanup(func() {
-		if closeErr := vaultEngine.Close(context.Background()); closeErr != nil {
-			t.Errorf("Close vault failed: %v", closeErr)
-		}
+		assert.NoError(t, vaultEngine.Close(context.Background()), "Close vault failed")
 	})
 
 	adminCaller, err := vaultEngine.AuthenticateBearer(context.Background(), cfg.Auth.BootstrapAdminToken, model.ListenerAdmin, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("AuthenticateBearer bootstrap admin failed: %v", err)
-	}
+	require.NoError(t, err, "AuthenticateBearer bootstrap admin failed")
 	adminCaller.RequestID = "req-admin-test"
 	return vaultEngine, adminCaller
 }
@@ -99,27 +92,24 @@ func TestExactByteFidelityVersionsRollbackAndConcurrency(t *testing.T) {
 		cfg.Server.DefaultVersionLimit = 3
 	})
 
-	if _, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
+	_, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
 		Slug:         "uzirctl",
 		DisplayName:  "Uzir Control",
 		Environments: []string{"prod"},
-	}); err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
+	})
+	require.NoError(t, err, "CreateProject")
 
 	rawBinary := []byte{0x00, 0x01, 0xff, 0xfe, 0x80, 0x20, '\n', '\r', 0x00}
 	trailingSpaceAndNewline := "  keep leading and trailing spaces   \n\n"
 	pemBlock := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----\n"
 
 	// Missing folder should fail when create_folders=false
-	_, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "pem_key", model.PutSecretRequest{
+	_, err = vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "pem_key", model.PutSecretRequest{
 		Path:          "/keys/tls",
 		Value:         pemBlock,
 		CreateFolders: false,
 	})
-	if !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound for missing folder, got %v", err)
-	}
+	require.ErrorIs(t, err, model.ErrNotFound, "expected ErrNotFound for missing folder")
 
 	// Put with create_folders=true creates ancestor folders atomically
 	created, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "pem_key", model.PutSecretRequest{
@@ -129,62 +119,42 @@ func TestExactByteFidelityVersionsRollbackAndConcurrency(t *testing.T) {
 		Notes:         "initial cert",
 		CreateFolders: true,
 	})
-	if err != nil {
-		t.Fatalf("PutSecret pem_key: %v", err)
-	}
-	if created.Version != 1 || created.ByteLength != len(pemBlock) || created.SHA256 != model.DigestBytes([]byte(pemBlock)) {
-		t.Fatalf("unexpected created metadata: %+v", created)
-	}
-	if created.HasValue || created.Value != "" {
-		t.Fatalf("PutSecret should not echo secret value back")
-	}
+	require.NoError(t, err, "PutSecret pem_key")
+	assert.Equal(t, 1, created.Version)
+	assert.Equal(t, len(pemBlock), created.ByteLength)
+	assert.Equal(t, model.DigestBytes([]byte(pemBlock)), created.SHA256)
+	assert.False(t, created.HasValue, "PutSecret should not echo secret value back")
+	assert.Empty(t, created.Value, "PutSecret should not echo secret value back")
 
 	// Verify exact-byte PEM retrieval
 	fetchedPEM, err := vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/keys/tls", "pem_key", "latest")
-	if err != nil {
-		t.Fatalf("GetSecret pem_key: %v", err)
-	}
-	if fetchedPEM.Value != pemBlock || fetchedPEM.Encoding != model.EncodingUTF8 {
-		t.Fatalf("PEM value mismatch: got %q (%s), want %q", fetchedPEM.Value, fetchedPEM.Encoding, pemBlock)
-	}
+	require.NoError(t, err, "GetSecret pem_key")
+	assert.Equal(t, pemBlock, fetchedPEM.Value)
+	assert.Equal(t, model.EncodingUTF8, fetchedPEM.Encoding)
 
 	// Verify trailing spaces & newlines preserved verbatim
-	if _, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "spaced", model.PutSecretRequest{
+	_, err = vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "spaced", model.PutSecretRequest{
 		Path:  "/",
 		Value: trailingSpaceAndNewline,
-	}); err != nil {
-		t.Fatalf("PutSecret spaced: %v", err)
-	}
+	})
+	require.NoError(t, err, "PutSecret spaced")
 	fetchedSpaced, err := vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/", "spaced", "latest")
-	if err != nil {
-		t.Fatalf("GetSecret spaced: %v", err)
-	}
-	if fetchedSpaced.Value != trailingSpaceAndNewline {
-		t.Fatalf("trailing spaces/newlines mutated: got %q, want %q", fetchedSpaced.Value, trailingSpaceAndNewline)
-	}
+	require.NoError(t, err, "GetSecret spaced")
+	assert.Equal(t, trailingSpaceAndNewline, fetchedSpaced.Value)
 
 	// Verify raw non-UTF-8 binary fidelity via base64
-	if _, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "raw_bin", model.PutSecretRequest{
+	_, err = vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", "raw_bin", model.PutSecretRequest{
 		Path:     "/",
 		Value:    base64.StdEncoding.EncodeToString(rawBinary),
 		Encoding: model.EncodingBase64,
-	}); err != nil {
-		t.Fatalf("PutSecret raw_bin: %v", err)
-	}
+	})
+	require.NoError(t, err, "PutSecret raw_bin")
 	fetchedBin, err := vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/", "raw_bin", "latest")
-	if err != nil {
-		t.Fatalf("GetSecret raw_bin: %v", err)
-	}
-	if fetchedBin.Encoding != model.EncodingBase64 {
-		t.Fatalf("expected base64 encoding for binary payload, got %q", fetchedBin.Encoding)
-	}
+	require.NoError(t, err, "GetSecret raw_bin")
+	require.Equal(t, model.EncodingBase64, fetchedBin.Encoding)
 	decodedBin, err := model.DecodeSecretBytes(fetchedBin.Value, fetchedBin.Encoding)
-	if err != nil {
-		t.Fatalf("DecodeSecretBytes: %v", err)
-	}
-	if !bytes.Equal(decodedBin, rawBinary) {
-		t.Fatalf("binary bytes mismatch: got %x, want %x", decodedBin, rawBinary)
-	}
+	require.NoError(t, err, "DecodeSecretBytes")
+	assert.Equal(t, rawBinary, decodedBin)
 
 	// Optimistic concurrency conflict check
 	wrongExpected := 99
@@ -193,9 +163,7 @@ func TestExactByteFidelityVersionsRollbackAndConcurrency(t *testing.T) {
 		Value:           "v2",
 		ExpectedVersion: &wrongExpected,
 	})
-	if !errors.Is(err, model.ErrVersionConflict) {
-		t.Fatalf("expected ErrVersionConflict, got %v", err)
-	}
+	require.ErrorIs(t, err, model.ErrVersionConflict)
 
 	// Write versions 2, 3, 4 (version limit is 3 -> versions retained should be [2, 3, 4])
 	for versionIndex := 2; versionIndex <= 4; versionIndex++ {
@@ -205,57 +173,36 @@ func TestExactByteFidelityVersionsRollbackAndConcurrency(t *testing.T) {
 			Value:           "value-" + string(rune('0'+versionIndex)),
 			ExpectedVersion: &expected,
 		})
-		if putErr != nil {
-			t.Fatalf("PutSecret version %d: %v", versionIndex, putErr)
-		}
-		if item.Version != versionIndex {
-			t.Fatalf("got version %d, want %d", item.Version, versionIndex)
-		}
+		require.NoError(t, putErr, "PutSecret version %d", versionIndex)
+		assert.Equal(t, versionIndex, item.Version)
 	}
 
 	versionsResp, err := vaultEngine.ListSecretVersions(ctx, admin, "uzirctl", "prod", "/", "spaced", false)
-	if err != nil {
-		t.Fatalf("ListSecretVersions: %v", err)
-	}
-	if versionsResp.CurrentVersion != 4 || len(versionsResp.Versions) != 3 {
-		t.Fatalf("unexpected version history: current=%d count=%d", versionsResp.CurrentVersion, len(versionsResp.Versions))
-	}
-	if versionsResp.Versions[0].Version != 2 || versionsResp.Versions[2].Version != 4 {
-		t.Fatalf("expected retained versions [2,3,4], got %+v", versionsResp.Versions)
-	}
-	if versionsResp.Versions[0].Value != "" {
-		t.Fatalf("expected empty value when includeValues=false")
-	}
+	require.NoError(t, err, "ListSecretVersions")
+	assert.Equal(t, 4, versionsResp.CurrentVersion)
+	require.Len(t, versionsResp.Versions, 3)
+	assert.Equal(t, 2, versionsResp.Versions[0].Version)
+	assert.Equal(t, 4, versionsResp.Versions[2].Version)
+	assert.Empty(t, versionsResp.Versions[0].Value, "expected empty value when includeValues=false")
 
 	// Rollback to version 2 creates version 5 with version 2's value
 	rolled, err := vaultEngine.RollbackSecret(ctx, admin, "uzirctl", "prod", "spaced", model.RollbackSecretRequest{
 		Path:          "/",
 		TargetVersion: 2,
 	})
-	if err != nil {
-		t.Fatalf("RollbackSecret: %v", err)
-	}
-	if rolled.Version != 5 {
-		t.Fatalf("expected rollback version 5, got %d", rolled.Version)
-	}
+	require.NoError(t, err, "RollbackSecret")
+	assert.Equal(t, 5, rolled.Version)
 	afterRollback, err := vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/", "spaced", "latest")
-	if err != nil {
-		t.Fatalf("GetSecret after rollback: %v", err)
-	}
-	if afterRollback.Value != "value-2" {
-		t.Fatalf("expected value-2 after rollback, got %q", afterRollback.Value)
-	}
+	require.NoError(t, err, "GetSecret after rollback")
+	assert.Equal(t, "value-2", afterRollback.Value)
 
 	// Non-empty folder deletion fails without recursive=true
-	if err := vaultEngine.DeleteFolder(ctx, admin, "uzirctl", "prod", "/keys", false); !errors.Is(err, model.ErrFolderNotEmpty) {
-		t.Fatalf("expected ErrFolderNotEmpty, got %v", err)
-	}
-	if err := vaultEngine.DeleteFolder(ctx, admin, "uzirctl", "prod", "/keys", true); err != nil {
-		t.Fatalf("DeleteFolder recursive: %v", err)
-	}
-	if _, err := vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/keys/tls", "pem_key", "latest"); !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound after recursive folder delete, got %v", err)
-	}
+	err = vaultEngine.DeleteFolder(ctx, admin, "uzirctl", "prod", "/keys", false)
+	require.ErrorIs(t, err, model.ErrFolderNotEmpty)
+	err = vaultEngine.DeleteFolder(ctx, admin, "uzirctl", "prod", "/keys", true)
+	require.NoError(t, err, "DeleteFolder recursive")
+	_, err = vaultEngine.GetSecret(ctx, admin, "uzirctl", "prod", "/keys/tls", "pem_key", "latest")
+	require.ErrorIs(t, err, model.ErrNotFound, "expected ErrNotFound after recursive folder delete")
 }
 
 func TestPolicyAllowDenyAndNetworkScope(t *testing.T) {
@@ -264,12 +211,11 @@ func TestPolicyAllowDenyAndNetworkScope(t *testing.T) {
 	ctx := context.Background()
 	vaultEngine, admin := openTestVault(t, nil, "", nil)
 
-	if _, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
+	_, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
 		Slug:         "uzirctl",
 		Environments: []string{"prod"},
-	}); err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
+	})
+	require.NoError(t, err, "CreateProject")
 
 	secretsToSeed := []struct {
 		path  string
@@ -281,13 +227,12 @@ func TestPolicyAllowDenyAndNetworkScope(t *testing.T) {
 		{"/client/ios", "signing_cert", "ios_cert_secret"},
 	}
 	for _, seed := range secretsToSeed {
-		if _, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", seed.name, model.PutSecretRequest{
+		_, err := vaultEngine.PutSecret(ctx, admin, "uzirctl", "prod", seed.name, model.PutSecretRequest{
 			Path:          seed.path,
 			Value:         seed.value,
 			CreateFolders: true,
-		}); err != nil {
-			t.Fatalf("seed secret %s/%s: %v", seed.path, seed.name, err)
-		}
+		})
+		require.NoError(t, err, "seed secret %s/%s", seed.path, seed.name)
 	}
 
 	// Create uzir-ci identity (network_scope=any, allow /** read/list, deny /uziredit/** & /client/** *)
@@ -313,13 +258,9 @@ func TestPolicyAllowDenyAndNetworkScope(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateIdentity uzir-ci: %v", err)
-	}
+	require.NoError(t, err, "CreateIdentity uzir-ci")
 	ciSecret, err := vaultEngine.CreateClientSecret(ctx, admin, ciIdentity.ID, model.CreateClientSecretRequest{Description: "ci"})
-	if err != nil {
-		t.Fatalf("CreateClientSecret uzir-ci: %v", err)
-	}
+	require.NoError(t, err, "CreateClientSecret uzir-ci")
 
 	// Create private-only identity (defaults to private_only for universal)
 	privateIdentity, err := vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
@@ -336,68 +277,53 @@ func TestPolicyAllowDenyAndNetworkScope(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateIdentity private: %v", err)
-	}
-	if privateIdentity.NetworkScope != model.NetworkScopePrivateOnly {
-		t.Fatalf("expected default private_only network scope, got %q", privateIdentity.NetworkScope)
-	}
+	require.NoError(t, err, "CreateIdentity private")
+	assert.Equal(t, model.NetworkScopePrivateOnly, privateIdentity.NetworkScope)
 	privateSecret, err := vaultEngine.CreateClientSecret(ctx, admin, privateIdentity.ID, model.CreateClientSecretRequest{})
-	if err != nil {
-		t.Fatalf("CreateClientSecret private: %v", err)
-	}
+	require.NoError(t, err, "CreateClientSecret private")
 
 	// private_only rejected on workload listener, allowed on admin listener
-	if _, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+	_, err = vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     privateIdentity.ID,
 		ClientSecret: privateSecret.ClientSecret,
-	}, model.ListenerWorkload, "203.0.113.10", "req-priv-workload"); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for private_only on workload listener, got %v", err)
-	}
-	if _, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+	}, model.ListenerWorkload, "203.0.113.10", "req-priv-workload")
+	require.ErrorIs(t, err, model.ErrForbidden, "expected ErrForbidden for private_only on workload listener")
+
+	_, err = vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     privateIdentity.ID,
 		ClientSecret: privateSecret.ClientSecret,
-	}, model.ListenerAdmin, "100.64.0.10", "req-priv-admin"); err != nil {
-		t.Fatalf("expected private_only login to succeed on admin listener, got %v", err)
-	}
+	}, model.ListenerAdmin, "100.64.0.10", "req-priv-admin")
+	require.NoError(t, err, "expected private_only login to succeed on admin listener")
 
 	// uzir-ci logs in on workload listener
 	ciToken, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     ciIdentity.ID,
 		ClientSecret: ciSecret.ClientSecret,
 	}, model.ListenerWorkload, "198.51.100.20", "req-ci-login")
-	if err != nil {
-		t.Fatalf("LoginUniversal uzir-ci: %v", err)
-	}
+	require.NoError(t, err, "LoginUniversal uzir-ci")
 	ciCaller, err := vaultEngine.AuthenticateBearer(ctx, ciToken.AccessToken, model.ListenerWorkload, "198.51.100.20")
-	if err != nil {
-		t.Fatalf("AuthenticateBearer uzir-ci: %v", err)
-	}
+	require.NoError(t, err, "AuthenticateBearer uzir-ci")
 
 	// ListSecrets recursive from / filters out /uziredit and /client secrets
 	listed, err := vaultEngine.ListSecrets(ctx, ciCaller, "uzirctl", "prod", "/", true, true)
-	if err != nil {
-		t.Fatalf("ListSecrets uzir-ci: %v", err)
-	}
-	if len(listed.Secrets) != 1 || listed.Secrets[0].Path != "/deploy" || listed.Secrets[0].Name != "ghcr_token" || listed.Secrets[0].Value != "ghp_deploy_token" {
-		t.Fatalf("expected only /deploy/ghcr_token, got %+v", listed.Secrets)
-	}
+	require.NoError(t, err, "ListSecrets uzir-ci")
+	require.Len(t, listed.Secrets, 1)
+	assert.Equal(t, "/deploy", listed.Secrets[0].Path)
+	assert.Equal(t, "ghcr_token", listed.Secrets[0].Name)
+	assert.Equal(t, "ghp_deploy_token", listed.Secrets[0].Value)
 
 	// Direct read of denied paths returns ErrForbidden
-	if _, err := vaultEngine.GetSecret(ctx, ciCaller, "uzirctl", "prod", "/uziredit", "api_key", "latest"); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on /uziredit/api_key, got %v", err)
-	}
-	if _, err := vaultEngine.GetSecret(ctx, ciCaller, "uzirctl", "prod", "/client/ios", "signing_cert", "latest"); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on /client/ios/signing_cert, got %v", err)
-	}
+	_, err = vaultEngine.GetSecret(ctx, ciCaller, "uzirctl", "prod", "/uziredit", "api_key", "latest")
+	require.ErrorIs(t, err, model.ErrForbidden)
+	_, err = vaultEngine.GetSecret(ctx, ciCaller, "uzirctl", "prod", "/client/ios", "signing_cert", "latest")
+	require.ErrorIs(t, err, model.ErrForbidden)
 
 	// Write denied for read/list identity
-	if _, err := vaultEngine.PutSecret(ctx, ciCaller, "uzirctl", "prod", "ghcr_token", model.PutSecretRequest{
+	_, err = vaultEngine.PutSecret(ctx, ciCaller, "uzirctl", "prod", "ghcr_token", model.PutSecretRequest{
 		Path:  "/deploy",
 		Value: "tampered",
-	}); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on write, got %v", err)
-	}
+	})
+	require.ErrorIs(t, err, model.ErrForbidden)
 }
 
 func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
@@ -410,19 +336,17 @@ func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
 
 	vault1, admin1 := openTestVault(t, sharedStore, kek1Hex, nil)
 
-	if _, err := vault1.CreateProject(ctx, admin1, model.CreateProjectRequest{
+	_, err := vault1.CreateProject(ctx, admin1, model.CreateProjectRequest{
 		Slug:         "control",
 		Environments: []string{"prod"},
-	}); err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
-	if _, err := vault1.PutSecret(ctx, admin1, "control", "prod", "db_url", model.PutSecretRequest{
+	})
+	require.NoError(t, err, "CreateProject")
+	_, err = vault1.PutSecret(ctx, admin1, "control", "prod", "db_url", model.PutSecretRequest{
 		Path:          "/db",
 		Value:         "postgres://secret-value",
 		CreateFolders: true,
-	}); err != nil {
-		t.Fatalf("PutSecret: %v", err)
-	}
+	})
+	require.NoError(t, err, "PutSecret")
 
 	agentIdentity, err := vault1.CreateIdentity(ctx, admin1, model.CreateIdentityRequest{
 		ID:           "agent-one",
@@ -439,75 +363,47 @@ func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateIdentity: %v", err)
-	}
+	require.NoError(t, err, "CreateIdentity")
 	agentCreds, err := vault1.CreateClientSecret(ctx, admin1, agentIdentity.ID, model.CreateClientSecretRequest{})
-	if err != nil {
-		t.Fatalf("CreateClientSecret: %v", err)
-	}
+	require.NoError(t, err, "CreateClientSecret")
 	tokenResp, err := vault1.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     agentIdentity.ID,
 		ClientSecret: agentCreds.ClientSecret,
 	}, model.ListenerWorkload, "198.51.100.1", "req-login")
-	if err != nil {
-		t.Fatalf("LoginUniversal: %v", err)
-	}
+	require.NoError(t, err, "LoginUniversal")
 
 	// Export backup before restart and mutations
 	backupBundle, err := vault1.ExportBackup(ctx, admin1)
-	if err != nil {
-		t.Fatalf("ExportBackup: %v", err)
-	}
+	require.NoError(t, err, "ExportBackup")
 
 	// Simulate server restart by opening a fresh Vault over the same storage.Store
 	vault2, admin2 := openTestVault(t, sharedStore, kek1Hex, nil)
 
 	// Active token minted before restart MUST still validate and read decrypted secret!
 	restartedCaller, err := vault2.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.1")
-	if err != nil {
-		t.Fatalf("token did not survive restart: %v", err)
-	}
+	require.NoError(t, err, "token did not survive restart")
 	secretAfterRestart, err := vault2.GetSecret(ctx, restartedCaller, "control", "prod", "/db", "db_url", "latest")
-	if err != nil {
-		t.Fatalf("GetSecret after restart: %v", err)
-	}
-	if secretAfterRestart.Value != "postgres://secret-value" {
-		t.Fatalf("unexpected secret value after restart: %q", secretAfterRestart.Value)
-	}
+	require.NoError(t, err, "GetSecret after restart")
+	assert.Equal(t, "postgres://secret-value", secretAfterRestart.Value)
 
 	// Renew and revoke token; revoked token must stay rejected even after restart
 	renewedResp, err := vault2.RenewToken(ctx, restartedCaller)
-	if err != nil {
-		t.Fatalf("RenewToken: %v", err)
-	}
-	if renewedResp.AccessToken == tokenResp.AccessToken {
-		t.Fatalf("expected renewed token to have a fresh JTI")
-	}
-	if err := vault2.RevokeCurrentToken(ctx, restartedCaller); err != nil {
-		t.Fatalf("RevokeCurrentToken: %v", err)
-	}
-	if _, err := vault2.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.1"); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for revoked token, got %v", err)
-	}
+	require.NoError(t, err, "RenewToken")
+	assert.NotEqual(t, tokenResp.AccessToken, renewedResp.AccessToken, "expected renewed token to have a fresh JTI")
+	require.NoError(t, vault2.RevokeCurrentToken(ctx, restartedCaller), "RevokeCurrentToken")
+	_, err = vault2.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.1")
+	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized for revoked token")
 
 	// Mutate state (delete secret + add extra project) then restore backup
-	if err := vault2.DeleteSecret(ctx, admin2, "control", "prod", "/db", "db_url"); err != nil {
-		t.Fatalf("DeleteSecret: %v", err)
-	}
-	if _, err := vault2.CreateProject(ctx, admin2, model.CreateProjectRequest{Slug: "temp-project"}); err != nil {
-		t.Fatalf("CreateProject temp-project: %v", err)
-	}
-	if err := vault2.RestoreBackup(ctx, admin2, backupBundle); err != nil {
-		t.Fatalf("RestoreBackup: %v", err)
-	}
+	require.NoError(t, vault2.DeleteSecret(ctx, admin2, "control", "prod", "/db", "db_url"), "DeleteSecret")
+	_, err = vault2.CreateProject(ctx, admin2, model.CreateProjectRequest{Slug: "temp-project"})
+	require.NoError(t, err, "CreateProject temp-project")
+	require.NoError(t, vault2.RestoreBackup(ctx, admin2, backupBundle), "RestoreBackup")
 	restoredSecret, err := vault2.GetSecret(ctx, admin2, "control", "prod", "/db", "db_url", "latest")
-	if err != nil || restoredSecret.Value != "postgres://secret-value" {
-		t.Fatalf("expected restored secret after RestoreBackup, got %+v err=%v", restoredSecret, err)
-	}
-	if _, err := vault2.GetProject(ctx, admin2, "temp-project"); !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("expected stale temp-project to be removed by restore, got %v", err)
-	}
+	require.NoError(t, err, "GetSecret after RestoreBackup")
+	assert.Equal(t, "postgres://secret-value", restoredSecret.Value)
+	_, err = vault2.GetProject(ctx, admin2, "temp-project")
+	require.ErrorIs(t, err, model.ErrNotFound, "expected stale temp-project to be removed by restore")
 
 	// Rekey without rewrap_all (KEK rotation only)
 	rekey1, err := vault2.Rekey(ctx, admin2, model.RekeyRequest{
@@ -515,12 +411,10 @@ func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
 		NewKEKID:  "kek-v2",
 		RewrapAll: false,
 	})
-	if err != nil {
-		t.Fatalf("Rekey without rewrap_all: %v", err)
-	}
-	if rekey1.PreviousKEKID != "kek-initial" || rekey1.ActiveKEKID != "kek-v2" || rekey1.RewrappedCount != 0 {
-		t.Fatalf("unexpected rekey1 response: %+v", rekey1)
-	}
+	require.NoError(t, err, "Rekey without rewrap_all")
+	assert.Equal(t, "kek-initial", rekey1.PreviousKEKID)
+	assert.Equal(t, "kek-v2", rekey1.ActiveKEKID)
+	assert.Zero(t, rekey1.RewrappedCount)
 
 	// Reopen with old KEK must fail; reopen with kek2 must succeed
 	_, oldKEKErr := Open(ctx, Options{
@@ -529,9 +423,7 @@ func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
 		},
 		Store: sharedStore,
 	})
-	if oldKEKErr == nil {
-		t.Fatalf("expected Open with old KEK to fail after rekey")
-	}
+	require.Error(t, oldKEKErr, "expected Open with old KEK to fail after rekey")
 
 	vault3, admin3 := openTestVault(t, sharedStore, kek2Hex, nil)
 	kek3Hex := testKEKHex(t)
@@ -540,33 +432,26 @@ func TestRestartHydrationTokenSurvivalRekeyAndBackupRestore(t *testing.T) {
 		NewKEKID:  "kek-v3",
 		RewrapAll: true,
 	})
-	if err != nil {
-		t.Fatalf("Rekey with rewrap_all: %v", err)
-	}
-	if rekey2.ActiveKEKID != "kek-v3" || rekey2.RewrappedCount < 3 {
-		t.Fatalf("expected rewrapped_count >= 3 (project + secret + identity), got %+v", rekey2)
-	}
+	require.NoError(t, err, "Rekey with rewrap_all")
+	assert.Equal(t, "kek-v3", rekey2.ActiveKEKID)
+	assert.GreaterOrEqual(t, rekey2.RewrappedCount, 3, "expected rewrapped_count >= 3 (project + secret + identity)")
 
 	// Verify fresh restart with kek3 decrypts everything cleanly
 	vault4, admin4 := openTestVault(t, sharedStore, kek3Hex, nil)
 	secretAfterRewrap, err := vault4.GetSecret(ctx, admin4, "control", "prod", "/db", "db_url", "latest")
-	if err != nil || secretAfterRewrap.Value != "postgres://secret-value" {
-		t.Fatalf("secret failed to decrypt after rewrap_all: %+v err=%v", secretAfterRewrap, err)
-	}
+	require.NoError(t, err, "GetSecret after rewrap_all")
+	assert.Equal(t, "postgres://secret-value", secretAfterRewrap.Value)
 
 	// Old backup encrypted under kek1 must fail restore on kek3 vault
-	if err := vault4.RestoreBackup(ctx, admin4, backupBundle); !errors.Is(err, model.ErrInvalidInput) {
-		t.Fatalf("expected backup encrypted under old KEK to fail restore, got %v", err)
-	}
+	err = vault4.RestoreBackup(ctx, admin4, backupBundle)
+	require.ErrorIs(t, err, model.ErrInvalidInput, "expected backup encrypted under old KEK to fail restore")
 }
 
 func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 	t.Parallel()
 
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate Ed25519 keypair: %v", err)
-	}
+	require.NoError(t, err, "generate Ed25519 keypair")
 
 	var issuerServer *httptest.Server
 	issuerServer = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -624,15 +509,11 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 		Store:        store,
 		OIDCVerifier: auth.NewOIDCVerifier(issuerServer.Client()),
 	})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
+	require.NoError(t, err, "Open")
 	defer func() { _ = vaultEngine.Close(ctx) }()
 
 	admin, err := vaultEngine.AuthenticateBearer(ctx, "admin-bootstrap-token", model.ListenerAdmin, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("AuthenticateBearer admin: %v", err)
-	}
+	require.NoError(t, err, "AuthenticateBearer admin")
 
 	// Create OIDC identity without specifying audience or network_scope:
 	// should default audience -> PublicURL and network_scope -> any!
@@ -649,15 +530,10 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateIdentity OIDC: %v", err)
-	}
-	if oidcIdentity.NetworkScope != model.NetworkScopeAny {
-		t.Fatalf("expected OIDC identity network_scope default 'any', got %q", oidcIdentity.NetworkScope)
-	}
-	if oidcIdentity.OIDC == nil || oidcIdentity.OIDC.Audience != "https://boveda.cafecito.games" {
-		t.Fatalf("expected OIDC audience default PublicURL, got %+v", oidcIdentity.OIDC)
-	}
+	require.NoError(t, err, "CreateIdentity OIDC")
+	assert.Equal(t, model.NetworkScopeAny, oidcIdentity.NetworkScope)
+	require.NotNil(t, oidcIdentity.OIDC)
+	assert.Equal(t, "https://boveda.cafecito.games", oidcIdentity.OIDC.Audience)
 
 	nowUnix := time.Now().UTC().Unix()
 	validJWT := signJWT(map[string]any{
@@ -673,12 +549,8 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 		IdentityID: "github-uzir-ci",
 		JWT:        validJWT,
 	}, model.ListenerWorkload, "198.51.100.42", "req-oidc-ok")
-	if err != nil {
-		t.Fatalf("LoginOIDC valid JWT failed: %v", err)
-	}
-	if !strings.HasPrefix(tokenResp.AccessToken, auth.TokenPrefix) {
-		t.Fatalf("unexpected token format: %q", tokenResp.AccessToken)
-	}
+	require.NoError(t, err, "LoginOIDC valid JWT failed")
+	assert.True(t, strings.HasPrefix(tokenResp.AccessToken, auth.TokenPrefix), "unexpected token format: %q", tokenResp.AccessToken)
 
 	// Mismatched repository JWT must return safely opaque ErrUnauthorized to caller
 	// while recording actionable failure detail in Admin Audit Log!
@@ -695,23 +567,18 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 		IdentityID: "github-uzir-ci",
 		JWT:        badRepoJWT,
 	}, model.ListenerWorkload, "198.51.100.42", "req-oidc-bad")
-	if !errors.Is(loginErr, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for bad repo JWT, got %v", loginErr)
-	}
-	if strings.Contains(loginErr.Error(), "evil/fork") || strings.Contains(loginErr.Error(), "cafecito-games/uzir") {
-		t.Fatalf("public OIDC error leaked claim expectations: %q", loginErr.Error())
-	}
+	require.ErrorIs(t, loginErr, model.ErrUnauthorized, "expected ErrUnauthorized for bad repo JWT")
+	assert.NotContains(t, loginErr.Error(), "evil/fork", "public OIDC error leaked claim expectations")
+	assert.NotContains(t, loginErr.Error(), "cafecito-games/uzir", "public OIDC error leaked claim expectations")
 
 	auditEvents, err := vaultEngine.QueryAudit(ctx, admin, model.AuditFilter{
 		Action:  "auth.oidc.login",
 		Outcome: "denied",
 	})
-	if err != nil {
-		t.Fatalf("QueryAudit: %v", err)
-	}
-	if len(auditEvents) == 0 || !strings.Contains(auditEvents[0].Detail, "repository") || !strings.Contains(auditEvents[0].Detail, "evil/fork") {
-		t.Fatalf("expected actionable mismatch detail in admin audit log, got %+v", auditEvents)
-	}
+	require.NoError(t, err, "QueryAudit")
+	require.NotEmpty(t, auditEvents, "expected actionable mismatch detail in admin audit log")
+	assert.Contains(t, auditEvents[0].Detail, "repository")
+	assert.Contains(t, auditEvents[0].Detail, "evil/fork")
 
 	// SimulateOIDC with synthetic claims
 	simResp, err := vaultEngine.SimulateOIDC(ctx, admin, model.OIDCSimulateRequest{
@@ -723,12 +590,8 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 			"ref":        "refs/heads/feature",
 		},
 	})
-	if err != nil {
-		t.Fatalf("SimulateOIDC: %v", err)
-	}
-	if simResp.Allowed {
-		t.Fatalf("expected SimulateOIDC to reject non-main ref")
-	}
+	require.NoError(t, err, "SimulateOIDC")
+	assert.False(t, simResp.Allowed, "expected SimulateOIDC to reject non-main ref")
 }
 
 func TestIdentityRevocationDisabledCIDRsAndListOnlyPermissions(t *testing.T) {
@@ -737,19 +600,17 @@ func TestIdentityRevocationDisabledCIDRsAndListOnlyPermissions(t *testing.T) {
 	ctx := context.Background()
 	vaultEngine, admin := openTestVault(t, nil, "", nil)
 
-	if _, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
+	_, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
 		Slug:         "demo",
 		Environments: []string{"prod"},
-	}); err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
-	if _, err := vaultEngine.PutSecret(ctx, admin, "demo", "prod", "api_key", model.PutSecretRequest{
+	})
+	require.NoError(t, err, "CreateProject")
+	_, err = vaultEngine.PutSecret(ctx, admin, "demo", "prod", "api_key", model.PutSecretRequest{
 		Path:          "/app",
 		Value:         "secret-value-123",
 		CreateFolders: true,
-	}); err != nil {
-		t.Fatalf("PutSecret: %v", err)
-	}
+	})
+	require.NoError(t, err, "PutSecret")
 
 	identity, err := vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
 		ID:           "list-only-svc",
@@ -767,83 +628,61 @@ func TestIdentityRevocationDisabledCIDRsAndListOnlyPermissions(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateIdentity: %v", err)
-	}
+	require.NoError(t, err, "CreateIdentity")
 
 	clientSecret, err := vaultEngine.CreateClientSecret(ctx, admin, identity.ID, model.CreateClientSecretRequest{Description: "primary"})
-	if err != nil {
-		t.Fatalf("CreateClientSecret: %v", err)
-	}
+	require.NoError(t, err, "CreateClientSecret")
 
 	// Disallowed IP rejected on login
-	if _, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+	_, err = vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     identity.ID,
 		ClientSecret: clientSecret.ClientSecret,
-	}, model.ListenerWorkload, "203.0.113.5", "req-cidr-bad"); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for disallowed CIDR, got %v", err)
-	}
+	}, model.ListenerWorkload, "203.0.113.5", "req-cidr-bad")
+	require.ErrorIs(t, err, model.ErrForbidden, "expected ErrForbidden for disallowed CIDR")
 
 	// Allowed IP succeeds
 	tokenResp, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     identity.ID,
 		ClientSecret: clientSecret.ClientSecret,
 	}, model.ListenerWorkload, "198.51.100.12", "req-cidr-ok")
-	if err != nil {
-		t.Fatalf("LoginUniversal allowed CIDR: %v", err)
-	}
+	require.NoError(t, err, "LoginUniversal allowed CIDR")
 
 	caller, err := vaultEngine.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.12")
-	if err != nil {
-		t.Fatalf("AuthenticateBearer: %v", err)
-	}
+	require.NoError(t, err, "AuthenticateBearer")
 
 	// includeValues=false succeeds with ActionList and omits value
 	listedMeta, err := vaultEngine.ListSecrets(ctx, caller, "demo", "prod", "/app", false, false)
-	if err != nil {
-		t.Fatalf("ListSecrets includeValues=false: %v", err)
-	}
-	if len(listedMeta.Secrets) != 1 || listedMeta.Secrets[0].Value != "" || listedMeta.Secrets[0].HasValue {
-		t.Fatalf("expected metadata-only secret item, got %+v", listedMeta.Secrets)
-	}
+	require.NoError(t, err, "ListSecrets includeValues=false")
+	require.Len(t, listedMeta.Secrets, 1)
+	assert.Empty(t, listedMeta.Secrets[0].Value)
+	assert.False(t, listedMeta.Secrets[0].HasValue)
 
 	// includeValues=true requires ActionRead and must be denied
-	if _, err := vaultEngine.ListSecrets(ctx, caller, "demo", "prod", "/app", false, true); !errors.Is(err, model.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for includeValues=true with list-only policy, got %v", err)
-	}
+	_, err = vaultEngine.ListSecrets(ctx, caller, "demo", "prod", "/app", false, true)
+	require.ErrorIs(t, err, model.ErrForbidden, "expected ErrForbidden for includeValues=true with list-only policy")
 
 	// RevokeIdentityTokens immediately invalidates the active token
-	if err := vaultEngine.RevokeIdentityTokens(ctx, admin, identity.ID); err != nil {
-		t.Fatalf("RevokeIdentityTokens: %v", err)
-	}
-	if _, err := vaultEngine.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.12"); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized after RevokeIdentityTokens, got %v", err)
-	}
+	require.NoError(t, vaultEngine.RevokeIdentityTokens(ctx, admin, identity.ID), "RevokeIdentityTokens")
+	_, err = vaultEngine.AuthenticateBearer(ctx, tokenResp.AccessToken, model.ListenerWorkload, "198.51.100.12")
+	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized after RevokeIdentityTokens")
 
 	// RevokeClientSecret invalidates Universal Auth login
-	if err := vaultEngine.RevokeClientSecret(ctx, admin, identity.ID, clientSecret.SecretID); err != nil {
-		t.Fatalf("RevokeClientSecret: %v", err)
-	}
-	if _, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+	require.NoError(t, vaultEngine.RevokeClientSecret(ctx, admin, identity.ID, clientSecret.SecretID), "RevokeClientSecret")
+	_, err = vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     identity.ID,
 		ClientSecret: clientSecret.ClientSecret,
-	}, model.ListenerWorkload, "198.51.100.12", "req-revoked-secret"); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized after RevokeClientSecret, got %v", err)
-	}
+	}, model.ListenerWorkload, "198.51.100.12", "req-revoked-secret")
+	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized after RevokeClientSecret")
 
 	// Mint fresh secret, disable identity -> login fails
 	secondSecret, err := vaultEngine.CreateClientSecret(ctx, admin, identity.ID, model.CreateClientSecretRequest{Description: "second"})
-	if err != nil {
-		t.Fatalf("CreateClientSecret second: %v", err)
-	}
+	require.NoError(t, err, "CreateClientSecret second")
 	disabled := true
-	if _, err := vaultEngine.UpdateIdentity(ctx, admin, identity.ID, model.UpdateIdentityRequest{Disabled: &disabled}); err != nil {
-		t.Fatalf("UpdateIdentity disabled: %v", err)
-	}
-	if _, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+	_, err = vaultEngine.UpdateIdentity(ctx, admin, identity.ID, model.UpdateIdentityRequest{Disabled: &disabled})
+	require.NoError(t, err, "UpdateIdentity disabled")
+	_, err = vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
 		ClientID:     identity.ID,
 		ClientSecret: secondSecret.ClientSecret,
-	}, model.ListenerWorkload, "198.51.100.12", "req-disabled"); !errors.Is(err, model.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for disabled identity, got %v", err)
-	}
+	}, model.ListenerWorkload, "198.51.100.12", "req-disabled")
+	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized for disabled identity")
 }

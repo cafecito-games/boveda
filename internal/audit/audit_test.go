@@ -14,6 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/cafecito-games/boveda/internal/model"
 )
 
@@ -85,34 +88,21 @@ func TestSanitizeDetail(t *testing.T) {
 	sanitized := SanitizeDetail(raw)
 
 	for _, forbidden := range []string{"eyJhbGciOiJFZERTQSJ9", "bvd_tok_abc123", "bvd_sec_super_secret_99"} {
-		if strings.Contains(sanitized, forbidden) {
-			t.Fatalf("SanitizeDetail leaked %q in %q", forbidden, sanitized)
-		}
+		assert.NotContains(t, sanitized, forbidden)
 	}
-	if !strings.Contains(sanitized, "Bearer [REDACTED]") {
-		t.Fatalf("expected Bearer redaction in %q", sanitized)
-	}
-	if !strings.Contains(sanitized, "auth failed for") {
-		t.Fatalf("expected non-secret context preserved in %q", sanitized)
-	}
+	assert.Contains(t, sanitized, "Bearer [REDACTED]")
+	assert.Contains(t, sanitized, "auth failed for")
 
 	caseInsensitive := SanitizeDetail("header=bearer bvd_tok_xyz.123")
-	if strings.Contains(caseInsensitive, "bvd_tok_") || strings.Contains(caseInsensitive, "xyz") {
-		t.Fatalf("expected case-insensitive bearer redaction, got %q", caseInsensitive)
-	}
+	assert.NotContains(t, caseInsensitive, "bvd_tok_")
+	assert.NotContains(t, caseInsensitive, "xyz")
 
 	// Verify UTF-8 safe truncation on multi-byte characters.
 	longText := strings.Repeat("café", 400)
 	truncated := SanitizeDetail(longText)
-	if len(truncated) > maxDetailLength {
-		t.Fatalf("expected truncated length <= %d, got %d", maxDetailLength, len(truncated))
-	}
-	if !strings.HasSuffix(truncated, "...") {
-		t.Fatalf("expected ellipsis suffix, got %q", truncated[len(truncated)-10:])
-	}
-	if !utf8.ValidString(truncated) {
-		t.Fatalf("truncated string is not valid UTF-8")
-	}
+	assert.LessOrEqual(t, len(truncated), maxDetailLength)
+	assert.True(t, strings.HasSuffix(truncated, "..."), "expected ellipsis suffix, got %q", truncated)
+	assert.True(t, utf8.ValidString(truncated))
 }
 
 func TestRecordAndRingBufferEviction(t *testing.T) {
@@ -131,32 +121,18 @@ func TestRecordAndRingBufferEviction(t *testing.T) {
 	}
 
 	buffered, lastFlush := logger.Stats()
-	if buffered != 3 {
-		t.Fatalf("expected 3 buffered ring events, got %d", buffered)
-	}
-	if lastFlush != nil {
-		t.Fatalf("expected nil lastFlush when store is nil, got %v", lastFlush)
-	}
+	assert.Equal(t, 3, buffered)
+	assert.Nil(t, lastFlush)
 
 	events, err := logger.Query(context.Background(), model.AuditFilter{})
-	if err != nil {
-		t.Fatalf("Query failed: %v", err)
-	}
-	if len(events) != 3 {
-		t.Fatalf("expected 3 events after eviction, got %d", len(events))
-	}
+	require.NoError(t, err)
+	require.Len(t, events, 3)
 	// Newest-first: index 4, 3, 2.
 	for position, expectedIndex := range []int{4, 3, 2} {
 		expectedTime := baseTime.Add(time.Duration(expectedIndex) * time.Second)
-		if !events[position].Timestamp.Equal(expectedTime) {
-			t.Fatalf("position %d: expected timestamp %v, got %v", position, expectedTime, events[position].Timestamp)
-		}
-		if events[position].ID == "" {
-			t.Fatalf("position %d: expected generated ID", position)
-		}
-		if strings.Contains(events[position].Detail, "bvd_tok_") {
-			t.Fatalf("position %d: detail was not sanitized: %q", position, events[position].Detail)
-		}
+		assert.True(t, events[position].Timestamp.Equal(expectedTime), "position %d: expected timestamp %v, got %v", position, expectedTime, events[position].Timestamp)
+		assert.NotEmpty(t, events[position].ID)
+		assert.NotContains(t, events[position].Detail, "bvd_tok_")
 	}
 }
 
@@ -198,51 +174,33 @@ func TestFlushArchiveAndQueryMergeDeduplication(t *testing.T) {
 	})
 
 	buffered, lastFlush := logger.Stats()
-	if buffered != 3 || lastFlush != nil {
-		t.Fatalf("before flush: expected buffered=3 lastFlush=nil, got buffered=%d lastFlush=%v", buffered, lastFlush)
-	}
+	assert.Equal(t, 3, buffered)
+	assert.Nil(t, lastFlush)
 
-	if err := logger.Flush(context.Background()); err != nil {
-		t.Fatalf("Flush failed: %v", err)
-	}
+	require.NoError(t, logger.Flush(context.Background()))
 
 	buffered, lastFlush = logger.Stats()
-	if buffered != 0 || lastFlush == nil {
-		t.Fatalf("after flush: expected buffered=0 lastFlush!=nil, got buffered=%d lastFlush=%v", buffered, lastFlush)
-	}
+	assert.Equal(t, 0, buffered)
+	assert.NotNil(t, lastFlush)
 
 	// Two UTC days -> two archived objects matching audit/YYYY/MM/DD/<compact>-<hex>.jsonl.zst.
 	keys, err := store.ListKeys(context.Background(), "audit/")
-	if err != nil {
-		t.Fatalf("ListKeys failed: %v", err)
-	}
-	if len(keys) != 2 {
-		t.Fatalf("expected 2 daily archive objects, got %d: %v", len(keys), keys)
-	}
+	require.NoError(t, err)
+	require.Len(t, keys, 2)
 	keyPattern := regexp.MustCompile(`^audit/\d{4}/\d{2}/\d{2}/\d{8}T\d{6}Z-[0-9a-f]{12}\.jsonl\.zst$`)
 	for _, key := range keys {
-		if !keyPattern.MatchString(key) {
-			t.Fatalf("archive key %q does not match expected format", key)
-		}
-		if store.contentTypes[key] != auditContentType {
-			t.Fatalf("archive key %q content type = %q, want %q", key, store.contentTypes[key], auditContentType)
-		}
+		assert.Regexp(t, keyPattern, key)
+		assert.Equal(t, auditContentType, store.contentTypes[key])
 	}
 
 	// Ring only holds evt-2 & evt-3 (ringSize=2), while store holds evt-1, evt-2, evt-3.
 	// Query must merge ring + archive and deduplicate evt-2 & evt-3.
 	events, err := logger.Query(context.Background(), model.AuditFilter{})
-	if err != nil {
-		t.Fatalf("Query failed: %v", err)
-	}
-	if len(events) != 3 {
-		t.Fatalf("expected 3 deduplicated events, got %d", len(events))
-	}
+	require.NoError(t, err)
+	require.Len(t, events, 3)
 	wantOrder := []string{"evt-3", "evt-2", "evt-1"}
 	for index, wantID := range wantOrder {
-		if events[index].ID != wantID {
-			t.Fatalf("index %d: got ID %q, want %q", index, events[index].ID, wantID)
-		}
+		assert.Equal(t, wantID, events[index].ID)
 	}
 
 	// Simulate server restart: fresh logger with empty ring reading solely from archived batches.
@@ -251,12 +209,8 @@ func TestFlushArchiveAndQueryMergeDeduplication(t *testing.T) {
 		Since: dayOne.Add(-time.Hour),
 		Until: dayTwo.Add(2 * time.Minute),
 	})
-	if err != nil {
-		t.Fatalf("restarted Query failed: %v", err)
-	}
-	if len(archivedEvents) != 3 {
-		t.Fatalf("expected 3 events after restart, got %d", len(archivedEvents))
-	}
+	require.NoError(t, err)
+	assert.Len(t, archivedEvents, 3)
 }
 
 func TestQueryFiltersSortingAndLimits(t *testing.T) {
@@ -293,9 +247,7 @@ func TestQueryFiltersSortingAndLimits(t *testing.T) {
 		Action:    "secret.delete",
 		Outcome:   "allow",
 	})
-	if err := logger.Flush(context.Background()); err != nil {
-		t.Fatalf("Flush failed: %v", err)
-	}
+	require.NoError(t, logger.Flush(context.Background()))
 
 	// Filter by ActorName, Project, Outcome.
 	byActorName, err := logger.Query(context.Background(), model.AuditFilter{
@@ -303,36 +255,28 @@ func TestQueryFiltersSortingAndLimits(t *testing.T) {
 		Project: "uzirctl",
 		Outcome: "allow",
 	})
-	if err != nil {
-		t.Fatalf("Query by actor name failed: %v", err)
-	}
-	if len(byActorName) != 2 || byActorName[0].ID != "c" || byActorName[1].ID != "a" {
-		t.Fatalf("unexpected actor name results: %+v", byActorName)
-	}
+	require.NoError(t, err)
+	require.Len(t, byActorName, 2)
+	assert.Equal(t, "c", byActorName[0].ID)
+	assert.Equal(t, "a", byActorName[1].ID)
 
 	// Filter by ActorID and Action.
 	byActorID, err := logger.Query(context.Background(), model.AuditFilter{
 		Actor:  "id-2",
 		Action: "secret.write",
 	})
-	if err != nil {
-		t.Fatalf("Query by actor ID failed: %v", err)
-	}
-	if len(byActorID) != 1 || byActorID[0].ID != "b" {
-		t.Fatalf("unexpected actor ID results: %+v", byActorID)
-	}
+	require.NoError(t, err)
+	require.Len(t, byActorID, 1)
+	assert.Equal(t, "b", byActorID[0].ID)
 
 	// Filter by Since and Until bounds.
 	windowed, err := logger.Query(context.Background(), model.AuditFilter{
 		Since: baseTime.Add(30 * time.Second),
 		Until: baseTime.Add(90 * time.Second),
 	})
-	if err != nil {
-		t.Fatalf("windowed Query failed: %v", err)
-	}
-	if len(windowed) != 1 || windowed[0].ID != "b" {
-		t.Fatalf("unexpected windowed results: %+v", windowed)
-	}
+	require.NoError(t, err)
+	require.Len(t, windowed, 1)
+	assert.Equal(t, "b", windowed[0].ID)
 
 	// Default limit (100) and max limit (1000).
 	bulkLogger := NewLogger(nil, 1200, time.Hour, 5000)
@@ -346,28 +290,16 @@ func TestQueryFiltersSortingAndLimits(t *testing.T) {
 	}
 
 	defaultLimited, err := bulkLogger.Query(context.Background(), model.AuditFilter{})
-	if err != nil {
-		t.Fatalf("default limit Query failed: %v", err)
-	}
-	if len(defaultLimited) != 100 {
-		t.Fatalf("expected default limit 100, got %d", len(defaultLimited))
-	}
+	require.NoError(t, err)
+	assert.Len(t, defaultLimited, 100)
 
 	maxLimited, err := bulkLogger.Query(context.Background(), model.AuditFilter{Limit: 5000})
-	if err != nil {
-		t.Fatalf("max limit Query failed: %v", err)
-	}
-	if len(maxLimited) != 1000 {
-		t.Fatalf("expected max limit 1000, got %d", len(maxLimited))
-	}
+	require.NoError(t, err)
+	assert.Len(t, maxLimited, 1000)
 
 	customLimited, err := bulkLogger.Query(context.Background(), model.AuditFilter{Limit: 7})
-	if err != nil {
-		t.Fatalf("custom limit Query failed: %v", err)
-	}
-	if len(customLimited) != 7 {
-		t.Fatalf("expected custom limit 7, got %d", len(customLimited))
-	}
+	require.NoError(t, err)
+	assert.Len(t, customLimited, 7)
 }
 
 func TestBackgroundStartBatchThresholdAndClose(t *testing.T) {
@@ -386,16 +318,9 @@ func TestBackgroundStartBatchThresholdAndClose(t *testing.T) {
 		})
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if store.count() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if store.count() == 0 {
-		t.Fatalf("expected async batch flush to write archive when threshold was reached")
-	}
+	require.Eventually(t, func() bool {
+		return store.count() > 0
+	}, 2*time.Second, 10*time.Millisecond, "expected async batch flush to write archive when threshold was reached")
 
 	// Record one more event below threshold and ensure Close flushes it cleanly.
 	logger.Record(model.AuditEvent{
@@ -404,22 +329,14 @@ func TestBackgroundStartBatchThresholdAndClose(t *testing.T) {
 		Outcome: "allow",
 	})
 
-	if err := logger.Close(context.Background()); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
+	require.NoError(t, logger.Close(context.Background()))
 	// Repeated Close should be idempotent.
-	if err := logger.Close(context.Background()); err != nil {
-		t.Fatalf("second Close failed: %v", err)
-	}
+	require.NoError(t, logger.Close(context.Background()))
 
 	reloaded := NewLogger(store, 10, time.Hour, 10)
 	events, err := reloaded.Query(context.Background(), model.AuditFilter{})
-	if err != nil {
-		t.Fatalf("Query after Close failed: %v", err)
-	}
-	if len(events) != 4 {
-		t.Fatalf("expected all 4 events archived after Close, got %d", len(events))
-	}
+	require.NoError(t, err)
+	assert.Len(t, events, 4)
 }
 
 func TestFlushFailureRequeuesPendingEvents(t *testing.T) {
@@ -432,27 +349,18 @@ func TestFlushFailureRequeuesPendingEvents(t *testing.T) {
 	logger.Record(model.AuditEvent{ID: "retry-1", Action: "secret.write", Outcome: "allow"})
 	logger.Record(model.AuditEvent{ID: "retry-2", Action: "secret.write", Outcome: "allow"})
 
-	if err := logger.Flush(context.Background()); err == nil {
-		t.Fatalf("expected Flush error when store.Put fails")
-	}
+	require.Error(t, logger.Flush(context.Background()))
 
 	buffered, lastFlush := logger.Stats()
-	if buffered != 2 {
-		t.Fatalf("expected 2 events re-queued after failed Flush, got %d", buffered)
-	}
-	if lastFlush != nil {
-		t.Fatalf("expected nil lastFlush after failed Flush")
-	}
+	assert.Equal(t, 2, buffered)
+	assert.Nil(t, lastFlush)
 
 	store.setPutError(nil)
-	if err := logger.Flush(context.Background()); err != nil {
-		t.Fatalf("second Flush failed: %v", err)
-	}
+	require.NoError(t, logger.Flush(context.Background()))
 
 	buffered, lastFlush = logger.Stats()
-	if buffered != 0 || lastFlush == nil {
-		t.Fatalf("expected buffered=0 and non-nil lastFlush after recovery, got buffered=%d lastFlush=%v", buffered, lastFlush)
-	}
+	assert.Equal(t, 0, buffered)
+	assert.NotNil(t, lastFlush)
 }
 
 func TestConcurrentRecordFlushQuery(t *testing.T) {
@@ -485,16 +393,10 @@ func TestConcurrentRecordFlushQuery(t *testing.T) {
 	}
 	workers.Wait()
 
-	if err := logger.Close(context.Background()); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
+	require.NoError(t, logger.Close(context.Background()))
 
 	reloaded := NewLogger(store, 10, time.Hour, 10)
 	events, err := reloaded.Query(context.Background(), model.AuditFilter{Limit: 200})
-	if err != nil {
-		t.Fatalf("Query failed: %v", err)
-	}
-	if len(events) != 100 {
-		t.Fatalf("expected 100 archived events from concurrent writers, got %d", len(events))
-	}
+	require.NoError(t, err)
+	assert.Len(t, events, 100)
 }

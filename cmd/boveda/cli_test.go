@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/internal/crypto"
 	"github.com/cafecito-games/boveda/internal/importer"
@@ -57,9 +60,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 
 	kekBytes, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatalf("generate test KEK: %v", err)
-	}
+	require.NoError(t, err, "generate test KEK")
 	bootstrapToken := "bvd_adm_test_bootstrap_token_1234567890"
 
 	cfg := config.Config{
@@ -95,15 +96,13 @@ func newTestHarness(t *testing.T) *testHarness {
 		Store:   store,
 		Version: "test-v1",
 	})
-	if err != nil {
-		t.Fatalf("open vault: %v", err)
-	}
+	require.NoError(t, err, "open vault")
+	t.Cleanup(func() {
+		_ = vaultEngine.Close(context.Background())
+	})
 
 	srv, err := server.New(vaultEngine, cfg, nil)
-	if err != nil {
-		_ = vaultEngine.Close(context.Background())
-		t.Fatalf("create server: %v", err)
-	}
+	require.NoError(t, err, "create server")
 
 	adminServer := httptest.NewServer(srv.AdminHandler())
 	workloadServer := httptest.NewServer(srv.WorkloadHandler())
@@ -111,7 +110,6 @@ func newTestHarness(t *testing.T) *testHarness {
 	t.Cleanup(func() {
 		workloadServer.Close()
 		adminServer.Close()
-		_ = vaultEngine.Close(context.Background())
 	})
 
 	return &testHarness{
@@ -139,9 +137,7 @@ func (h *testHarness) runAdmin(stdin string, args ...string) (int, string, strin
 func (h *testHarness) mustAdmin(stdin string, args ...string) string {
 	h.t.Helper()
 	code, stdout, stderr := h.runAdmin(stdin, args...)
-	if code != exitCodeOK {
-		h.t.Fatalf("command %v failed with exit=%d\nstdout:\n%s\nstderr:\n%s", args, code, stdout, stderr)
-	}
+	require.Equal(h.t, exitCodeOK, code, "command %v failed\nstdout:\n%s\nstderr:\n%s", args, stdout, stderr)
 	return stdout
 }
 
@@ -149,40 +145,23 @@ func TestVersionAndDescribeJSON(t *testing.T) {
 	harness := newTestHarness(t)
 
 	code, stdout, stderr := harness.run("", "version", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("version --json exit=%d stderr=%s", code, stderr)
-	}
-	if stderr != "" {
-		t.Fatalf("expected empty stderr for version --json, got %q", stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Empty(t, stderr)
 	var versionOut versionPayload
-	if err := json.Unmarshal([]byte(stdout), &versionOut); err != nil {
-		t.Fatalf("decode version json: %v\n%s", err, stdout)
-	}
-	if versionOut.Version == "" || versionOut.GoVersion == "" {
-		t.Fatalf("unexpected version payload: %+v", versionOut)
-	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &versionOut), "stdout:\n%s", stdout)
+	assert.NotEmpty(t, versionOut.Version)
+	assert.NotEmpty(t, versionOut.GoVersion)
 
 	code, stdout, stderr = harness.run("", "describe", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("describe --json exit=%d stderr=%s", code, stderr)
-	}
-	if stderr != "" {
-		t.Fatalf("expected empty stderr for describe --json, got %q", stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Empty(t, stderr)
 	var schema describeSchema
-	if err := json.Unmarshal([]byte(stdout), &schema); err != nil {
-		t.Fatalf("decode describe json: %v\n%s", err, stdout)
-	}
-	if schema.Name != "boveda" {
-		t.Fatalf("expected schema.name=boveda, got %q", schema.Name)
-	}
-	if schema.ExitCodes["unauthorized"] != exitCodeAuth || schema.ExitCodes["not_found"] != exitCodeNotFound {
-		t.Fatalf("unexpected exit codes: %+v", schema.ExitCodes)
-	}
-	if len(schema.Commands) < 10 || len(schema.GlobalFlags) < 5 {
-		t.Fatalf("incomplete describe schema: commands=%d global_flags=%d", len(schema.Commands), len(schema.GlobalFlags))
-	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &schema), "stdout:\n%s", stdout)
+	assert.Equal(t, "boveda", schema.Name)
+	assert.Equal(t, exitCodeAuth, schema.ExitCodes["unauthorized"])
+	assert.Equal(t, exitCodeNotFound, schema.ExitCodes["not_found"])
+	assert.GreaterOrEqual(t, len(schema.Commands), 10)
+	assert.GreaterOrEqual(t, len(schema.GlobalFlags), 5)
 }
 
 func TestInitCommandCreatesMasterKeyAndValidConfig(t *testing.T) {
@@ -197,40 +176,27 @@ func TestInitCommandCreatesMasterKeyAndValidConfig(t *testing.T) {
 		"--driver", "file",
 		"--json",
 	)
-	if code != exitCodeOK {
-		t.Fatalf("init exit=%d stderr=%s", code, stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 
 	var result initResult
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("decode init json: %v\n%s", err, stdout)
-	}
-	if !strings.HasPrefix(result.BootstrapAdminToken, "bvd_adm_") {
-		t.Fatalf("unexpected bootstrap token %q", result.BootstrapAdminToken)
-	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout:\n%s", stdout)
+	assert.True(t, strings.HasPrefix(result.BootstrapAdminToken, "bvd_adm_"), "unexpected bootstrap token %q", result.BootstrapAdminToken)
 
 	kekInfo, err := os.Stat(result.KEKFile)
-	if err != nil {
-		t.Fatalf("stat master.kek: %v", err)
-	}
-	if runtime.GOOS != "windows" && kekInfo.Mode().Perm() != 0o400 {
-		t.Fatalf("expected master.kek mode 0400, got %04o", kekInfo.Mode().Perm())
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o400), kekInfo.Mode().Perm())
 	}
 
 	loadedConfig, err := config.Load(result.ConfigFile)
-	if err != nil {
-		t.Fatalf("config.Load on generated boveda.yaml failed: %v", err)
-	}
+	require.NoError(t, err)
 	kekBytes, err := loadedConfig.ResolveKEK()
-	if err != nil || len(kekBytes) != crypto.KeySize {
-		t.Fatalf("ResolveKEK failed: len=%d err=%v", len(kekBytes), err)
-	}
+	require.NoError(t, err)
+	assert.Len(t, kekBytes, crypto.KeySize)
 
 	// Refuses to overwrite without --force.
 	code, _, _ = harness.run("", "init", "--dir", initDir, "--driver", "file")
-	if code != exitCodeFailure {
-		t.Fatalf("expected failure when overwriting without --force, got exit=%d", code)
-	}
+	assert.Equal(t, exitCodeFailure, code)
 }
 
 func TestProjectFolderAndSecretLifecycle(t *testing.T) {
@@ -239,12 +205,8 @@ func TestProjectFolderAndSecretLifecycle(t *testing.T) {
 	// Create project and folder.
 	projectOut := harness.mustAdmin("", "project", "create", "uzirctl", "--display-name", "Uzir Infra", "--env", "prod,dev", "--json")
 	var project client.Project
-	if err := json.Unmarshal([]byte(projectOut), &project); err != nil {
-		t.Fatalf("decode project json: %v", err)
-	}
-	if project.Slug != "uzirctl" {
-		t.Fatalf("unexpected project slug: %+v", project)
-	}
+	require.NoError(t, json.Unmarshal([]byte(projectOut), &project))
+	assert.Equal(t, "uzirctl", project.Slug)
 
 	harness.mustAdmin("", "folder", "create", "--project", "uzirctl", "--env", "prod", "/deploy", "--json")
 
@@ -258,9 +220,7 @@ func TestProjectFolderAndSecretLifecycle(t *testing.T) {
 	// Binary --from-file exact bytes.
 	binaryPayload := []byte{0x00, 0x01, 0x02, 0xff, 0xfe, '\n', 'B', 'I', 'N', 0x00}
 	binarySource := filepath.Join(t.TempDir(), "payload.bin")
-	if err := os.WriteFile(binarySource, binaryPayload, 0o600); err != nil {
-		t.Fatalf("write binary source: %v", err)
-	}
+	require.NoError(t, os.WriteFile(binarySource, binaryPayload, 0o600))
 	harness.mustAdmin("", "secret", "set", "--project", "uzirctl", "--env", "prod", "--path", "/keys", "--from-file", binarySource, "RAW_BIN", "--json")
 
 	// --base64 encodes exact raw bytes without newline truncation.
@@ -268,76 +228,55 @@ func TestProjectFolderAndSecretLifecycle(t *testing.T) {
 
 	// Verify secret list --json omits secret values by default!
 	listOut := harness.mustAdmin("", "secret", "list", "--project", "uzirctl", "--env", "prod", "--path", "/deploy", "--json")
-	if strings.Contains(listOut, "trimmed-v2") || strings.Contains(listOut, "secret-value-with-spaces") {
-		t.Fatalf("secret list leaked values without --reveal:\n%s", listOut)
-	}
+	assert.NotContains(t, listOut, "trimmed-v2")
+	assert.NotContains(t, listOut, "secret-value-with-spaces")
 	var listed client.ListSecretsResponse
-	if err := json.Unmarshal([]byte(listOut), &listed); err != nil {
-		t.Fatalf("decode list secrets: %v", err)
-	}
-	if len(listed.Secrets) != 1 || listed.Secrets[0].Value != "" || listed.Secrets[0].HasValue {
-		t.Fatalf("unexpected listed secret metadata: %+v", listed.Secrets)
-	}
+	require.NoError(t, json.Unmarshal([]byte(listOut), &listed))
+	require.Len(t, listed.Secrets, 1)
+	assert.Empty(t, listed.Secrets[0].Value)
+	assert.False(t, listed.Secrets[0].HasValue)
 
 	// Verify secret get --out-file writes exact binary bytes with 0600 and never prints secret to stdout.
 	outDir := t.TempDir()
 	binaryOut := filepath.Join(outDir, "restored.bin")
 	getOut := harness.mustAdmin("", "secret", "get", "--project", "uzirctl", "--env", "prod", "--path", "/keys", "--out-file", binaryOut, "--mode", "0600", "RAW_BIN", "--json")
-	if strings.Contains(getOut, base64.StdEncoding.EncodeToString(binaryPayload)) {
-		t.Fatalf("secret get --out-file leaked secret value to stdout:\n%s", getOut)
-	}
+	assert.NotContains(t, getOut, base64.StdEncoding.EncodeToString(binaryPayload))
 	gotBinary, err := os.ReadFile(binaryOut)
-	if err != nil {
-		t.Fatalf("read restored binary: %v", err)
-	}
-	if !bytes.Equal(gotBinary, binaryPayload) {
-		t.Fatalf("binary mismatch: got %x want %x", gotBinary, binaryPayload)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, binaryPayload, gotBinary)
 	outInfo, err := os.Stat(binaryOut)
-	if err != nil {
-		t.Fatalf("stat output file: %v", err)
-	}
-	if runtime.GOOS != "windows" && outInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("expected mode 0600, got %04o", outInfo.Mode().Perm())
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), outInfo.Mode().Perm())
 	}
 
 	// Verify --base64 stored exact standard base64 string.
 	b64Raw := harness.mustAdmin("", "secret", "get", "--project", "uzirctl", "--env", "prod", "--path", "/keys", "--raw", "B64_BIN")
 	wantB64 := base64.StdEncoding.EncodeToString(binaryPayload)
-	if b64Raw != wantB64 {
-		t.Fatalf("--base64 mismatch: got %q want %q", b64Raw, wantB64)
-	}
+	assert.Equal(t, wantB64, b64Raw)
 
 	// Verify git-tracked refusal for --out-file.
 	gitDir := t.TempDir()
 	trackedFile := filepath.Join(gitDir, "tracked.txt")
-	if err := os.WriteFile(trackedFile, []byte("original"), 0o600); err != nil {
-		t.Fatalf("write tracked file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(trackedFile, []byte("original"), 0o600))
 	if err := exec.Command("git", "-C", gitDir, "init", "-q").Run(); err == nil {
 		if err := exec.Command("git", "-C", gitDir, "add", "tracked.txt").Run(); err == nil {
 			code, _, stderr := harness.runAdmin("", "secret", "get", "--project", "uzirctl", "--env", "prod", "--path", "/deploy", "--out-file", trackedFile, "EXACT_KEY")
-			if code == exitCodeOK || !strings.Contains(stderr, "tracked by git") {
-				t.Fatalf("expected git-tracked refusal, got exit=%d stderr=%q", code, stderr)
-			}
+			assert.NotEqual(t, exitCodeOK, code)
+			assert.Contains(t, stderr, "tracked by git")
 		}
 	}
 
 	// Verify secret versions & rollback to v1 restores exact bytes including trailing spaces and newline.
 	versionsOut := harness.mustAdmin("", "secret", "versions", "--project", "uzirctl", "--env", "prod", "--path", "/deploy", "EXACT_KEY", "--json")
 	var versionsResp client.ListSecretVersionsResponse
-	if err := json.Unmarshal([]byte(versionsOut), &versionsResp); err != nil {
-		t.Fatalf("decode versions: %v", err)
-	}
-	if versionsResp.CurrentVersion != 2 || len(versionsResp.Versions) != 2 {
-		t.Fatalf("unexpected versions response: %+v", versionsResp)
-	}
+	require.NoError(t, json.Unmarshal([]byte(versionsOut), &versionsResp))
+	assert.Equal(t, 2, versionsResp.CurrentVersion)
+	assert.Len(t, versionsResp.Versions, 2)
 
 	harness.mustAdmin("", "secret", "rollback", "--project", "uzirctl", "--env", "prod", "--path", "/deploy", "--to", "1", "--notes", "restore v1", "EXACT_KEY", "--json")
 	rolledBack := harness.mustAdmin("", "secret", "get", "--project", "uzirctl", "--env", "prod", "--path", "/deploy", "--raw", "EXACT_KEY")
-	if rolledBack != exactText {
-		t.Fatalf("rollback value mismatch: got %q want %q", rolledBack, exactText)
-	}
+	assert.Equal(t, exactText, rolledBack)
 }
 
 func TestIdentityOIDCPolicyUniversalAuthAndProfiles(t *testing.T) {
@@ -376,21 +315,14 @@ policies:
 `
 	applyOut1 := harness.mustAdmin(manifest, "identity", "apply", "-f", "-", "--json")
 	var applyResult1 applyIdentityResult
-	if err := json.Unmarshal([]byte(applyOut1), &applyResult1); err != nil {
-		t.Fatalf("decode apply result: %v", err)
-	}
-	if applyResult1.Action != "created" || applyResult1.Identity.ID != "uzir-ci" {
-		t.Fatalf("unexpected first apply result: %+v", applyResult1)
-	}
+	require.NoError(t, json.Unmarshal([]byte(applyOut1), &applyResult1))
+	assert.Equal(t, "created", applyResult1.Action)
+	assert.Equal(t, "uzir-ci", applyResult1.Identity.ID)
 
 	applyOut2 := harness.mustAdmin(manifest, "identity", "apply", "-f", "-", "--json")
 	var applyResult2 applyIdentityResult
-	if err := json.Unmarshal([]byte(applyOut2), &applyResult2); err != nil {
-		t.Fatalf("decode second apply result: %v", err)
-	}
-	if applyResult2.Action != "updated" {
-		t.Fatalf("expected second apply to update, got %+v", applyResult2)
-	}
+	require.NoError(t, json.Unmarshal([]byte(applyOut2), &applyResult2))
+	assert.Equal(t, "updated", applyResult2.Action)
 
 	// Preset create-github-oidc.
 	ghOut := harness.mustAdmin(
@@ -403,12 +335,9 @@ policies:
 		"--json",
 	)
 	var ghResult githubOIDCCreateResult
-	if err := json.Unmarshal([]byte(ghOut), &ghResult); err != nil {
-		t.Fatalf("decode create-github-oidc: %v", err)
-	}
-	if ghResult.Identity.ID != "release-ci" || !strings.Contains(ghResult.Snippet, "id-token: write") {
-		t.Fatalf("unexpected create-github-oidc result: %+v", ghResult)
-	}
+	require.NoError(t, json.Unmarshal([]byte(ghOut), &ghResult))
+	assert.Equal(t, "release-ci", ghResult.Identity.ID)
+	assert.Contains(t, ghResult.Snippet, "id-token: write")
 
 	// OIDC simulation: PASS and FAIL.
 	passOut := harness.mustAdmin(
@@ -420,12 +349,8 @@ policies:
 		"--json",
 	)
 	var passSim client.OIDCSimulateResponse
-	if err := json.Unmarshal([]byte(passOut), &passSim); err != nil {
-		t.Fatalf("decode oidc test pass: %v", err)
-	}
-	if !passSim.Allowed {
-		t.Fatalf("expected OIDC simulation to pass, got %+v", passSim)
-	}
+	require.NoError(t, json.Unmarshal([]byte(passOut), &passSim))
+	assert.True(t, passSim.Allowed)
 
 	failOut := harness.mustAdmin(
 		"",
@@ -435,12 +360,8 @@ policies:
 		"--json",
 	)
 	var failSim client.OIDCSimulateResponse
-	if err := json.Unmarshal([]byte(failOut), &failSim); err != nil {
-		t.Fatalf("decode oidc test fail: %v", err)
-	}
-	if failSim.Allowed {
-		t.Fatalf("expected OIDC simulation to fail, got %+v", failSim)
-	}
+	require.NoError(t, json.Unmarshal([]byte(failOut), &failSim))
+	assert.False(t, failSim.Allowed)
 
 	// Policy check: ALLOW /deploy/token, DENY /uziredit/signing_key.
 	allowCheckOut := harness.mustAdmin(
@@ -455,12 +376,8 @@ policies:
 		"--json",
 	)
 	var allowCheck client.PolicyCheckResponse
-	if err := json.Unmarshal([]byte(allowCheckOut), &allowCheck); err != nil {
-		t.Fatalf("decode policy check allow: %v", err)
-	}
-	if !allowCheck.Allowed {
-		t.Fatalf("expected /deploy/token read to be allowed: %+v", allowCheck)
-	}
+	require.NoError(t, json.Unmarshal([]byte(allowCheckOut), &allowCheck))
+	assert.True(t, allowCheck.Allowed)
 
 	denyCheckOut := harness.mustAdmin(
 		"",
@@ -474,18 +391,13 @@ policies:
 		"--json",
 	)
 	var denyCheck client.PolicyCheckResponse
-	if err := json.Unmarshal([]byte(denyCheckOut), &denyCheck); err != nil {
-		t.Fatalf("decode policy check deny: %v", err)
-	}
-	if denyCheck.Allowed {
-		t.Fatalf("expected /uziredit/signing_key read to be denied: %+v", denyCheck)
-	}
+	require.NoError(t, json.Unmarshal([]byte(denyCheckOut), &denyCheck))
+	assert.False(t, denyCheck.Allowed)
 
 	// Snippet generation.
 	snippetOut := harness.mustAdmin("", "identity", "snippet", "uzir-ci", "--format", "github-actions-curl")
-	if !strings.Contains(snippetOut, "/v1/auth/oidc/login") || !strings.Contains(snippetOut, "uzir-ci") {
-		t.Fatalf("unexpected curl snippet:\n%s", snippetOut)
-	}
+	assert.Contains(t, snippetOut, "/v1/auth/oidc/login")
+	assert.Contains(t, snippetOut, "uzir-ci")
 
 	// Universal Auth identity + secret create + auth login --universal --raw + auth whoami --json.
 	harness.mustAdmin(
@@ -499,9 +411,7 @@ policies:
 	)
 	secretOut := harness.mustAdmin("", "identity", "secret", "create", "agent-box", "--description", "ci test", "--expires-in", "24h", "--json")
 	var minted client.CreateClientSecretResponse
-	if err := json.Unmarshal([]byte(secretOut), &minted); err != nil {
-		t.Fatalf("decode client secret: %v", err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(secretOut), &minted))
 
 	code, rawTokenOut, stderr := harness.run(
 		"",
@@ -512,38 +422,23 @@ policies:
 		"--client-secret", minted.ClientSecret,
 		"--raw",
 	)
-	if code != exitCodeOK {
-		t.Fatalf("auth login --raw exit=%d stderr=%s", code, stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	accessToken := strings.TrimSpace(rawTokenOut)
-	if !strings.HasPrefix(accessToken, "bvd_tok_") {
-		t.Fatalf("unexpected raw token %q", accessToken)
-	}
+	assert.True(t, strings.HasPrefix(accessToken, "bvd_tok_"), "unexpected raw token %q", accessToken)
 
 	code, whoamiOut, stderr := harness.run("", "--url", harness.workloadURL, "--token", accessToken, "auth", "whoami", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("auth whoami exit=%d stderr=%s", code, stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	var whoami client.WhoAmIResponse
-	if err := json.Unmarshal([]byte(whoamiOut), &whoami); err != nil {
-		t.Fatalf("decode whoami: %v", err)
-	}
-	if whoami.IdentityID != "agent-box" || whoami.Listener != client.ListenerWorkload {
-		t.Fatalf("unexpected whoami response: %+v", whoami)
-	}
+	require.NoError(t, json.Unmarshal([]byte(whoamiOut), &whoami))
+	assert.Equal(t, "agent-box", whoami.IdentityID)
+	assert.Equal(t, client.ListenerWorkload, whoami.Listener)
 
 	// Profile set + use + precedence test (profile works without explicit --url/--token).
 	code, _, stderr = harness.run("", "auth", "profile", "set", "box", "--url", harness.workloadURL, "--token", accessToken, "--default")
-	if code != exitCodeOK {
-		t.Fatalf("profile set exit=%d stderr=%s", code, stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	code, profileWhoAmI, stderr := harness.run("", "auth", "whoami", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("whoami via default profile exit=%d stderr=%s", code, stderr)
-	}
-	if !strings.Contains(profileWhoAmI, `"agent-box"`) {
-		t.Fatalf("expected profile whoami to return agent-box, got:\n%s", profileWhoAmI)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, profileWhoAmI, `"agent-box"`)
 
 	// Broker agent --once writes token sink atomically.
 	agentDir := t.TempDir()
@@ -553,30 +448,19 @@ policies:
 		"client_id: " + minted.ClientID + "\n" +
 		"client_secret: " + minted.ClientSecret + "\n" +
 		"sink_path: " + sinkPath + "\n"
-	if err := os.WriteFile(agentConfigPath, []byte(agentYAML), 0o600); err != nil {
-		t.Fatalf("write agent.yaml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(agentConfigPath, []byte(agentYAML), 0o600))
 	code, agentOut, stderr := harness.run("", "agent", "--config", agentConfigPath, "--once", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("agent --once exit=%d stderr=%s", code, stderr)
-	}
-	if !strings.Contains(agentOut, `"agent-box"`) {
-		t.Fatalf("unexpected agent --once output: %s", agentOut)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, agentOut, `"agent-box"`)
 	sinkData, err := os.ReadFile(sinkPath)
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(sinkData)), "bvd_tok_") {
-		t.Fatalf("unexpected token sink content: %q err=%v", string(sinkData), err)
-	}
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(string(sinkData)), "bvd_tok_"), "unexpected token sink content: %q", string(sinkData))
 
 	// Revoke token and verify it is rejected with exit code 3.
 	code, _, stderr = harness.run("", "--url", harness.workloadURL, "--token", accessToken, "auth", "revoke", "--json")
-	if code != exitCodeOK {
-		t.Fatalf("auth revoke exit=%d stderr=%s", code, stderr)
-	}
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	code, _, _ = harness.run("", "--url", harness.workloadURL, "--token", accessToken, "auth", "whoami")
-	if code != exitCodeAuth {
-		t.Fatalf("expected exit code %d after revoke, got %d", exitCodeAuth, code)
-	}
+	assert.Equal(t, exitCodeAuth, code)
 }
 
 func TestExportAndRunCommands(t *testing.T) {
@@ -597,9 +481,7 @@ auth/base_url=https://stale.example.com
 [editor]
 theme=dark
 `
-	if err := os.WriteFile(cfgPath, []byte(initialLocal), 0o600); err != nil {
-		t.Fatalf("write initial cfg: %v", err)
-	}
+	require.NoError(t, os.WriteFile(cfgPath, []byte(initialLocal), 0o600))
 
 	exportMeta := harness.mustAdmin(
 		"",
@@ -615,14 +497,10 @@ theme=dark
 		"--mode", "0600",
 		"--json",
 	)
-	if strings.Contains(exportMeta, "https://auth.dev.uzir.net") {
-		t.Fatalf("export --out-file leaked secret value to stdout:\n%s", exportMeta)
-	}
+	assert.NotContains(t, exportMeta, "https://auth.dev.uzir.net")
 
 	mergedBytes, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatalf("read merged ini: %v", err)
-	}
+	require.NoError(t, err)
 	mergedText := string(mergedBytes)
 	for _, want := range []string{
 		"[uzir]",
@@ -632,36 +510,24 @@ theme=dark
 		"[editor]",
 		"theme=dark",
 	} {
-		if !strings.Contains(mergedText, want) {
-			t.Fatalf("merged INI missing %q:\n%s", want, mergedText)
-		}
+		assert.Contains(t, mergedText, want)
 	}
-	if strings.Contains(mergedText, "stale.example.com") {
-		t.Fatalf("stale key should have been overwritten:\n%s", mergedText)
-	}
+	assert.NotContains(t, mergedText, "stale.example.com")
 
 	// Export dotenv.
 	dotenvOut := harness.mustAdmin("", "export", "--project", "uzir-agents", "--env", "dev", "--path", "/client", "--format", "dotenv")
-	if !strings.Contains(dotenvOut, "AUTH__BASE_URL=https://auth.dev.uzir.net\n") ||
-		!strings.Contains(dotenvOut, "APP__GREETING=\"hello world\"\n") {
-		t.Fatalf("unexpected dotenv export:\n%s", dotenvOut)
-	}
+	assert.Contains(t, dotenvOut, "AUTH__BASE_URL=https://auth.dev.uzir.net\n")
+	assert.Contains(t, dotenvOut, "APP__GREETING=\"hello world\"\n")
 
 	// Export shell.
 	shellOut := harness.mustAdmin("", "export", "--project", "uzir-agents", "--env", "dev", "--path", "/client", "--format", "shell")
-	if !strings.Contains(shellOut, "export AUTH__BASE_URL='https://auth.dev.uzir.net'\n") {
-		t.Fatalf("unexpected shell export:\n%s", shellOut)
-	}
+	assert.Contains(t, shellOut, "export AUTH__BASE_URL='https://auth.dev.uzir.net'\n")
 
 	// Export JSON.
 	jsonOut := harness.mustAdmin("", "export", "--project", "uzir-agents", "--env", "dev", "--path", "/client", "--format", "json")
 	var exportedMap map[string]string
-	if err := json.Unmarshal([]byte(jsonOut), &exportedMap); err != nil {
-		t.Fatalf("decode export json: %v", err)
-	}
-	if exportedMap["AUTH__BASE_URL"] != "https://auth.dev.uzir.net" {
-		t.Fatalf("unexpected json export: %+v", exportedMap)
-	}
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &exportedMap))
+	assert.Equal(t, "https://auth.dev.uzir.net", exportedMap["AUTH__BASE_URL"])
 
 	// boveda run injects secrets into subprocess environment and propagates child exit code.
 	if runtime.GOOS != "windows" {
@@ -675,9 +541,7 @@ theme=dark
 			"--",
 			"sh", "-c", "printf '%s|%s' \"$BVD_AUTH__BASE_URL\" \"$BVD_APP__GREETING\"",
 		)
-		if runOut != "https://auth.dev.uzir.net|hello world" {
-			t.Fatalf("unexpected boveda run output: %q", runOut)
-		}
+		assert.Equal(t, "https://auth.dev.uzir.net|hello world", runOut)
 
 		exitCode, _, _ := harness.runAdmin(
 			"",
@@ -688,9 +552,7 @@ theme=dark
 			"--",
 			"sh", "-c", "exit 7",
 		)
-		if exitCode != 7 {
-			t.Fatalf("expected child exit code 7, got %d", exitCode)
-		}
+		assert.Equal(t, 7, exitCode)
 	}
 }
 
@@ -703,22 +565,16 @@ func TestAuditAdminBackupRestoreRekeyAndImport(t *testing.T) {
 	// Audit list.
 	auditOut := harness.mustAdmin("", "audit", "list", "--project", "ops", "--limit", "50", "--json")
 	var auditResp client.ListAuditResponse
-	if err := json.Unmarshal([]byte(auditOut), &auditResp); err != nil {
-		t.Fatalf("decode audit json: %v", err)
-	}
-	if len(auditResp.Events) == 0 {
-		t.Fatalf("expected at least one audit event for project ops")
-	}
+	require.NoError(t, json.Unmarshal([]byte(auditOut), &auditResp))
+	assert.NotEmpty(t, auditResp.Events)
 
 	// Admin status.
 	statusOut := harness.mustAdmin("", "admin", "status", "--json")
 	var status client.VaultStatusResponse
-	if err := json.Unmarshal([]byte(statusOut), &status); err != nil {
-		t.Fatalf("decode admin status: %v", err)
-	}
-	if status.ActiveKEKID != "kek-v1" || status.ProjectCount != 1 || status.SecretCount != 1 {
-		t.Fatalf("unexpected admin status: %+v", status)
-	}
+	require.NoError(t, json.Unmarshal([]byte(statusOut), &status))
+	assert.Equal(t, "kek-v1", status.ActiveKEKID)
+	assert.Equal(t, 1, status.ProjectCount)
+	assert.Equal(t, 1, status.SecretCount)
 
 	// Admin backup -> delete secret -> admin restore -> secret is back.
 	backupPath := filepath.Join(t.TempDir(), "vault.backup.enc")
@@ -726,31 +582,23 @@ func TestAuditAdminBackupRestoreRekeyAndImport(t *testing.T) {
 
 	harness.mustAdmin("", "secret", "delete", "--project", "ops", "--env", "prod", "--path", "/", "API_KEY", "--json")
 	code, _, _ := harness.runAdmin("", "secret", "get", "--project", "ops", "--env", "prod", "--path", "/", "API_KEY")
-	if code != exitCodeNotFound {
-		t.Fatalf("expected exit code %d after delete, got %d", exitCodeNotFound, code)
-	}
+	assert.Equal(t, exitCodeNotFound, code)
 
 	harness.mustAdmin("", "admin", "restore", "--from-file", backupPath, "--json")
 	restoredValue := harness.mustAdmin("", "secret", "get", "--project", "ops", "--env", "prod", "--path", "/", "--raw", "API_KEY")
-	if restoredValue != "precious-secret" {
-		t.Fatalf("expected restored secret %q, got %q", "precious-secret", restoredValue)
-	}
+	assert.Equal(t, "precious-secret", restoredValue)
 
 	// Admin rekey --generate --kek-id kek-v2 --rewrap-all.
 	rekeyOut := harness.mustAdmin("", "admin", "rekey", "--generate", "--kek-id", "kek-v2", "--rewrap-all", "--json")
 	var rekeyResp adminRekeyResult
-	if err := json.Unmarshal([]byte(rekeyOut), &rekeyResp); err != nil {
-		t.Fatalf("decode rekey json: %v", err)
-	}
-	if rekeyResp.PreviousKEKID != "kek-v1" || rekeyResp.ActiveKEKID != "kek-v2" || len(rekeyResp.GeneratedKEK) != 64 {
-		t.Fatalf("unexpected rekey response: %+v", rekeyResp)
-	}
+	require.NoError(t, json.Unmarshal([]byte(rekeyOut), &rekeyResp))
+	assert.Equal(t, "kek-v1", rekeyResp.PreviousKEKID)
+	assert.Equal(t, "kek-v2", rekeyResp.ActiveKEKID)
+	assert.Len(t, rekeyResp.GeneratedKEK, 64)
 
 	// Verify secret still decrypts cleanly after rekey + rewrap-all.
 	afterRekey := harness.mustAdmin("", "secret", "get", "--project", "ops", "--env", "prod", "--path", "/", "--raw", "API_KEY")
-	if afterRekey != "precious-secret" {
-		t.Fatalf("secret mismatch after rekey: got %q", afterRekey)
-	}
+	assert.Equal(t, "precious-secret", afterRekey)
 
 	// Infisical import end-to-end against mock Infisical API.
 	infisicalServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -786,16 +634,12 @@ func TestAuditAdminBackupRestoreRekeyAndImport(t *testing.T) {
 		"--json",
 	)
 	var report importer.ImportReport
-	if err := json.Unmarshal([]byte(importOut), &report); err != nil {
-		t.Fatalf("decode import report: %v", err)
-	}
-	if report.SecretsWritten != 1 || report.SecretsVerified != 1 {
-		t.Fatalf("unexpected import report: %+v", report)
-	}
+	require.NoError(t, json.Unmarshal([]byte(importOut), &report))
+	assert.Equal(t, 1, report.SecretsWritten)
+	assert.Equal(t, 1, report.SecretsVerified)
+
 	migratedVal := harness.mustAdmin("", "secret", "get", "--project", "migrated", "--env", "prod", "--path", "/deploy", "--raw", "TOKEN")
-	if migratedVal != "migrated-val " {
-		t.Fatalf("expected migrated exact value with trailing space, got %q", migratedVal)
-	}
+	assert.Equal(t, "migrated-val ", migratedVal)
 }
 
 func TestExitCodes(t *testing.T) {
@@ -803,37 +647,23 @@ func TestExitCodes(t *testing.T) {
 
 	// Exit code 0: success.
 	code, _, _ := harness.run("", "version")
-	if code != exitCodeOK {
-		t.Fatalf("expected exit 0, got %d", code)
-	}
+	assert.Equal(t, exitCodeOK, code)
 
 	// Exit code 2: usage/flag error.
 	code, _, _ = harness.run("", "secret", "get")
-	if code != exitCodeUsage {
-		t.Fatalf("expected exit 2 for missing args, got %d", code)
-	}
+	assert.Equal(t, exitCodeUsage, code)
 	code, _, _ = harness.run("", "--log-level", "invalid", "version")
-	if code != exitCodeUsage {
-		t.Fatalf("expected exit 2 for invalid log level, got %d", code)
-	}
+	assert.Equal(t, exitCodeUsage, code)
 
 	// Exit code 3: unauthorized / forbidden.
 	code, _, _ = harness.run("", "--url", harness.adminURL, "--token", "bad-token", "admin", "status")
-	if code != exitCodeAuth {
-		t.Fatalf("expected exit 3 for bad token, got %d", code)
-	}
+	assert.Equal(t, exitCodeAuth, code)
 	code, _, _ = harness.run("", "--url", harness.adminURL, "admin", "status")
-	if code != exitCodeAuth {
-		t.Fatalf("expected exit 3 for missing credentials, got %d", code)
-	}
+	assert.Equal(t, exitCodeAuth, code)
 
 	// Exit code 4: not found (both missing resource and admin route on workload listener).
 	code, _, _ = harness.runAdmin("", "project", "get", "does-not-exist")
-	if code != exitCodeNotFound {
-		t.Fatalf("expected exit 4 for missing project, got %d", code)
-	}
+	assert.Equal(t, exitCodeNotFound, code)
 	code, _, _ = harness.run("", "--url", harness.workloadURL, "--token", harness.bootstrapToken, "admin", "status")
-	if code != exitCodeNotFound {
-		t.Fatalf("expected exit 4 for admin route on workload listener, got %d", code)
-	}
+	assert.Equal(t, exitCodeNotFound, code)
 }

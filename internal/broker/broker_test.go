@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/cafecito-games/boveda/internal/broker"
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/pkg/client"
@@ -37,8 +40,9 @@ func TestBrokerRunOnceAtomicWriteAndPermissions(t *testing.T) {
 			return
 		}
 		var loginReq client.LoginUniversalRequest
-		if err := json.NewDecoder(request.Body).Decode(&loginReq); err != nil {
-			t.Fatalf("decode login request: %v", err)
+		if !assert.NoError(t, json.NewDecoder(request.Body).Decode(&loginReq), "decode login request") {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
 		}
 		if loginReq.ClientID != "agent-id" || loginReq.ClientSecret != "super-secret-value" {
 			writer.WriteHeader(http.StatusUnauthorized)
@@ -63,46 +67,28 @@ func TestBrokerRunOnceAtomicWriteAndPermissions(t *testing.T) {
 		SinkPath:     sinkPath,
 		SinkMode:     0o640,
 	}, logger, broker.WithHTTPClient(server.Client()))
-	if err != nil {
-		t.Fatalf("broker.New: %v", err)
-	}
+	require.NoError(t, err, "broker.New")
 
 	token, err := agentBroker.RunOnce(context.Background())
-	if err != nil {
-		t.Fatalf("RunOnce: %v", err)
-	}
-	if token.AccessToken != "bvd_tok_super_sensitive_token" {
-		t.Fatalf("unexpected token response: %+v", token)
-	}
+	require.NoError(t, err, "RunOnce")
+	assert.Equal(t, "bvd_tok_super_sensitive_token", token.AccessToken)
 
 	data, err := os.ReadFile(sinkPath)
-	if err != nil {
-		t.Fatalf("read sink file: %v", err)
-	}
-	if string(data) != "bvd_tok_super_sensitive_token" {
-		t.Fatalf("sink contents = %q, want %q", string(data), "bvd_tok_super_sensitive_token")
-	}
+	require.NoError(t, err, "read sink file")
+	assert.Equal(t, "bvd_tok_super_sensitive_token", string(data))
 
 	info, err := os.Stat(sinkPath)
-	if err != nil {
-		t.Fatalf("stat sink file: %v", err)
-	}
-	if got := info.Mode().Perm(); got != 0o640 {
-		t.Fatalf("sink mode = %04o, want 0640", got)
-	}
+	require.NoError(t, err, "stat sink file")
+	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
 
 	entries, err := os.ReadDir(filepath.Dir(sinkPath))
-	if err != nil {
-		t.Fatalf("readdir sink parent: %v", err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "agent-token" {
-		t.Fatalf("unexpected leftover files in sink directory: %v", entries)
-	}
+	require.NoError(t, err, "readdir sink parent")
+	require.Len(t, entries, 1)
+	assert.Equal(t, "agent-token", entries[0].Name())
 
 	logs := logBuffer.String()
-	if strings.Contains(logs, "bvd_tok_super_sensitive_token") || strings.Contains(logs, "super-secret-value") {
-		t.Fatalf("broker logs must never contain raw tokens or client secrets: %s", logs)
-	}
+	assert.NotContains(t, logs, "bvd_tok_super_sensitive_token", "broker logs must never contain raw tokens")
+	assert.NotContains(t, logs, "super-secret-value", "broker logs must never contain client secrets")
 }
 
 func TestBrokerRenewLoopAndReloginAfterMaxExpiresAt(t *testing.T) {
@@ -179,9 +165,7 @@ func TestBrokerRenewLoopAndReloginAfterMaxExpiresAt(t *testing.T) {
 		broker.WithClock(now),
 		broker.WithMinRefreshInterval(10*time.Millisecond),
 	)
-	if err != nil {
-		t.Fatalf("broker.New: %v", err)
-	}
+	require.NoError(t, err, "broker.New")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -194,7 +178,7 @@ func TestBrokerRenewLoopAndReloginAfterMaxExpiresAt(t *testing.T) {
 	select {
 	case <-reloggedIn:
 	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for renewal and MaxExpiresAt relogin (logins=%d renews=%d)", loginCount.Load(), renewCount.Load())
+		require.FailNowf(t, "timed out waiting for renewal and MaxExpiresAt relogin", "logins=%d renews=%d", loginCount.Load(), renewCount.Load())
 	}
 
 	deadline := time.Now().Add(time.Second)
@@ -208,23 +192,14 @@ func TestBrokerRenewLoopAndReloginAfterMaxExpiresAt(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-runDone; err != nil {
-		t.Fatalf("Run returned unexpected error on graceful shutdown: %v", err)
-	}
+	require.NoError(t, <-runDone, "Run returned unexpected error on graceful shutdown")
 
-	if renewCount.Load() < 1 {
-		t.Fatalf("expected at least 1 renew call before relogin, got %d", renewCount.Load())
-	}
-	if loginCount.Load() < 2 {
-		t.Fatalf("expected at least 2 login calls after MaxExpiresAt reached, got %d", loginCount.Load())
-	}
+	assert.GreaterOrEqual(t, renewCount.Load(), int32(1), "expected at least 1 renew call before relogin")
+	assert.GreaterOrEqual(t, loginCount.Load(), int32(2), "expected at least 2 login calls after MaxExpiresAt reached")
 
-	if err != nil {
-		t.Fatalf("read final sink: %v", err)
-	}
-	if !strings.HasPrefix(string(finalToken), "login-token-") || string(finalToken) == "login-token-1" {
-		t.Fatalf("final sink token = %q, expected fresh login-token-* after relogin", string(finalToken))
-	}
+	require.NoError(t, err, "read final sink")
+	assert.True(t, strings.HasPrefix(string(finalToken), "login-token-"), "final sink token = %q, expected fresh login-token-* after relogin", string(finalToken))
+	assert.NotEqual(t, "login-token-1", string(finalToken), "expected fresh token after relogin")
 }
 
 func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
@@ -282,9 +257,7 @@ func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
 		broker.WithMinRefreshInterval(10*time.Millisecond),
 		broker.WithRemoveSinkOnExit(true),
 	)
-	if err != nil {
-		t.Fatalf("broker.New: %v", err)
-	}
+	require.NoError(t, err, "broker.New")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -297,7 +270,7 @@ func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
 	select {
 	case <-fallbackCompleted:
 	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for retry + renew fallback (logins=%d renews=%d)", loginAttempts.Load(), renewAttempts.Load())
+		require.FailNowf(t, "timed out waiting for retry + renew fallback", "logins=%d renews=%d", loginAttempts.Load(), renewAttempts.Load())
 	}
 
 	// Wait briefly for the post-fallback token to be written atomically to the sink.
@@ -310,24 +283,16 @@ func TestBrokerRetryAfterTransientFailureAndRenewFallback(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err != nil {
-		t.Fatalf("read sink before shutdown: %v", err)
-	}
-	if !strings.HasPrefix(string(sinkData), "tok-") || string(sinkData) == "tok-3" {
-		t.Fatalf("expected post-fallback token in sink, got %q", string(sinkData))
-	}
+	require.NoError(t, err, "read sink before shutdown")
+	assert.True(t, strings.HasPrefix(string(sinkData), "tok-"), "expected post-fallback token in sink, got %q", string(sinkData))
+	assert.NotEqual(t, "tok-3", string(sinkData), "expected post-fallback token in sink")
 
 	cancel()
-	if err := <-runDone; err != nil {
-		t.Fatalf("Run error: %v", err)
-	}
+	require.NoError(t, <-runDone, "Run error")
 
-	if renewAttempts.Load() < 1 {
-		t.Fatalf("expected at least 1 renew attempt before fallback, got %d", renewAttempts.Load())
-	}
+	assert.GreaterOrEqual(t, renewAttempts.Load(), int32(1), "expected at least 1 renew attempt before fallback")
 
 	// WithRemoveSinkOnExit(true) should remove the sink file on clean shutdown.
-	if _, err := os.Stat(sinkPath); !os.IsNotExist(err) {
-		t.Fatalf("expected sink file to be removed on exit, stat err = %v", err)
-	}
+	_, err = os.Stat(sinkPath)
+	assert.ErrorIs(t, err, os.ErrNotExist, "expected sink file to be removed on exit")
 }

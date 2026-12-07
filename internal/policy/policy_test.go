@@ -4,9 +4,10 @@
 package policy
 
 import (
-	"errors"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/boveda/internal/model"
 )
@@ -65,9 +66,7 @@ func TestMatchPathGlob(t *testing.T) {
 
 	for _, testCase := range cases {
 		got := MatchPathGlob(testCase.pattern, testCase.target)
-		if got != testCase.want {
-			t.Errorf("MatchPathGlob(%q, %q) = %v, want %v", testCase.pattern, testCase.target, got, testCase.want)
-		}
+		assert.Equal(t, testCase.want, got, "MatchPathGlob(%q, %q)", testCase.pattern, testCase.target)
 	}
 }
 
@@ -94,9 +93,7 @@ func TestMatchGlob(t *testing.T) {
 
 	for _, testCase := range cases {
 		got := MatchGlob(testCase.pattern, testCase.value)
-		if got != testCase.want {
-			t.Errorf("MatchGlob(%q, %q) = %v, want %v", testCase.pattern, testCase.value, got, testCase.want)
-		}
+		assert.Equal(t, testCase.want, got, "MatchGlob(%q, %q)", testCase.pattern, testCase.value)
 	}
 }
 
@@ -109,9 +106,7 @@ func TestEvaluateIdentityAndNetworkChecks(t *testing.T) {
 			Action:   model.ActionRead,
 			Listener: model.ListenerAdmin,
 		})
-		if decision.Allowed {
-			t.Fatalf("expected deny for nil identity")
-		}
+		assert.False(t, decision.Allowed, "expected deny for nil identity")
 	})
 
 	t.Run("disabled identity denied even when admin", func(t *testing.T) {
@@ -126,9 +121,7 @@ func TestEvaluateIdentityAndNetworkChecks(t *testing.T) {
 			Action:   model.ActionRead,
 			Listener: model.ListenerAdmin,
 		})
-		if decision.Allowed {
-			t.Fatalf("expected deny for disabled identity")
-		}
+		assert.False(t, decision.Allowed, "expected deny for disabled identity")
 	})
 
 	t.Run("private_only and empty network scope denied on workload listener", func(t *testing.T) {
@@ -143,12 +136,8 @@ func TestEvaluateIdentityAndNetworkChecks(t *testing.T) {
 				Action:   model.ActionRead,
 				Listener: model.ListenerWorkload,
 			})
-			if decision.Allowed {
-				t.Fatalf("expected deny for scope %q on workload listener", scope)
-			}
-			if decision.Reason != "identity is restricted to private listener (network_scope=private_only)" {
-				t.Fatalf("unexpected reason %q", decision.Reason)
-			}
+			assert.False(t, decision.Allowed, "expected deny for scope %q on workload listener", scope)
+			assert.Equal(t, "identity is restricted to private listener (network_scope=private_only)", decision.Reason)
 		}
 	})
 
@@ -163,9 +152,8 @@ func TestEvaluateIdentityAndNetworkChecks(t *testing.T) {
 			Action:   model.ActionAdmin,
 			Listener: model.ListenerAdmin,
 		})
-		if !decision.Allowed || decision.Reason != "admin identity" {
-			t.Fatalf("expected allow for admin on admin listener, got %+v", decision)
-		}
+		assert.True(t, decision.Allowed)
+		assert.Equal(t, "admin identity", decision.Reason)
 	})
 }
 
@@ -195,9 +183,7 @@ func TestEvaluateAllowedCIDRs(t *testing.T) {
 			Listener: model.ListenerWorkload,
 			SourceIP: sourceIP,
 		})
-		if !decision.Allowed {
-			t.Errorf("expected source IP %q to be allowed, got reason %q", sourceIP, decision.Reason)
-		}
+		assert.True(t, decision.Allowed, "expected source IP %q to be allowed, got reason %q", sourceIP, decision.Reason)
 	}
 
 	deniedIPs := []string{
@@ -214,9 +200,7 @@ func TestEvaluateAllowedCIDRs(t *testing.T) {
 			Listener: model.ListenerWorkload,
 			SourceIP: sourceIP,
 		})
-		if decision.Allowed {
-			t.Errorf("expected source IP %q to be denied", sourceIP)
-		}
+		assert.False(t, decision.Allowed, "expected source IP %q to be denied", sourceIP)
 	}
 }
 
@@ -260,9 +244,9 @@ func TestEvaluatePolicyRules(t *testing.T) {
 		Path:        "/keys/ssh",
 		Listener:    model.ListenerWorkload,
 	})
-	if !decision.Allowed || decision.MatchedRule == nil || decision.DeniedByRule != nil {
-		t.Fatalf("expected allow for /keys/ssh read, got %+v", decision)
-	}
+	assert.True(t, decision.Allowed)
+	assert.NotNil(t, decision.MatchedRule)
+	assert.Nil(t, decision.DeniedByRule)
 
 	// Explicit deny beats earlier allow.
 	decision = Evaluate(Request{
@@ -273,9 +257,9 @@ func TestEvaluatePolicyRules(t *testing.T) {
 		Path:        "/uziredit/signing_key",
 		Listener:    model.ListenerWorkload,
 	})
-	if decision.Allowed || decision.DeniedByRule == nil || decision.MatchedRule != nil {
-		t.Fatalf("expected explicit deny for /uziredit/signing_key, got %+v", decision)
-	}
+	assert.False(t, decision.Allowed)
+	assert.NotNil(t, decision.DeniedByRule)
+	assert.Nil(t, decision.MatchedRule)
 
 	// Read does not grant write outside /deploy/**.
 	decision = Evaluate(Request{
@@ -286,9 +270,7 @@ func TestEvaluatePolicyRules(t *testing.T) {
 		Path:        "/keys/ssh",
 		Listener:    model.ListenerWorkload,
 	})
-	if decision.Allowed {
-		t.Fatalf("expected write to /keys/ssh to be denied")
-	}
+	assert.False(t, decision.Allowed)
 
 	// Write allowed in /deploy/**.
 	decision = Evaluate(Request{
@@ -299,9 +281,8 @@ func TestEvaluatePolicyRules(t *testing.T) {
 		Path:        "/deploy/release",
 		Listener:    model.ListenerWorkload,
 	})
-	if !decision.Allowed || decision.MatchedRule == nil {
-		t.Fatalf("expected write to /deploy/release to be allowed, got %+v", decision)
-	}
+	assert.True(t, decision.Allowed)
+	assert.NotNil(t, decision.MatchedRule)
 
 	// List and read are distinct actions.
 	listOnly := &model.Identity{
@@ -317,12 +298,8 @@ func TestEvaluatePolicyRules(t *testing.T) {
 			},
 		},
 	}
-	if !Evaluate(Request{Identity: listOnly, Action: model.ActionList, Project: "uzirctl", Environment: "prod", Path: "/a", Listener: model.ListenerWorkload}).Allowed {
-		t.Fatalf("expected list to be allowed")
-	}
-	if Evaluate(Request{Identity: listOnly, Action: model.ActionRead, Project: "uzirctl", Environment: "prod", Path: "/a", Listener: model.ListenerWorkload}).Allowed {
-		t.Fatalf("expected read to be denied for list-only identity")
-	}
+	assert.True(t, Evaluate(Request{Identity: listOnly, Action: model.ActionList, Project: "uzirctl", Environment: "prod", Path: "/a", Listener: model.ListenerWorkload}).Allowed)
+	assert.False(t, Evaluate(Request{Identity: listOnly, Action: model.ActionRead, Project: "uzirctl", Environment: "prod", Path: "/a", Listener: model.ListenerWorkload}).Allowed)
 
 	// Wildcard action "*" does not implicitly grant ActionAdmin.
 	wildcardIdentity := &model.Identity{
@@ -338,12 +315,8 @@ func TestEvaluatePolicyRules(t *testing.T) {
 			},
 		},
 	}
-	if Evaluate(Request{Identity: wildcardIdentity, Action: model.ActionAdmin, Listener: model.ListenerAdmin}).Allowed {
-		t.Fatalf("expected wildcard '*' allow rule not to grant ActionAdmin")
-	}
-	if !Evaluate(Request{Identity: wildcardIdentity, Action: model.ActionDelete, Project: "p", Environment: "e", Path: "/x", Listener: model.ListenerWorkload}).Allowed {
-		t.Fatalf("expected wildcard '*' allow rule to grant delete")
-	}
+	assert.False(t, Evaluate(Request{Identity: wildcardIdentity, Action: model.ActionAdmin, Listener: model.ListenerAdmin}).Allowed)
+	assert.True(t, Evaluate(Request{Identity: wildcardIdentity, Action: model.ActionDelete, Project: "p", Environment: "e", Path: "/x", Listener: model.ListenerWorkload}).Allowed)
 
 	// Explicit ActionAdmin rule grants admin action.
 	explicitAdmin := &model.Identity{
@@ -359,9 +332,7 @@ func TestEvaluatePolicyRules(t *testing.T) {
 			},
 		},
 	}
-	if !Evaluate(Request{Identity: explicitAdmin, Action: model.ActionAdmin, Listener: model.ListenerAdmin}).Allowed {
-		t.Fatalf("expected explicit admin allow rule to grant ActionAdmin")
-	}
+	assert.True(t, Evaluate(Request{Identity: explicitAdmin, Action: model.ActionAdmin, Listener: model.ListenerAdmin}).Allowed)
 }
 
 func TestValidateRules(t *testing.T) {
@@ -376,9 +347,7 @@ func TestValidateRules(t *testing.T) {
 			Actions:      []model.Action{model.ActionRead, model.ActionList},
 		},
 	}
-	if err := ValidateRules(valid); err != nil {
-		t.Fatalf("ValidateRules(valid) unexpected error: %v", err)
-	}
+	require.NoError(t, ValidateRules(valid))
 
 	invalidCases := []struct {
 		name string
@@ -420,11 +389,7 @@ func TestValidateRules(t *testing.T) {
 
 	for _, testCase := range invalidCases {
 		err := ValidateRules([]model.PolicyRule{testCase.rule})
-		if err == nil {
-			t.Errorf("ValidateRules(%s) expected error, got nil", testCase.name)
-		} else if !errors.Is(err, model.ErrInvalidInput) {
-			t.Errorf("ValidateRules(%s) expected ErrInvalidInput, got %v", testCase.name, err)
-		}
+		assert.ErrorIs(t, err, model.ErrInvalidInput, "ValidateRules(%s)", testCase.name)
 	}
 }
 
@@ -432,24 +397,20 @@ func TestParsePolicyFlag(t *testing.T) {
 	t.Parallel()
 
 	rule, err := ParsePolicyFlag(model.PolicyEffectAllow, "uzirctl:prod:/**=read,list")
-	if err != nil {
-		t.Fatalf("ParsePolicyFlag unexpected error: %v", err)
-	}
-	if rule.Effect != model.PolicyEffectAllow ||
-		len(rule.Projects) != 1 || rule.Projects[0] != "uzirctl" ||
-		len(rule.Environments) != 1 || rule.Environments[0] != "prod" ||
-		len(rule.Paths) != 1 || rule.Paths[0] != "/**" ||
-		len(rule.Actions) != 2 || rule.Actions[0] != model.ActionRead || rule.Actions[1] != model.ActionList {
-		t.Fatalf("unexpected parsed rule: %+v", rule)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, model.PolicyEffectAllow, rule.Effect)
+	assert.Equal(t, []string{"uzirctl"}, rule.Projects)
+	assert.Equal(t, []string{"prod"}, rule.Environments)
+	assert.Equal(t, []string{"/**"}, rule.Paths)
+	assert.Equal(t, []model.Action{model.ActionRead, model.ActionList}, rule.Actions)
 
 	denyRule, err := ParsePolicyFlag(model.PolicyEffectDeny, "uzirctl,control:prod,staging:/uziredit/**,/client/**=*")
-	if err != nil {
-		t.Fatalf("ParsePolicyFlag deny unexpected error: %v", err)
-	}
-	if denyRule.Effect != model.PolicyEffectDeny || len(denyRule.Projects) != 2 || len(denyRule.Environments) != 2 || len(denyRule.Paths) != 2 || len(denyRule.Actions) != 1 || denyRule.Actions[0] != model.ActionAll {
-		t.Fatalf("unexpected parsed deny rule: %+v", denyRule)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, model.PolicyEffectDeny, denyRule.Effect)
+	assert.Len(t, denyRule.Projects, 2)
+	assert.Len(t, denyRule.Environments, 2)
+	assert.Len(t, denyRule.Paths, 2)
+	assert.Equal(t, []model.Action{model.ActionAll}, denyRule.Actions)
 
 	badSpecs := []string{
 		"",
@@ -460,14 +421,10 @@ func TestParsePolicyFlag(t *testing.T) {
 		":prod:/**=read",
 	}
 	for _, spec := range badSpecs {
-		if _, parseErr := ParsePolicyFlag(model.PolicyEffectAllow, spec); parseErr == nil {
-			t.Errorf("ParsePolicyFlag(%q) expected error, got nil", spec)
-		} else if !errors.Is(parseErr, model.ErrInvalidInput) {
-			t.Errorf("ParsePolicyFlag(%q) expected ErrInvalidInput, got %v", spec, parseErr)
-		}
+		_, parseErr := ParsePolicyFlag(model.PolicyEffectAllow, spec)
+		require.ErrorIs(t, parseErr, model.ErrInvalidInput, "ParsePolicyFlag(%q)", spec)
 	}
 
-	if _, parseErr := ParsePolicyFlag("bogus", "uzirctl:prod:/**=read"); parseErr == nil || !strings.Contains(parseErr.Error(), "invalid policy effect") {
-		t.Errorf("expected invalid policy effect error, got %v", parseErr)
-	}
+	_, parseErr := ParsePolicyFlag("bogus", "uzirctl:prod:/**=read")
+	assert.ErrorContains(t, parseErr, "invalid policy effect")
 }
