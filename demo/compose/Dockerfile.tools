@@ -1,0 +1,8 @@
+FROM alpine:3.21
+
+RUN apk add --no-cache curl jq
+
+COPY --from=boveda_img /usr/local/bin/boveda /usr/local/bin/boveda
+COPY seed.sh /demo/seed.sh
+COPY workload.sh /demo/workload.sh
+RUN chmod +x /demo/seed.sh /demo/workload.sh

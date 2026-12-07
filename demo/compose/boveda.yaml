@@ -1,0 +1,45 @@
+# Demo Boveda server configuration backed by LocalStack S3.
+# Used by docker-compose.demo.yaml; never use demo KEK/tokens in production.
+
+server:
+  workload_listen: ":8443"
+  admin_listen: ":8444"
+  public_url: "http://127.0.0.1:8080"
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
+    - "172.16.0.0/12"
+    - "10.0.0.0/8"
+  allow_admin_on_workload: false
+  rate_limit_per_min: 600
+  max_body_bytes: 4194304
+  default_version_limit: 25
+  shutdown_timeout: 15s
+
+storage:
+  driver: "s3"
+  endpoint: "http://localstack:4566"
+  region: "us-east-1"
+  bucket: "boveda-demo"
+  prefix: "boveda"
+  access_key_env: "BOVEDA_S3_ACCESS_KEY"
+  secret_key_env: "BOVEDA_S3_SECRET_KEY"
+  virtual_host_style: false
+  kek_env: "BOVEDA_KEK"
+  kek_id: "kek-demo-v1"
+
+auth:
+  bootstrap_admin_token_env: "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+  default_token_ttl: 2m
+  default_max_ttl: 30m
+  tailscale_whois:
+    enabled: false
+
+audit:
+  ring_size: 2000
+  # Short flush interval so compressed .jsonl.zst archives appear quickly in LocalStack S3.
+  flush_interval: 10s
+  flush_batch_size: 100
+
+log_level: "info"
+log_format: "text"

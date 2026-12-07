@@ -29,6 +29,21 @@ tasks:
     cmds:
       - go test -race -count=1 ./...
 
+  test:integration:
+    desc: Run LocalStack S3 integration tests (requires Docker or BOVEDA_TEST_S3_ENDPOINT)
+    cmds:
+      - go test -v -race -count=1 -tags=integration ./internal/storage ./internal/server
+
+  demo:up:
+    desc: Build and run the integrated LocalStack S3 + Boveda + Caddy + Agent demo stack
+    cmds:
+      - docker compose -f docker-compose.demo.yaml up --build
+
+  demo:down:
+    desc: Stop the integrated demo stack and remove its volumes
+    cmds:
+      - docker compose -f docker-compose.demo.yaml down -v
+
   bench:
     desc: Run benchmarks
     cmds:
@@ -38,6 +53,7 @@ tasks:
     desc: Run go vet
     cmds:
       - go vet ./...
+      - go vet -tags=integration ./...
 
   header:check:
     desc: Verify MIT copyright headers on all Go files using denis-tingaikin/go-header
@@ -52,7 +68,7 @@ tasks:
   lint:
     desc: Run golangci-lint
     cmds:
-      - golangci-lint run
+      - golangci-lint run --build-tags=integration
 
   format:
     desc: Format Go source files and tidy go.mod

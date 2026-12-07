@@ -1,0 +1,22 @@
+# Local demo Caddyfile fronting ONLY the Workload Listener (boveda:8443).
+# The Admin Listener (boveda:8444) is intentionally never proxied here.
+
+:8080 {
+	request_body {
+		max_size 4MB
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		-Server
+	}
+
+	reverse_proxy boveda:8443 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

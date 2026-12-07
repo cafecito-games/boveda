@@ -119,6 +119,68 @@ jobs:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
+  integration:
+    name: Integration (LocalStack S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      localstack:
+        image: localstack/localstack:4.14.0
+        ports:
+          - 4566:4566
+        env:
+          SERVICES: s3
+          AWS_DEFAULT_REGION: us-east-1
+          EAGER_SERVICE_LOADING: "1"
+        options: >-
+          --health-cmd "curl -sf http://localhost:4566/_localstack/health | grep -qE '\"s3\": \"(available|running)\"'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-integration-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-integration-${{ hashFiles('**/go.sum') }}-
+            go-build-${{ runner.os }}-integration-
+            go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-
+            go-build-${{ runner.os }}-race-
+
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Integration tests (LocalStack S3)
+        env:
+          BOVEDA_TEST_S3_ENDPOINT: http://127.0.0.1:4566
+          BOVEDA_TEST_S3_REGION: us-east-1
+          BOVEDA_TEST_S3_ACCESS_KEY: test
+          BOVEDA_TEST_S3_SECRET_KEY: test
+        run: task test:integration
+
+      - uses: actions/cache/save@v6
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-integration-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
