@@ -13,7 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 type identitiesState struct {

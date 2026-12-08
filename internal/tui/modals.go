@@ -16,7 +16,7 @@ import (
 	"github.com/cafecito-games/boveda/internal/auth"
 	"github.com/cafecito-games/boveda/internal/model"
 	"github.com/cafecito-games/boveda/internal/policy"
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 type textField struct {

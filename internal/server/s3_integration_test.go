@@ -33,7 +33,7 @@ import (
 	"github.com/cafecito-games/boveda/internal/storage"
 	"github.com/cafecito-games/boveda/internal/testutil"
 	"github.com/cafecito-games/boveda/internal/vault"
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 const integrationBootstrapToken = "bvd_adm_integration_bootstrap_token"

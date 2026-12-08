@@ -26,7 +26,7 @@ import (
 	"github.com/cafecito-games/boveda/internal/broker"
 	"github.com/cafecito-games/boveda/internal/config"
 	"github.com/cafecito-games/boveda/internal/telemetry"
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 func TestBrokerRunOnceAtomicWriteAndPermissions(t *testing.T) {

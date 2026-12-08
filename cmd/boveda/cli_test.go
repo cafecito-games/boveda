@@ -28,7 +28,7 @@ import (
 	"github.com/cafecito-games/boveda/internal/server"
 	"github.com/cafecito-games/boveda/internal/storage"
 	"github.com/cafecito-games/boveda/internal/vault"
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 type testHarness struct {

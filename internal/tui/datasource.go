@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/cafecito-games/boveda/pkg/client"
+	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 // DataSource abstracts every Boveda API operation used by the interactive TUI.
