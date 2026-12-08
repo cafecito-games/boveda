@@ -1,0 +1,22 @@
+{
+  "allowed": true,
+  "matched_rule": {
+    "actions": [
+      "list",
+      "read",
+      "write",
+      "delete"
+    ],
+    "effect": "allow",
+    "environments": [
+      "prod"
+    ],
+    "paths": [
+      "/**"
+    ],
+    "projects": [
+      "platform"
+    ]
+  },
+  "reason": "allowed by policy rule"
+}

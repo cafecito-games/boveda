@@ -1,0 +1,23 @@
+{
+  "allowed": true,
+  "checks": [
+    {
+      "actual": "https://token.actions.githubusercontent.com",
+      "expected": "https://token.actions.githubusercontent.com",
+      "name": "iss",
+      "passed": true
+    },
+    {
+      "actual": "https://boveda.example.com",
+      "expected": "https://boveda.example.com",
+      "name": "aud",
+      "passed": true
+    },
+    {
+      "actual": "cafecito-games/boveda",
+      "expected": "cafecito-games/boveda",
+      "name": "claim:repository",
+      "passed": true
+    }
+  ]
+}

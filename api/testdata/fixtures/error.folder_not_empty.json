@@ -1,0 +1,5 @@
+{
+  "code": "folder_not_empty",
+  "error": "folder not empty: folder \"/services\" contains 1 child folders and 0 secrets",
+  "request_id": "req_fixture_001"
+}

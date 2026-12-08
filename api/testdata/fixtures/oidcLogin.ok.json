@@ -1,0 +1,8 @@
+{
+  "access_token": "bvd_tok_fixture_example_token_0000000000000000",
+  "expires_at": "2026-01-15T12:15:00Z",
+  "identity_id": "ci-oidc",
+  "identity_name": "CI OIDC",
+  "max_expires_at": "2026-01-15T14:00:00Z",
+  "token_type": "Bearer"
+}

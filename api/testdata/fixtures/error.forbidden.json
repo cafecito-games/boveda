@@ -1,0 +1,5 @@
+{
+  "code": "forbidden",
+  "error": "forbidden: default deny: no matching allow rule",
+  "request_id": "req_fixture_001"
+}
