@@ -1058,15 +1058,19 @@ func TestIdentitiesViewOIDCWizardMintSnippetRevokeAndDelete(t *testing.T) {
 	snippetView1 := tuiModel.View()
 	assert.Contains(t, snippetView1, "Auth Snippet:")
 	assert.Contains(t, snippetView1, "id-token: write")
-	assert.Contains(t, snippetView1, "BOVEDA_OIDC_IDENTITY_ID")
+	assert.Contains(t, snippetView1, "uses: cafecito-games/boveda/action@action/v1")
 
 	pressKey(t, tuiModel, "tab")
 	snippetView2 := tuiModel.View()
-	assert.Contains(t, snippetView2, "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+	assert.Contains(t, snippetView2, "BOVEDA_OIDC_IDENTITY_ID")
 
 	pressKey(t, tuiModel, "tab")
 	snippetView3 := tuiModel.View()
-	assert.Contains(t, snippetView3, "BOVEDA_CLIENT_ID")
+	assert.Contains(t, snippetView3, "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+
+	pressKey(t, tuiModel, "tab")
+	snippetView4 := tuiModel.View()
+	assert.Contains(t, snippetView4, "BOVEDA_CLIENT_ID")
 
 	execCmd(t, tuiModel, pressKey(t, tuiModel, "c"), 2)
 	assert.Contains(t, copiedText, "BOVEDA_CLIENT_ID")

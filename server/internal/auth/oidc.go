@@ -356,7 +356,7 @@ func BuildGitHubOIDCConfig(options GitHubOIDCOptions) (*model.OIDCConfig, error)
 	}, nil
 }
 
-// GenerateSnippet produces copy-ready authentication snippets for "github-actions", "github-actions-curl", or "universal-cli".
+// GenerateSnippet produces copy-ready authentication snippets for "github-actions", "github-actions-cli", "github-actions-curl", or "universal-cli".
 func GenerateSnippet(identity model.Identity, publicURL string, format string) (string, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(publicURL), "/")
 	if baseURL == "" {
@@ -374,7 +374,28 @@ func GenerateSnippet(identity model.Identity, publicURL string, format string) (
 
 	switch strings.TrimSpace(format) {
 	case "github-actions":
+		audienceLine := ""
+		if audience != baseURL {
+			audienceLine = fmt.Sprintf("      audience: %q\n", audience)
+		}
 		return fmt.Sprintf(`# Boveda GitHub Actions OIDC snippet for identity %q (%s)
+permissions:
+  id-token: write
+  contents: read
+
+steps:
+  - name: Fetch secrets from Boveda
+    uses: cafecito-games/boveda/action@action/v1
+    with:
+      url: %q
+      identity-id: %q
+%s      project: <project>
+      environment: <env>
+      path: /
+`, identity.Name, identityID, baseURL, identityID, audienceLine), nil
+
+	case "github-actions-cli":
+		return fmt.Sprintf(`# Boveda GitHub Actions OIDC CLI snippet for identity %q (%s)
 permissions:
   id-token: write
   contents: read
@@ -416,7 +437,7 @@ boveda whoami --json
 `, identity.Name, identityID, baseURL, identityID), nil
 
 	default:
-		return "", fmt.Errorf("%w: unsupported snippet format %q (supported: github-actions, github-actions-curl, universal-cli)", model.ErrInvalidInput, format)
+		return "", fmt.Errorf("%w: unsupported snippet format %q (supported: github-actions, github-actions-cli, github-actions-curl, universal-cli)", model.ErrInvalidInput, format)
 	}
 }
 

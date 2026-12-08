@@ -1,0 +1,95 @@
+name: Boveda Secrets
+description: >-
+  Authenticate to Boveda via GitHub OIDC or Universal Auth, mask and export
+  scoped secrets, and automatically revoke tokens and clean up temp files.
+author: Cafecito Games LLC
+
+branding:
+  icon: lock
+  color: blue
+
+inputs:
+  url:
+    description: >-
+      HTTPS base URL of the Boveda workload listener
+      (for example, https://boveda.example.com).
+    required: true
+  identity-id:
+    description: >-
+      Boveda OIDC identity ID (used with GitHub Actions OIDC).
+    required: false
+  audience:
+    description: >-
+      OIDC JWT audience claim (defaults to normalized url).
+    required: false
+  client-id:
+    description: >-
+      Universal Auth client ID (fallback when not using OIDC).
+    required: false
+  client-secret:
+    description: >-
+      Universal Auth client secret (fallback when not using OIDC).
+    required: false
+  project:
+    description: Boveda project slug.
+    required: true
+  environment:
+    description: Boveda environment slug.
+    required: true
+  path:
+    description: Secret folder path.
+    required: false
+    default: "/"
+  recursive:
+    description: Fetch secrets recursively under path.
+    required: false
+    default: "false"
+  secrets:
+    description: >-
+      Optional newline- or comma-separated list of specific secret names to fetch.
+    required: false
+  export-env:
+    description: Export fetched secrets to GITHUB_ENV.
+    required: false
+    default: "true"
+  env-prefix:
+    description: >-
+      Optional prefix prepended to exported environment variable names
+      (does not apply to explicit key-map overrides).
+    required: false
+  key-map:
+    description: >-
+      Multiline `secret_name: ENV_VAR_NAME` overrides for GITHUB_ENV export.
+    required: false
+  write-files:
+    description: >-
+      Multiline `secret_name: relative/path` entries written with mode 0600
+      inside $RUNNER_TEMP and deleted in the post hook.
+    required: false
+  export-token:
+    description: >-
+      Export the masked BOVEDA_TOKEN to GITHUB_ENV for downstream CLI steps.
+    required: false
+    default: "false"
+  revoke-token:
+    description: Revoke the Boveda session token in the post hook.
+    required: false
+    default: "true"
+  allow-insecure-http:
+    description: Permit http:// URLs (for local or CI tests only).
+    required: false
+    default: "false"
+
+outputs:
+  secret-count:
+    description: Number of secrets fetched from Boveda.
+  exported-keys:
+    description: JSON array of exported environment variable names.
+  written-files:
+    description: JSON object mapping secret names to written $RUNNER_TEMP file paths.
+
+runs:
+  using: node24
+  main: dist/main.js
+  post: dist/post.js
+  post-if: always()

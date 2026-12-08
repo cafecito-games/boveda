@@ -395,6 +395,15 @@ policies:
 	assert.False(t, denyCheck.Allowed)
 
 	// Snippet generation.
+	actionSnippetOut := harness.mustAdmin("", "identity", "snippet", "uzir-ci")
+	assert.Contains(t, actionSnippetOut, "uses: cafecito-games/boveda/action@action/v1")
+	assert.Contains(t, actionSnippetOut, "id-token: write")
+	assert.Contains(t, actionSnippetOut, "uzir-ci")
+
+	cliSnippetOut := harness.mustAdmin("", "identity", "snippet", "uzir-ci", "--format", "github-actions-cli")
+	assert.Contains(t, cliSnippetOut, "boveda auth login --oidc")
+	assert.Contains(t, cliSnippetOut, "uzir-ci")
+
 	snippetOut := harness.mustAdmin("", "identity", "snippet", "uzir-ci", "--format", "github-actions-curl")
 	assert.Contains(t, snippetOut, "/v1/auth/oidc/login")
 	assert.Contains(t, snippetOut, "uzir-ci")
