@@ -20,6 +20,7 @@ import (
 
 	observe "github.com/cafecito-games/observe/sdk/go"
 
+	"github.com/cafecito-games/boveda/server/internal/api"
 	"github.com/cafecito-games/boveda/server/internal/model"
 	"github.com/cafecito-games/boveda/server/internal/telemetry"
 	"github.com/cafecito-games/boveda/server/internal/vault"
@@ -407,6 +408,7 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 		}
 		writer.Header().Set("X-Request-Id", requestID)
 		ctx := context.WithValue(request.Context(), contextKeyRequestID, requestID)
+		ctx = api.WithRequestID(ctx, requestID)
 		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
@@ -415,6 +417,7 @@ func sourceIPMiddleware(trustedProxies []netip.Prefix, next http.Handler) http.H
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		sourceIP := extractClientIP(request, trustedProxies)
 		ctx := context.WithValue(request.Context(), contextKeySourceIP, sourceIP)
+		ctx = api.WithSourceIP(ctx, sourceIP)
 		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
@@ -504,7 +507,41 @@ func recoveryMiddlewareWithTelemetry(listener model.ListenerKind, logger *slog.L
 	})
 }
 
+var publicRoutePatterns = map[string]struct{}{
+	"GET /v1/healthz":               {},
+	"GET /v1/readyz":                {},
+	"POST /v1/auth/universal/login": {},
+	"POST /v1/auth/oidc/login":      {},
+}
+
+func (s *Server) authMiddleware(mux *http.ServeMux, listener model.ListenerKind, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, pattern := mux.Handler(request)
+		if pattern == "" {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		// Set Pattern on the outer request before any WithContext copy so
+		// observabilityMiddleware always observes the low-cardinality route.
+		request.Pattern = pattern
+		if _, isPublic := publicRoutePatterns[pattern]; isPublic {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		caller, err := s.authenticateRequest(request, listener)
+		if err != nil {
+			s.writeError(writer, request, err)
+			return
+		}
+		ctx := api.WithCaller(request.Context(), caller)
+		next.ServeHTTP(writer, request.WithContext(ctx))
+	})
+}
+
 func (s *Server) authenticateRequest(request *http.Request, listener model.ListenerKind) (*vault.Caller, error) {
+	if caller := api.CallerFromContext(request.Context()); caller != nil {
+		return caller, nil
+	}
 	sourceIP := sourceIPFromContext(request.Context())
 	requestID := requestIDFromContext(request.Context())
 
