@@ -107,12 +107,13 @@ struct CachePurgeAndStorageSecurityTests {
             .appendingPathComponent("boveda-cache-security-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let cache = try BovedaCacheStore.persistent(directoryURL: tempDir)
+        let fileManager = RecordingFileManager()
+        let cache = try BovedaCacheStore.persistent(directoryURL: tempDir, fileManager: fileManager)
         let profileID = UUID()
         try await Self.seedAllEntities(in: cache, profileID: profileID)
 
         let storeURL = try #require(cache.storeURL)
-        #expect(FileManager.default.fileExists(atPath: storeURL.path))
+        #expect(fileManager.fileExists(atPath: storeURL.path))
 
         let dirValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(dirValues.isExcludedFromBackup == true)
@@ -121,11 +122,45 @@ struct CachePurgeAndStorageSecurityTests {
         #expect(fileValues.isExcludedFromBackup == true)
 
         #if os(iOS)
-        let dirAttributes = try FileManager.default.attributesOfItem(atPath: tempDir.path)
+        #expect(fileManager.recordedProtection(forPath: tempDir.path) == .complete)
+        #expect(fileManager.recordedProtection(forPath: storeURL.path) == .complete)
+
+        #if !targetEnvironment(simulator)
+        let dirAttributes = try fileManager.attributesOfItem(atPath: tempDir.path)
         #expect(dirAttributes[.protectionKey] as? FileProtectionType == .complete)
 
-        let fileAttributes = try FileManager.default.attributesOfItem(atPath: storeURL.path)
+        let fileAttributes = try fileManager.attributesOfItem(atPath: storeURL.path)
         #expect(fileAttributes[.protectionKey] as? FileProtectionType == .complete)
+        #endif
         #endif
     }
 }
+
+#if os(iOS)
+private final class RecordingFileManager: FileManager, @unchecked Sendable {
+    private let lock = NSLock()
+    private var protectionByPath: [String: FileProtectionType] = [:]
+
+    override func setAttributes(
+        _ attributes: [FileAttributeKey: Any],
+        ofItemAtPath path: String
+    ) throws {
+        if let protection = attributes[.protectionKey] as? FileProtectionType {
+            let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+            lock.withLock {
+                protectionByPath[standardized] = protection
+            }
+        }
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    func recordedProtection(forPath path: String) -> FileProtectionType? {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return lock.withLock {
+            protectionByPath[standardized]
+        }
+    }
+}
+#else
+private final class RecordingFileManager: FileManager, @unchecked Sendable {}
+#endif
