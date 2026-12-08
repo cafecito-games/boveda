@@ -2,7 +2,9 @@
 
 Date: 2026-12-08
 Status: Approved design, not yet implemented
-Sub-project: 2 of 2 (depends on `2026-12-08-huma-openapi-migration-design.md`)
+Sub-project: 3 of 3
+Depends on: `2026-12-08-monorepo-restructure-design.md`,
+`2026-12-08-huma-openapi-migration-design.md`
 
 ## Purpose
 
@@ -27,51 +29,54 @@ reasoning matters more than the choice.
 | Single HTTPS base URL behind a reverse proxy | Two plaintext listeners cannot be reached from iOS without ATS exceptions. A proxy terminating TLS and routing `/v1/admin/*` to `:8444` gives one origin, valid certificates, and no pinning code. |
 | Metadata cached, values never persisted | Browsing must be fast and work offline; values on disk are the failure mode this app must not have. |
 | No offline write queue | A queued write must hold plaintext on disk until it replays, contradicting the line above. Replay also invalidates `expected_version`, forcing either a forgotten `409` or a blind overwrite of whatever CI wrote meanwhile. |
-| Colocated in `ios/` | The Swift client is generated from `api/*.openapi.yaml` in this repository. Separate repositories would require pinning a spec revision across repositories and a two-PR dance per API change. |
+| Colocated in the monorepo | The Swift client is generated from `api/*.openapi.yaml` in this repository. Separate repositories would require pinning a spec revision across repositories and a two-PR dance per API change. |
+| Swift SDK in `sdk/swift/`, app in `ios/` | A future macOS or visionOS client shares the SDK without reaching into the iOS app's tree. App-specific design system and feature modules stay under `ios/`. |
 | Generated types never leave `BovedaAPI` | A description change becomes a compile error in one mapping file, and domain types can enforce redaction in ways a generator cannot. |
 | iPhone and iPad only | Mac, widgets and watchOS are each a separate target, pipeline and design pass, for little benefit. A widget cannot display anything a secrets client holds. |
 
 ## Repository layout
 
+Within the monorepo established by sub-project 1:
+
 ```
+api/
+  workload.openapi.yaml · admin.openapi.yaml · testdata/fixtures/
+sdk/swift/                        # BovedaKit — shared Swift SDK
+  Package.swift
+  Sources/
+    BovedaCore/                   # domain types, repository protocols
+    WorkloadClient/               # generated; openapi.yaml symlink + generator config
+    AdminClient/                  # generated; openapi.yaml symlink + generator config
+    BovedaAPI/                    # transport, middleware, generated-to-domain mapping
+    BovedaCredentials/            # Keychain, LocalAuthentication, enrollment
+    BovedaCache/                  # SwiftData metadata store
+    BovedaTestSupport/            # in-memory fakes
 ios/
-  go.mod                        # stub module; excludes this tree from the parent Go module zip
-  .ruby-version
-  Gemfile                       # pins Fastlane
-  Boveda.xcodeproj
-  Boveda/                       # app target: entry point, composition root, Info.plist, assets
+  Boveda.xcodeproj                # app target: entry point, composition root, assets
   Packages/
-    BovedaAPI/                  # WorkloadClient + AdminClient (generated) + transport
-    BovedaCore/                 # domain types, repository protocols, use cases
-    BovedaCredentials/          # Keychain, LocalAuthentication, enrollment
-    BovedaCache/                # SwiftData metadata store
-    BovedaDesign/               # design tokens and shared components
-    BovedaFeatures/             # FeatureBrowse, FeatureAdmin, FeatureActivity, FeatureSettings, FeatureEnrollment
-    BovedaTestSupport/          # in-memory fakes
+    BovedaDesign/                 # design tokens and shared components
+    BovedaFeatures/               # FeatureBrowse, FeatureAdmin, FeatureActivity,
+                                  # FeatureSettings, FeatureEnrollment
   fastlane/
-    Fastfile
-    Appfile
-    Matchfile
+    Fastfile · Appfile · Matchfile
+  Gemfile · .ruby-version
 ```
 
-`ios/go.mod` declares `github.com/cafecito-games/boveda/ios` and contains no Go
-source. Its only purpose is that `go mod download` excludes any directory
-containing its own `go.mod`, so the Xcode project and asset catalogs never enter
-the published module zip. This follows the repository's existing rule on
-non-Go content in a publishable module tree. No file under `ios/` is tracked in
-Git LFS.
+No stub `ios/go.mod` is needed. With `server/` and `sdk/go/` as the only Go
+modules, `ios/` and `sdk/swift/` sit outside every module and cannot be pulled
+into a module zip.
 
 Bundle identifier: `games.cafecito.platform.boveda`.
 
 ## Module graph
 
 ```
-Boveda (app target, composition root)
-  ├── BovedaFeatures ──┬── BovedaCore
-  │                    └── BovedaDesign
-  ├── BovedaAPI ────────── BovedaCore
-  ├── BovedaCache ──────── BovedaCore
-  └── BovedaCredentials ── BovedaCore
+Boveda (app target, composition root)         ios/
+  ├── BovedaFeatures ──┬── BovedaCore         ios/Packages → sdk/swift
+  │                    └── BovedaDesign       ios/Packages
+  ├── BovedaAPI ────────── BovedaCore         sdk/swift
+  ├── BovedaCache ──────── BovedaCore         sdk/swift
+  └── BovedaCredentials ── BovedaCore         sdk/swift
 ```
 
 The rule that gives this its value: **feature modules depend on `BovedaCore`
@@ -117,7 +122,7 @@ crash-report dump of this type is safe by construction, not by review. A
 generated `String` field offers none of that, which is the main reason generated
 types are confined to `BovedaAPI`.
 
-Encoding and decoding mirror `pkg/client`'s `EncodeSecretBytes` and
+Encoding and decoding mirror `sdk/go`'s `EncodeSecretBytes` and
 `DecodeSecretBytes`: UTF-8 when the bytes are valid UTF-8, base64 otherwise.
 Byte-exactness is verified against the committed fixtures.
 
@@ -134,11 +139,11 @@ would reintroduce exactly the drift this whole design exists to prevent — each
 target holds a **committed symlink**:
 
 ```
-ios/Packages/BovedaAPI/Sources/WorkloadClient/
-  openapi.yaml -> ../../../../../api/workload.openapi.yaml
+sdk/swift/Sources/WorkloadClient/
+  openapi.yaml -> ../../../../api/workload.openapi.yaml
   openapi-generator-config.yaml
-ios/Packages/BovedaAPI/Sources/AdminClient/
-  openapi.yaml -> ../../../../../api/admin.openapi.yaml
+sdk/swift/Sources/AdminClient/
+  openapi.yaml -> ../../../../api/admin.openapi.yaml
   openapi-generator-config.yaml
 ```
 
@@ -235,7 +240,7 @@ client secret prevents new ones, with no effect on any other credential.
 `BovedaCache` holds SwiftData models for `CachedProject`, `CachedEnvironment`,
 `CachedFolder` and `CachedSecretMetadata`. The metadata model carries name,
 path, version, content type, notes, byte length, SHA256, timestamps and
-authors — the same projection as `SecretMetadata` in `internal/model`.
+authors — the same projection as `SecretMetadata` in `server/internal/model`.
 
 There is no value property on any cached model, and that is enforced by a test
 that reflects over the SwiftData schema and fails if any property name or type
@@ -353,7 +358,7 @@ Rekey and restore are not implemented.
 Policy denials carry the evaluator's own reason string. Surfacing "identity is
 restricted to private listener (network_scope=private_only)" is substantially
 more useful than "Forbidden", and that text already exists in
-`internal/policy/evaluator.go`.
+`server/internal/policy/evaluator.go`.
 
 `credentialInvalidated` — a `401` that survives a refresh, or a Keychain item
 invalidated by a biometric enrolment change — routes to re-enrollment rather
@@ -426,17 +431,25 @@ unsuitable here because it advances for server-only work in this monorepo.
 
 ### Continuous integration
 
-A new workflow `ios.yml`, path-filtered to `ios/**` and `api/*.openapi.yaml`, so
-macOS runners — billed at ten times the rate of Linux runners — do not fire for
+`ios.yml`, path-filtered to `ios/**`, `sdk/swift/**` and `api/*.openapi.yaml`,
+so macOS runners — billed at roughly ten times the Linux rate — do not fire for
 server changes. It runs `fastlane test`. The `beta` lane triggers on tags
 matching `ios-*`.
+
+Path-filtering creates a trap that sub-project 1 addresses with
+`ios-signing-canary.yml`: Apple distribution certificates and provisioning
+profiles expire annually, and because `ios.yml` only runs when the app changes,
+an expired credential stays invisible until someone next touches `ios/` — where
+it then looks like the app broke. The canary runs monthly and opens an issue, and
+`docs/runbooks/ios-signing.md` records credential ownership, storage and
+renewal.
 
 Release tags are `ios-1.0.0` without a leading `v`. A tag of the form
 `ios/v1.0.0` would be interpreted by the Go toolchain as a version of a nested
 module at `ios/`, which is confusing and serves no purpose.
 
-`Taskfile.yml` gains `ios:gen`, `ios:test` and `ios:beta` targets that delegate
-to Fastlane and are skipped on non-Darwin hosts. `task ci` is unchanged and
+The root `Taskfile.yml` gains an `ios:*` namespace alongside `server:*` and
+`sdk:go:*`, delegating to Fastlane and skipped on non-Darwin hosts. `task ci`
 remains Go-only.
 
 ## Risks
@@ -454,8 +467,9 @@ remains Go-only.
 
 ## Sequence
 
-1. Scaffold `ios/`: stub `go.mod`, Xcode project, empty packages, `Gemfile`,
-   strict concurrency settings. CI builds and runs an empty test suite.
+1. Scaffold `sdk/swift/` and `ios/`: `Package.swift`, Xcode project, empty
+   targets, `Gemfile`, strict concurrency settings. CI builds and runs an empty
+   test suite.
 2. `BovedaCore`: domain types, `SecretValue`, repository protocols,
    `BovedaError`. Redaction and byte-exactness tests.
 3. `BovedaAPI`: generator plugin wiring, transport, middleware, mapping layer.
@@ -481,7 +495,8 @@ Steps 1 to 6 have no user-visible output; step 7 is the first runnable app.
 
 ## Acceptance criteria
 
-- [ ] `ios/go.mod` exists and `go mod download` excludes the `ios/` tree.
+- [ ] `ios/` and `sdk/swift/` lie outside every Go module, so no module zip
+      can contain them.
 - [ ] Every operation in the parity matrix is reachable, except the two marked
       excluded, for which no code path exists.
 - [ ] All targets build with strict concurrency complete and no warnings.
@@ -498,5 +513,6 @@ Steps 1 to 6 have no user-visible output; step 7 is the first runnable app.
 - [ ] Offline reads work from cache; offline writes are refused with no
       plaintext written.
 - [ ] `fastlane test` passes in CI on a path-filtered macOS runner.
+- [ ] The signing canary runs on schedule and opens an issue on failure.
 - [ ] `fastlane beta` produces an installable TestFlight build on iPhone and
       iPad.

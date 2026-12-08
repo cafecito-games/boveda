@@ -2,7 +2,9 @@
 
 Date: 2026-12-08
 Status: Approved design, not yet implemented
-Sub-project: 1 of 2 (see `2026-12-08-ios-client-design.md` for sub-project 2)
+Sub-project: 2 of 3
+Depends on: `2026-12-08-monorepo-restructure-design.md`
+Followed by: `2026-12-08-ios-client-design.md`
 
 ## Purpose
 
@@ -24,8 +26,9 @@ compiles and then fails at runtime.
 
 ## Non-goals
 
-- No change to `internal/vault`, `internal/policy`, `internal/crypto`,
-  `internal/storage`, or `internal/audit`.
+- No change to `server/internal/vault`, `server/internal/policy`,
+  `server/internal/crypto`, `server/internal/storage`, or
+  `server/internal/audit`.
 - No change to any URL, HTTP status code, JSON field name, or error body.
 - No adoption of Huma's security-scheme enforcement. The description declares
   `bearerAuth`; authentication stays in existing middleware.
@@ -48,16 +51,16 @@ already declares.
 
 ### Package boundaries
 
-A new package `internal/api/` owns the API contract. `internal/server/` keeps
-owning transport.
+A new package `server/internal/api/` owns the API contract.
+`server/internal/server/` keeps owning transport.
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/api` | Huma operation declarations, input/output types, error mapping, document generation |
-| `internal/server` | Listener construction, middleware chain, rate limiting, TLS, graceful shutdown |
+| `server/internal/api` | Huma operation declarations, input/output types, error mapping, document generation |
+| `server/internal/server` | Listener construction, middleware chain, rate limiting, TLS, graceful shutdown |
 
 This is a real improvement to existing structure, not incidental churn.
-`internal/server/handlers.go` is 940 lines across 38 functions, each of which
+`server/internal/server/handlers.go` is 940 lines across 38 functions, each of which
 currently interleaves four concerns: request decoding, input validation, the
 vault call, and response or error serialization. Huma removes three of the four.
 What remains in each handler is the vault call, which is the only part that was
@@ -73,12 +76,12 @@ preserve its actual shape:
 - The admin mux registers **both** groups.
 - Each group is registered with a `model.ListenerKind`, which flows into policy
   evaluation — `network_scope=private_only` denies a request only when the
-  listener is `workload` (`internal/policy/evaluator.go`). The same operation is
+  listener is `workload` (`server/internal/policy/evaluator.go`). The same operation is
   therefore registered twice, once per listener kind, and behaves differently.
 
-So `internal/api` exposes two registration functions,
+So `server/internal/api` exposes two registration functions,
 `RegisterWorkloadOperations(api huma.API, listener model.ListenerKind)` and
-`RegisterAdminOperations(...)`, and `internal/server` builds one `humago.New`
+`RegisterAdminOperations(...)`, and `server/internal/server` builds one `humago.New`
 API per mux and calls the same combinations it calls today. The listener kind
 stays an explicit parameter rather than becoming implicit in the API instance,
 because it changes authorization behaviour.
@@ -102,7 +105,7 @@ of both groups, since that fact is not expressible in either document alone.
 
 ### Operation declaration
 
-Wire types stay defined once, in `internal/model`. Huma input and output types
+Wire types stay defined once, in `server/internal/model`. Huma input and output types
 are thin wrappers that add routing and parameter metadata:
 
 ```go
@@ -149,19 +152,20 @@ Boveda returns:
 {"error": "secret not found", "code": "not_found", "request_id": "01JF..."}
 ```
 
-`pkg/client` parses exactly this shape. `APIError.Code` drives `IsNotFound`,
+`sdk/go` parses exactly this shape. `APIError.Code` drives `IsNotFound`,
 `IsUnauthorized`, `IsForbidden` and `IsConflict`, which the CLI, the broker
-daemon (`internal/broker`), and the Infisical importer (`internal/importer`) all
+daemon (`server/internal/broker`), and the Infisical importer
+(`server/internal/importer`) all
 depend on for control flow.
 
 Huma defaults to RFC 7807 `application/problem+json` with `status`, `title`,
 `detail` and `errors`. Adopting that default silently breaks every existing
 client.
 
-Resolution: `internal/api/errors.go` defines a Boveda error type implementing
+Resolution: `server/internal/api/errors.go` defines a Boveda error type implementing
 `huma.StatusError`, reporting `application/json` as its content type and
 marshalling to the existing shape. `huma.NewError` is overridden to return it.
-A single table maps `internal/model` typed error codes to HTTP status plus
+A single table maps `server/internal/model` typed error codes to HTTP status plus
 `code` string.
 
 ### Validation failures
@@ -185,7 +189,7 @@ value for each.
 
 ### The regression gate
 
-`internal/server/server_test.go` and `pkg/client/client_test.go` must pass
+`server/internal/server/server_test.go` and `sdk/go/client_test.go` must pass
 **unmodified**. If a test requires modification to pass, that modification
 describes a wire break, and the production change is wrong.
 
@@ -232,8 +236,8 @@ generated Swift client. This keeps the iOS build reproducible and offline.
 
 | Concern | Approach |
 | --- | --- |
-| Wire compatibility | Existing `internal/server` and `pkg/client` suites, unmodified |
-| Error shape | Table test: every `internal/model` error code to exact status and JSON body |
+| Wire compatibility | Existing `server/internal/server` and `sdk/go` suites, unmodified |
+| Error shape | Table test: every `server/internal/model` error code to exact status and JSON body |
 | Validation errors | Table test: malformed requests produce the Boveda error shape |
 | Query parsing | Table test: accepted and rejected forms per parameter |
 | Operation behaviour | `humatest` per-operation tests for new input/output types |
@@ -246,7 +250,7 @@ The handler tests gain a mode that writes their response bodies to
 `api/testdata/fixtures/*.json`, one per operation, covering success and the
 common error cases. These files are committed.
 
-Sub-project 2 decodes these fixtures through the generated Swift types.
+Sub-project 3 decodes these fixtures through the generated Swift types.
 Code generation guarantees the client matches the description; it cannot
 guarantee the description matches what the server actually emits. The fixtures
 close that gap, and they are the strongest argument for keeping both
@@ -256,7 +260,7 @@ sub-projects in one repository.
 
 | Risk | Mitigation |
 | --- | --- |
-| Silent error-shape change breaks CLI, broker, importer | Error table test plus unmodified `pkg/client` suite |
+| Silent error-shape change breaks CLI, broker, importer | Error table test plus unmodified `sdk/go` suite |
 | Query parsing tightened, breaking existing callers | Per-parameter acceptance table test |
 | Huma validation rejects a request the vault previously accepted | Operation-level tests derived from existing handler tests |
 | Large single commit becomes unreviewable | Sequenced below; workload and admin migrate separately |
@@ -264,23 +268,24 @@ sub-projects in one repository.
 
 ## Sequence
 
-1. Add the Huma dependency. Create `internal/api` with both API constructors,
+1. Add the Huma dependency to `server/go.mod`. Create `server/internal/api`
+   with both API constructors,
    the Boveda error type, and the `huma.NewError` override. No operations yet.
    Error table test passes.
 2. Migrate workload operations: health, auth, folders, secrets, versions,
    rollback. Existing suites pass unmodified at each step.
 3. Migrate admin operations: status, projects, environments, identities, client
    secrets, policy check, OIDC simulate, audit, backup, restore, rekey.
-4. Delete `internal/server/handlers.go`. Reduce `internal/server/server.go` to
-   transport wiring.
+4. Delete `server/internal/server/handlers.go`. Reduce
+   `server/internal/server/server.go` to transport wiring.
 5. Add `task openapi`, commit both documents, add the CI diff gate.
 6. Add the fixture export mode and commit `api/testdata/fixtures/`.
 
 Steps 2 and 3 are each several commits. Steps 1, 5 and 6 are one each.
 
-## Prerequisite for sub-project 2
+## Prerequisite for sub-project 3
 
-Sub-project 2 additionally requires a new CLI command, `boveda identity
+Sub-project 3 additionally requires a new CLI command, `boveda identity
 provision --qr`, which creates a device identity and renders its enrollment
 payload as a terminal QR code. It is specified in the iOS design document
 because its payload format is an iOS concern, but it is implemented in this
@@ -289,9 +294,9 @@ repository and should land after step 6.
 ## Acceptance criteria
 
 - [ ] All 38 `/v1/*` operations are declared as Huma operations.
-- [ ] `internal/server/handlers.go` is deleted.
-- [ ] `internal/server/server_test.go` and `pkg/client/client_test.go` pass with
-      no modifications relative to the pre-migration revision.
+- [ ] `server/internal/server/handlers.go` is deleted.
+- [ ] `server/internal/server/server_test.go` and `sdk/go/client_test.go` pass
+      with no modifications relative to the pre-migration revision.
 - [ ] Error shape, validation error, and query parsing table tests pass.
 - [ ] `api/workload.openapi.yaml` and `api/admin.openapi.yaml` are committed and
       validate as OpenAPI 3.1.
