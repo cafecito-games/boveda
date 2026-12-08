@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Confirm enrollment</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column">
+
+  <div style="padding: 16px 18px 10px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; align-items: center; gap: 9px">
+      <span style="display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: rgba(52,211,153,0.14); border: 1px solid rgba(52,211,153,0.3); font: 600 12px -apple-system, system-ui, sans-serif; color: #34d399">
+        <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4 4.6 9 10 3.2" fill="none" stroke="#34d399" stroke-width="1.9" stroke-linecap="round"/></svg>
+        Reachable
+      </span>
+      <span style="font-size: 12px; color: #64748b">verified with /v1/healthz</span>
+    </div>
+    <h1 style="margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.5px; line-height: 34px">Enroll this device</h1>
+  </div>
+
+  <div style="flex-grow: 1; padding: 0 18px; display: flex; flex-direction: column; gap: 14px">
+
+    <div style="border-radius: 14px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); overflow: hidden">
+      <sc-for list="{{fields}}" as="field" hint-placeholder-count="4">
+        <div style="display: flex; align-items: baseline; gap: 12px; padding: 11px 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+          <span style="font-size: 12px; color: #94a3b8; width: 86px; flex-shrink: 0">{{field.label}}</span>
+          <span style="font-size: 13px; font-weight: 500; font-family: {{field.font}}; overflow-wrap: anywhere">{{field.value}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">EFFECTIVE POLICIES &middot; FROM /v1/auth/whoami</span>
+      <sc-for list="{{policies}}" as="rule" hint-placeholder-count="2">
+        <div style="padding: 11px 13px; border-radius: 12px; background: rgba(255,255,255,0.04); border-left: 2px solid {{rule.tint}}; display: flex; flex-direction: column; gap: 5px">
+          <div style="display: flex; align-items: center; gap: 7px">
+            <span style="font: 700 10px -apple-system, system-ui, sans-serif; letter-spacing: 0.6px; padding: 2px 6px; border-radius: 5px; background: {{rule.chipBackground}}; color: {{rule.tint}}">{{rule.effect}}</span>
+            <span style="font-size: 12px; color: #cbd5e1">{{rule.actions}}</span>
+          </div>
+          <span style="font-size: 12px; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{rule.scope}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="padding: 12px 13px; border-radius: 12px; background: rgba(255,255,255,0.04); display: flex; gap: 10px; align-items: flex-start">
+      <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" style="flex-shrink: 0; margin-top: 1px"><rect x="4" y="9" width="12" height="8" rx="2" fill="none" stroke="#38bdf8" stroke-width="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9" fill="none" stroke="#38bdf8" stroke-width="1.5"/></svg>
+      <p style="margin: 0; font-size: 12px; line-height: 18px; color: #94a3b8">The client secret is stored in the Keychain, locked to this device and to your current Face&nbsp;ID. Access tokens are never written to disk.</p>
+    </div>
+
+  </div>
+
+  <div style="padding: 14px 18px 32px; display: flex; flex-direction: column; gap: 10px">
+    <a href="Main.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 50px; border-radius: 14px; background: {{accent}}; color: #04121c; font: 600 16px -apple-system, system-ui, sans-serif; text-decoration: none">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7.5V6a6 6 0 0 1 12 0v1.5" fill="none" stroke="#04121c" stroke-width="2" stroke-linecap="round"/><rect x="4" y="9" width="12" height="8" rx="2.4" fill="none" stroke="#04121c" stroke-width="2"/></svg>
+      Store with Face ID
+    </a>
+    <a href="Welcome.dc.html" style="text-align: center; padding: 11px; font: 600 15px -apple-system, system-ui, sans-serif; color: #94a3b8; text-decoration: none">Discard this code</a>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      fields: [
+        { label: 'Server', value: 'boveda.example.ts.net', font: mono },
+        { label: 'Identity', value: 'boveda-ios-christians-iphone', font: mono },
+        { label: 'Auth type', value: 'universal', font: mono },
+        { label: 'Token TTL', value: '15 minutes, max 8 hours', font: '-apple-system, system-ui, sans-serif' }
+      ],
+      policies: [
+        {
+          effect: 'ALLOW',
+          tint: '#34d399',
+          chipBackground: 'rgba(52,211,153,0.16)',
+          actions: 'list, read, write, delete',
+          scope: 'boveda-prod, cafecito-web / * / **'
+        },
+        {
+          effect: 'DENY',
+          tint: '#fb7185',
+          chipBackground: 'rgba(251,113,133,0.16)',
+          actions: 'write, delete',
+          scope: '* / production / /billing/**'
+        }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

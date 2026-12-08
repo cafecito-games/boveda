@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>iPad — split view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 1194px; height: 834px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; overflow: hidden">
+
+  <div style="width: 272px; flex-shrink: 0; border-right: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.02); display: flex; flex-direction: column; padding: 22px 14px">
+    <div style="display: flex; align-items: center; gap: 9px; padding: 0 6px 18px">
+      <svg width="20" height="20" viewBox="0 0 40 40" role="img" aria-label="Boveda"><rect x="6" y="15" width="28" height="19" rx="4" fill="none" stroke="#38bdf8" stroke-width="2.6"/><path d="M13 15V11a7 7 0 0 1 14 0v4" fill="none" stroke="#38bdf8" stroke-width="2.6"/></svg>
+      <span style="font: 700 15px -apple-system, system-ui, sans-serif; letter-spacing: -0.2px">Boveda</span>
+      <div style="flex-grow: 1"></div>
+      <span style="width: 7px; height: 7px; border-radius: 50%; background: #34d399"></span>
+    </div>
+
+    <sc-for list="{{tree}}" as="project" hint-placeholder-count="3">
+      <div style="margin-bottom: 14px">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 9px">
+          <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="#64748b" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span style="font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1">{{project.slug}}</span>
+        </div>
+        <sc-for list="{{project.environments}}" as="environment" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center; gap: 9px; min-height: 34px; margin-left: 17px; padding: 0 9px; border-radius: 9px; background: {{environment.background}}">
+            <span style="width: 5px; height: 5px; border-radius: 50%; background: {{environment.dot}}"></span>
+            <span style="font: 600 13px -apple-system, system-ui, sans-serif; color: {{environment.tint}}">{{environment.slug}}</span>
+            <div style="flex-grow: 1"></div>
+            <span style="font-size: 11px; color: #64748b">{{environment.count}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </sc-for>
+
+    <div style="flex-grow: 1"></div>
+
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <sc-for list="{{sidebarTabs}}" as="item" hint-placeholder-count="3">
+        <div style="display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 9px; border-radius: 9px">
+          <div style="width: 16px; height: 16px; border-radius: 5px; border: 1.6px solid #64748b"></div>
+          <span style="font: 600 13px -apple-system, system-ui, sans-serif; color: #94a3b8">{{item}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="width: 352px; flex-shrink: 0; border-right: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; padding: 22px 16px 0">
+    <div style="display: flex; align-items: center; padding-bottom: 12px">
+      <h1 style="margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.4px">database</h1>
+      <div style="flex-grow: 1"></div>
+      <button type="button" aria-label="Add secret" style="width: 30px; height: 30px; border: none; border-radius: 50%; background: rgba(56,189,248,0.16); color: #38bdf8; font: 400 20px -apple-system, system-ui, sans-serif; line-height: 1">+</button>
+    </div>
+
+    <label style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px; border-radius: 10px; background: rgba(255,255,255,0.07); margin-bottom: 14px">
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="#94a3b8" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span style="color: #94a3b8; font-size: 14px">Search this environment</span>
+    </label>
+
+    <div style="display: flex; flex-direction: column; gap: 5px">
+      <sc-for list="{{secrets}}" as="row" hint-placeholder-count="5">
+        <div style="display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 11px; border-radius: 11px; background: {{row.background}}; border: 1px solid {{row.border}}">
+          <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" style="flex-shrink: 0"><rect x="4" y="9" width="12" height="8" rx="2" fill="none" stroke="#94a3b8" stroke-width="1.6"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9" fill="none" stroke="#94a3b8" stroke-width="1.6"/></svg>
+          <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+            <span style="font-size: 13px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{row.name}}</span>
+            <span style="font-size: 11px; color: #64748b">{{row.meta}}</span>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; display: flex; flex-direction: column; padding: 22px 26px 0; min-width: 0">
+    <div style="display: flex; align-items: center; gap: 10px; padding-bottom: 14px">
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace">DATABASE_URL</h2>
+      <div style="flex-grow: 1"></div>
+      <button type="button" style="min-height: 34px; padding: 0 13px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; background: none; color: #e2e8f0; font: 600 13px -apple-system, system-ui, sans-serif">Edit</button>
+      <button type="button" style="min-height: 34px; padding: 0 13px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; background: none; color: #e2e8f0; font: 600 13px -apple-system, system-ui, sans-serif">History</button>
+    </div>
+
+    <div style="display: flex; gap: 18px; align-items: flex-start">
+      <div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 13px">
+        <div style="padding: 16px; border-radius: 14px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 13px">
+          <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">VALUE</span>
+          <div style="font: 500 18px ui-monospace, SFMono-Regular, Menlo, monospace; color: #475569; letter-spacing: 3px">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</div>
+          <button type="button" style="display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; border-radius: 11px; background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.32); color: {{accent}}; font: 600 14px -apple-system, system-ui, sans-serif">
+            <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7.5V6a6 6 0 0 1 12 0v1.5" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/><rect x="4" y="9" width="12" height="8" rx="2.4" fill="none" stroke="#38bdf8" stroke-width="1.8"/></svg>
+            Reveal with Touch ID
+          </button>
+        </div>
+
+        <div style="border-radius: 14px; background: rgba(255,255,255,0.04); overflow: hidden">
+          <sc-for list="{{metadata}}" as="row" hint-placeholder-count="5">
+            <div style="display: flex; align-items: baseline; gap: 12px; padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+              <span style="font-size: 12px; color: #94a3b8; width: 94px; flex-shrink: 0">{{row.label}}</span>
+              <span style="font-size: 12px; font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; overflow-wrap: anywhere">{{row.value}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+
+      <div style="width: 236px; flex-shrink: 0; padding: 14px; border-radius: 14px; background: rgba(255,255,255,0.04); display: flex; flex-direction: column; gap: 10px">
+        <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">RECENT VERSIONS</span>
+        <sc-for list="{{versions}}" as="entry" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center; gap: 9px; min-height: 38px">
+            <span style="font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: {{entry.tint}}; width: 22px">v{{entry.version}}</span>
+            <div style="display: flex; flex-direction: column; gap: 1px; min-width: 0">
+              <span style="font-size: 11px; color: #cbd5e1">{{entry.author}}</span>
+              <span style="font-size: 10px; color: #64748b">{{entry.when}}</span>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const selectedEnvironment = { background: 'rgba(56,189,248,0.14)', tint: '#38bdf8', dot: '#38bdf8' };
+    const plainEnvironment = { background: 'none', tint: '#cbd5e1', dot: '#475569' };
+    const selectedRow = { background: 'rgba(56,189,248,0.1)', border: 'rgba(56,189,248,0.3)' };
+    const plainRow = { background: 'rgba(255,255,255,0.05)', border: 'rgba(255,255,255,0.06)' };
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      tree: [
+        {
+          slug: 'boveda-prod',
+          environments: [
+            { slug: 'production', count: '128', ...selectedEnvironment },
+            { slug: 'staging', count: '94', ...plainEnvironment },
+            { slug: 'preview', count: '41', ...plainEnvironment }
+          ]
+        },
+        {
+          slug: 'cafecito-web',
+          environments: [
+            { slug: 'production', count: '31', ...plainEnvironment },
+            { slug: 'staging', count: '16', ...plainEnvironment }
+          ]
+        },
+        {
+          slug: 'uzir-game',
+          environments: [
+            { slug: 'production', count: '12', ...plainEnvironment },
+            { slug: 'staging', count: '7', ...plainEnvironment }
+          ]
+        }
+      ],
+      sidebarTabs: ['Admin', 'Activity', 'Settings'],
+      secrets: [
+        { name: 'DATABASE_URL', meta: 'v3 · 2d ago', ...selectedRow },
+        { name: 'DB_PASSWORD', meta: 'v7 · 6h ago', ...plainRow },
+        { name: 'PGBOUNCER_AUTH', meta: 'v1 · 3w ago', ...plainRow },
+        { name: 'READ_REPLICA_CA', meta: 'v2 · 1mo ago', ...plainRow },
+        { name: 'MIGRATION_TOKEN', meta: 'v4 · 2mo ago', ...plainRow }
+      ],
+      metadata: [
+        { label: 'Path', value: '/database' },
+        { label: 'Content type', value: 'text/plain' },
+        { label: 'Byte length', value: '87' },
+        { label: 'SHA256', value: '9f2c4ab1…38e7d05c' },
+        { label: 'Updated by', value: 'christian' }
+      ],
+      versions: [
+        { version: 3, author: 'christian', when: '2 days ago', tint: '#38bdf8' },
+        { version: 2, author: 'ci-deploy', when: '3 weeks ago', tint: '#e2e8f0' },
+        { version: 1, author: 'christian', when: '14 Mar 2026', tint: '#e2e8f0' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

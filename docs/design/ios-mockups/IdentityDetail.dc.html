@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Identity detail</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 9px">
+    <div style="display: flex; align-items: center">
+      <a href="IdentitiesList.dc.html" style="display: flex; align-items: center; gap: 4px; font: 600 15px -apple-system, system-ui, sans-serif; color: {{accent}}; text-decoration: none">
+        <svg width="9" height="15" viewBox="0 0 9 15" aria-hidden="true"><path d="M7 1.5 2 7.5 7 13.5" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"/></svg>
+        Identities
+      </a>
+      <div style="flex-grow: 1"></div>
+      <button type="button" style="font: 600 15px -apple-system, system-ui, sans-serif; border: none; background: none; color: {{accent}}">Edit</button>
+    </div>
+    <h1 style="margin: 0; font-size: 21px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; line-height: 26px">ci-deploy</h1>
+    <div style="display: flex; flex-wrap: wrap; gap: 6px">
+      <sc-for list="{{chips}}" as="chip" hint-placeholder-count="3">
+        <span style="padding: 4px 9px; border-radius: 7px; background: {{chip.background}}; font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: {{chip.tint}}">{{chip.label}}</span>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 4px 18px 0; display: flex; flex-direction: column; gap: 13px">
+
+    <div style="display: flex; flex-direction: column; gap: 7px">
+      <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">OIDC TRUST</span>
+      <div style="border-radius: 13px; background: rgba(255,255,255,0.04); overflow: hidden">
+        <sc-for list="{{oidc}}" as="row" hint-placeholder-count="4">
+          <div style="display: flex; align-items: baseline; gap: 10px; padding: 9px 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+            <span style="font-size: 11px; color: #94a3b8; width: 62px; flex-shrink: 0">{{row.label}}</span>
+            <span style="font-size: 11px; font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; overflow-wrap: anywhere">{{row.value}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 7px">
+      <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">POLICIES</span>
+      <sc-for list="{{policies}}" as="rule" hint-placeholder-count="2">
+        <div style="padding: 11px 13px; border-radius: 12px; background: rgba(255,255,255,0.04); border-left: 2px solid {{rule.tint}}; display: flex; flex-direction: column; gap: 5px">
+          <div style="display: flex; align-items: center; gap: 7px">
+            <span style="font: 700 10px -apple-system, system-ui, sans-serif; letter-spacing: 0.6px; padding: 2px 6px; border-radius: 5px; background: {{rule.chipBackground}}; color: {{rule.tint}}">{{rule.effect}}</span>
+            <span style="font-size: 12px; color: #cbd5e1">{{rule.actions}}</span>
+          </div>
+          <span style="font-size: 11px; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{rule.scope}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 7px">
+      <div style="display: flex; align-items: center; padding: 0 2px">
+        <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">CLIENT SECRETS</span>
+        <div style="flex-grow: 1"></div>
+        <a href="ClientSecretReveal.dc.html" style="font: 600 12px -apple-system, system-ui, sans-serif; color: {{accent}}; text-decoration: none">Mint new</a>
+      </div>
+      <div style="border-radius: 13px; background: rgba(255,255,255,0.05); overflow: hidden">
+        <sc-for list="{{secrets}}" as="credential" hint-placeholder-count="2">
+          <div style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+              <span style="font-size: 12px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: {{credential.nameTint}}">{{credential.prefix}}&hellip;</span>
+              <span style="font-size: 10px; color: #64748b">{{credential.detail}}</span>
+            </div>
+            <div style="flex-grow: 1"></div>
+            <span style="font: 600 9px -apple-system, system-ui, sans-serif; letter-spacing: 0.5px; padding: 2px 6px; border-radius: 5px; background: {{credential.stateBackground}}; color: {{credential.stateTint}}">{{credential.state}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="display: flex; gap: 8px">
+      <a href="DangerConfirm.dc.html" style="flex-grow: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 12px; background: rgba(251,191,36,0.12); color: #fbbf24; font: 600 13px -apple-system, system-ui, sans-serif; text-decoration: none">Revoke live tokens</a>
+      <a href="DangerConfirm.dc.html" style="flex-grow: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 12px; background: rgba(251,113,133,0.12); color: #fb7185; font: 600 13px -apple-system, system-ui, sans-serif; text-decoration: none">Delete identity</a>
+    </div>
+
+  </div>
+
+  <div style="height: 22px"></div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      chips: [
+        { label: 'oidc', background: 'rgba(167,139,250,0.16)', tint: '#a78bfa' },
+        { label: 'network_scope: any', background: 'rgba(255,255,255,0.07)', tint: '#cbd5e1' },
+        { label: 'ttl 900s / max 3600s', background: 'rgba(255,255,255,0.07)', tint: '#cbd5e1' }
+      ],
+      oidc: [
+        { label: 'Provider', value: 'github' },
+        { label: 'Issuer', value: 'https://token.actions.githubusercontent.com' },
+        { label: 'Audience', value: 'boveda' },
+        { label: 'Claims', value: 'repository: cafecito-games/*' }
+      ],
+      policies: [
+        {
+          effect: 'ALLOW',
+          tint: '#34d399',
+          chipBackground: 'rgba(52,211,153,0.16)',
+          actions: 'list, read',
+          scope: '* / production, staging / **'
+        },
+        {
+          effect: 'ALLOW',
+          tint: '#34d399',
+          chipBackground: 'rgba(52,211,153,0.16)',
+          actions: 'write',
+          scope: 'boveda-prod / staging / /database/**'
+        }
+      ],
+      secrets: [
+        {
+          prefix: 'bvd_sk_7f2a',
+          detail: 'created 2 Feb 2026 · expires 2 Feb 2027',
+          state: 'ACTIVE',
+          nameTint: '#e2e8f0',
+          stateBackground: 'rgba(52,211,153,0.16)',
+          stateTint: '#34d399'
+        },
+        {
+          prefix: 'bvd_sk_1c90',
+          detail: 'revoked 14 Nov 2026',
+          state: 'REVOKED',
+          nameTint: '#64748b',
+          stateBackground: 'rgba(255,255,255,0.07)',
+          stateTint: '#94a3b8'
+        }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

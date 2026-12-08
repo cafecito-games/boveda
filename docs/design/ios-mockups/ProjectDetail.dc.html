@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project detail</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 9px">
+    <div style="display: flex; align-items: center">
+      <a href="ProjectsList.dc.html" style="display: flex; align-items: center; gap: 4px; font: 600 15px -apple-system, system-ui, sans-serif; color: {{accent}}; text-decoration: none">
+        <svg width="9" height="15" viewBox="0 0 9 15" aria-hidden="true"><path d="M7 1.5 2 7.5 7 13.5" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"/></svg>
+        Projects
+      </a>
+      <div style="flex-grow: 1"></div>
+      <button type="button" style="font: 600 15px -apple-system, system-ui, sans-serif; border: none; background: none; color: {{accent}}">Edit</button>
+    </div>
+    <h1 style="margin: 0; font-size: 26px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: -0.4px">boveda-prod</h1>
+    <span style="font-size: 13px; color: #94a3b8">Boveda production vault</span>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 4px 18px 0; display: flex; flex-direction: column; gap: 14px">
+
+    <div style="border-radius: 13px; background: rgba(255,255,255,0.04); overflow: hidden">
+      <sc-for list="{{metadata}}" as="row" hint-placeholder-count="3">
+        <div style="display: flex; align-items: baseline; gap: 12px; padding: 10px 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+          <span style="font-size: 12px; color: #94a3b8; width: 76px; flex-shrink: 0">{{row.label}}</span>
+          <span style="font-size: 12px; font-weight: 500; font-family: {{row.font}}; color: #e2e8f0; overflow-wrap: anywhere">{{row.value}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; padding: 0 2px">
+        <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">ENVIRONMENTS</span>
+        <div style="flex-grow: 1"></div>
+        <button type="button" style="font: 600 12px -apple-system, system-ui, sans-serif; border: none; background: none; color: {{accent}}">Add</button>
+      </div>
+      <div style="border-radius: 13px; background: rgba(255,255,255,0.05); overflow: hidden">
+        <sc-for list="{{environments}}" as="environment" hint-placeholder-count="4">
+          <div style="display: flex; align-items: center; gap: 11px; min-height: 52px; padding: 0 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+              <span style="font-size: 14px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace">{{environment.slug}}</span>
+              <span style="font-size: 11px; color: #64748b">{{environment.detail}}</span>
+            </div>
+            <div style="flex-grow: 1"></div>
+            <a href="DangerConfirm.dc.html" aria-label="Delete environment" style="width: 30px; height: 30px; border-radius: 8px; background: rgba(251,113,133,0.1); display: flex; align-items: center; justify-content: center; text-decoration: none">
+              <svg width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 5h11M7 5V3.5h4V5M5 5l.8 9.5h6.4L13 5" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </a>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #fb7185; padding: 0 2px">DANGER ZONE</span>
+      <a href="DangerConfirm.dc.html" style="display: flex; align-items: center; gap: 11px; min-height: 50px; padding: 0 14px; border-radius: 13px; background: rgba(251,113,133,0.08); border: 1px solid rgba(251,113,133,0.22); text-decoration: none">
+        <svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true" style="flex-shrink: 0"><path d="M3.5 5h11M7 5V3.5h4V5M5 5l.8 9.5h6.4L13 5" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <span style="font: 600 14px -apple-system, system-ui, sans-serif; color: #fb7185">Delete project</span>
+          <span style="font-size: 11px; color: #94a3b8">Face ID, then type the slug</span>
+        </div>
+      </a>
+    </div>
+
+  </div>
+
+  <div style="height: 26px"></div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+    const sans = '-apple-system, system-ui, sans-serif';
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      metadata: [
+        { label: 'Secrets', value: '128 across 4 environments', font: sans },
+        { label: 'Created', value: '2 Feb 2026', font: sans },
+        { label: 'Updated', value: '2 days ago', font: sans },
+        { label: 'DEK', value: 'kek-2026-03 · wrapped', font: mono }
+      ],
+      environments: [
+        { slug: 'production', detail: '128 secrets · 7 folders' },
+        { slug: 'staging', detail: '94 secrets · 6 folders' },
+        { slug: 'preview', detail: '41 secrets · 3 folders' },
+        { slug: 'local', detail: '12 secrets · 1 folder' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

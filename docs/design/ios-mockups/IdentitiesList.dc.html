@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Identities</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 11px">
+    <div style="display: flex; align-items: center">
+      <a href="AdminHome.dc.html" style="display: flex; align-items: center; gap: 4px; font: 600 15px -apple-system, system-ui, sans-serif; color: {{accent}}; text-decoration: none">
+        <svg width="9" height="15" viewBox="0 0 9 15" aria-hidden="true"><path d="M7 1.5 2 7.5 7 13.5" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"/></svg>
+        Admin
+      </a>
+      <div style="flex-grow: 1"></div>
+      <button type="button" aria-label="Create identity" style="width: 34px; height: 34px; border: none; border-radius: 50%; background: rgba(167,139,250,0.18); color: #a78bfa; font: 400 22px -apple-system, system-ui, sans-serif; line-height: 1">+</button>
+    </div>
+    <h1 style="margin: 0; font-size: 30px; letter-spacing: -0.6px; font-weight: 700">Identities</h1>
+
+    <div style="display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,0.06)">
+      <div style="flex-grow: 1; text-align: center; padding: 6px 0; border-radius: 8px; background: rgba(255,255,255,0.12); font: 600 12px -apple-system, system-ui, sans-serif">All</div>
+      <div style="flex-grow: 1; text-align: center; padding: 6px 0; border-radius: 8px; font: 600 12px -apple-system, system-ui, sans-serif; color: #94a3b8">universal</div>
+      <div style="flex-grow: 1; text-align: center; padding: 6px 0; border-radius: 8px; font: 600 12px -apple-system, system-ui, sans-serif; color: #94a3b8">oidc</div>
+      <div style="flex-grow: 1; text-align: center; padding: 6px 0; border-radius: 8px; font: 600 12px -apple-system, system-ui, sans-serif; color: #94a3b8">admin</div>
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 4px 18px 0; display: flex; flex-direction: column; gap: 7px">
+    <sc-for list="{{identities}}" as="identity" hint-placeholder-count="6">
+      <a href="IdentityDetail.dc.html" style="display: flex; align-items: center; gap: 11px; min-height: 62px; padding: 0 13px; border-radius: 13px; background: {{identity.background}}; border: 1px solid {{identity.border}}; text-decoration: none; color: inherit">
+        <div style="width: 8px; height: 8px; border-radius: 50%; background: {{identity.statusColor}}; flex-shrink: 0"></div>
+        <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0">
+          <span style="font-size: 14px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{identity.name}}</span>
+          <span style="font-size: 11px; color: #94a3b8">{{identity.detail}}</span>
+        </div>
+        <div style="flex-grow: 1"></div>
+        <span style="padding: 3px 7px; border-radius: 6px; background: {{identity.chipBackground}}; font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; color: {{identity.chipTint}}; flex-shrink: 0">{{identity.authType}}</span>
+        <svg width="8" height="13" viewBox="0 0 8 13" aria-hidden="true" style="flex-shrink: 0"><path d="M1.5 1.5 6 6.5 1.5 11.5" fill="none" stroke="#475569" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </a>
+    </sc-for>
+  </div>
+
+  <div style="height: 26px"></div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const plain = { background: 'rgba(255,255,255,0.05)', border: 'rgba(255,255,255,0.07)' };
+    const thisDevice = { background: 'rgba(56,189,248,0.08)', border: 'rgba(56,189,248,0.26)' };
+    const universal = { chipBackground: 'rgba(56,189,248,0.15)', chipTint: '#38bdf8' };
+    const oidc = { chipBackground: 'rgba(167,139,250,0.16)', chipTint: '#a78bfa' };
+    const admin = { chipBackground: 'rgba(251,191,36,0.16)', chipTint: '#fbbf24' };
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      identities: [
+        { name: 'boveda-ios-christians-iphone', detail: 'this device · 1 secret · active now', authType: 'universal', statusColor: '#34d399', ...thisDevice, ...universal },
+        { name: 'ci-deploy', detail: 'GitHub Actions · cafecito-games/* · 4h ago', authType: 'oidc', statusColor: '#34d399', ...plain, ...oidc },
+        { name: 'christian-laptop', detail: '2 secrets · 1 revoked · 20m ago', authType: 'universal', statusColor: '#34d399', ...plain, ...universal },
+        { name: 'bootstrap-admin', detail: 'private_only · 3 weeks ago', authType: 'admin', statusColor: '#fbbf24', ...plain, ...admin },
+        { name: 'uzir-game-server', detail: '1 secret · 2 days ago', authType: 'universal', statusColor: '#34d399', ...plain, ...universal },
+        { name: 'old-jenkins', detail: 'disabled · no live tokens', authType: 'universal', statusColor: '#64748b', ...plain, ...universal }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
