@@ -33,6 +33,7 @@ func (app *cliApp) newIdentityCommand() *cobra.Command {
 		app.newIdentityDeleteCommand(),
 		app.newIdentityCreateGitHubOIDCCommand(),
 		app.newIdentityApplyCommand(),
+		app.newIdentityProvisionCommand(),
 		app.newIdentitySecretCommand(),
 		app.newIdentityRevokeTokensCommand(),
 		app.newIdentityPolicyCommand(),

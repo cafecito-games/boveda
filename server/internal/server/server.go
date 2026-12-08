@@ -106,14 +106,14 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger, optio
 	workloadAPI := api.NewWorkloadAPI(workloadMux)
 	api.RegisterWorkloadOperations(workloadAPI, apiDeps, model.ListenerWorkload)
 	if cfg.Server.AllowAdminOnWorkload {
-		srv.registerAdminRoutes(workloadMux, model.ListenerWorkload)
+		api.RegisterAdminOperations(workloadAPI, apiDeps, model.ListenerWorkload)
 	}
 	srv.workloadHandler = srv.wrapHandler(model.ListenerWorkload, srv.authMiddleware(workloadMux, model.ListenerWorkload, workloadMux))
 
 	adminMux := http.NewServeMux()
 	adminAPI := api.NewAdminAPI(adminMux)
 	api.RegisterWorkloadOperations(adminAPI, apiDeps, model.ListenerAdmin)
-	srv.registerAdminRoutes(adminMux, model.ListenerAdmin)
+	api.RegisterAdminOperations(adminAPI, apiDeps, model.ListenerAdmin)
 	srv.adminHandler = srv.wrapHandler(model.ListenerAdmin, srv.authMiddleware(adminMux, model.ListenerAdmin, adminMux))
 
 	return srv, nil
@@ -261,36 +261,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func (s *Server) registerAdminRoutes(mux *http.ServeMux, listener model.ListenerKind) {
-	mux.HandleFunc("GET /v1/admin/status", s.handleAdminStatus(listener))
-
-	mux.HandleFunc("GET /v1/admin/projects", s.handleListProjects(listener))
-	mux.HandleFunc("POST /v1/admin/projects", s.handleCreateProject(listener))
-	mux.HandleFunc("GET /v1/admin/projects/{project}", s.handleGetProject(listener))
-	mux.HandleFunc("PATCH /v1/admin/projects/{project}", s.handleUpdateProject(listener))
-	mux.HandleFunc("DELETE /v1/admin/projects/{project}", s.handleDeleteProject(listener))
-
-	mux.HandleFunc("POST /v1/admin/projects/{project}/envs", s.handleCreateEnvironment(listener))
-	mux.HandleFunc("DELETE /v1/admin/projects/{project}/envs/{env}", s.handleDeleteEnvironment(listener))
-
-	mux.HandleFunc("GET /v1/admin/identities", s.handleListIdentities(listener))
-	mux.HandleFunc("POST /v1/admin/identities", s.handleCreateIdentity(listener))
-	mux.HandleFunc("GET /v1/admin/identities/{id}", s.handleGetIdentity(listener))
-	mux.HandleFunc("PATCH /v1/admin/identities/{id}", s.handleUpdateIdentity(listener))
-	mux.HandleFunc("DELETE /v1/admin/identities/{id}", s.handleDeleteIdentity(listener))
-
-	mux.HandleFunc("POST /v1/admin/identities/{id}/secrets", s.handleCreateClientSecret(listener))
-	mux.HandleFunc("DELETE /v1/admin/identities/{id}/secrets/{secret_id}", s.handleRevokeClientSecret(listener))
-	mux.HandleFunc("POST /v1/admin/identities/{id}/revoke-tokens", s.handleRevokeIdentityTokens(listener))
-
-	mux.HandleFunc("POST /v1/admin/policies/check", s.handleCheckPolicy(listener))
-	mux.HandleFunc("POST /v1/admin/oidc/simulate", s.handleSimulateOIDC(listener))
-	mux.HandleFunc("GET /v1/admin/audit", s.handleQueryAudit(listener))
-	mux.HandleFunc("POST /v1/admin/rekey", s.handleRekey(listener))
-	mux.HandleFunc("POST /v1/admin/backup", s.handleExportBackup(listener))
-	mux.HandleFunc("POST /v1/admin/restore", s.handleRestoreBackup(listener))
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {

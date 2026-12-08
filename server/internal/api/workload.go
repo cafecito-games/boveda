@@ -19,10 +19,6 @@ import (
 	"github.com/cafecito-games/boveda/server/internal/vault"
 )
 
-var bearerAuthSecurity = []map[string][]string{
-	{"bearerAuth": {}},
-}
-
 func requireCaller(ctx context.Context) (*vault.Caller, error) {
 	caller := CallerFromContext(ctx)
 	if caller == nil {
@@ -36,6 +32,7 @@ func mapOperationError(ctx context.Context, deps Dependencies, operation string,
 		return nil
 	}
 	mapped := MapError(ctx, err)
+	recordErrorCode(ctx, mapped.Code)
 	if mapped.GetStatus() >= http.StatusInternalServerError && mapped.GetStatus() != http.StatusServiceUnavailable {
 		actorID := ""
 		if caller := CallerFromContext(ctx); caller != nil && caller.Identity != nil {

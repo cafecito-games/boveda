@@ -32,9 +32,10 @@ const (
 type contextKey string
 
 const (
-	contextKeyRequestID contextKey = "request_id"
-	contextKeySourceIP  contextKey = "source_ip"
-	contextKeyCaller    contextKey = "caller"
+	contextKeyRequestID         contextKey = "request_id"
+	contextKeySourceIP          contextKey = "source_ip"
+	contextKeyCaller            contextKey = "caller"
+	contextKeyErrorCodeRecorder contextKey = "error_code_recorder"
 )
 
 // Dependencies holds the runtime services required by API operation handlers.
@@ -92,6 +93,24 @@ func CallerFromContext(ctx context.Context) *vault.Caller {
 	return nil
 }
 
+// WithErrorCodeRecorder returns a derived context carrying a callback that
+// records the wire error code for observability middleware.
+func WithErrorCodeRecorder(ctx context.Context, recorder func(string)) context.Context {
+	if recorder == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, contextKeyErrorCodeRecorder, recorder)
+}
+
+func recordErrorCode(ctx context.Context, code string) {
+	if ctx == nil || code == "" {
+		return
+	}
+	if recorder, ok := ctx.Value(contextKeyErrorCodeRecorder).(func(string)); ok && recorder != nil {
+		recorder(code)
+	}
+}
+
 // NewWorkloadConfig constructs the Huma configuration for the workload operation group.
 func NewWorkloadConfig() huma.Config {
 	return newBaseConfig(
@@ -133,7 +152,13 @@ func RegisterWorkloadOperations(humaAPI huma.API, deps Dependencies, listener mo
 }
 
 // RegisterAdminOperations registers all admin /v1/admin/* operations on api for listener.
-func RegisterAdminOperations(_ huma.API, _ Dependencies, _ model.ListenerKind) {
+func RegisterAdminOperations(api huma.API, deps Dependencies, listener model.ListenerKind) {
+	registerAdminStatusOperations(api, deps, listener)
+	registerAdminProjectOperations(api, deps, listener)
+	registerAdminIdentityOperations(api, deps, listener)
+	registerAdminPolicyOperations(api, deps, listener)
+	registerAdminAuditOperations(api, deps, listener)
+	registerAdminBackupOperations(api, deps, listener)
 }
 
 func newBaseConfig(title, description, serverURL, serverDescription string) huma.Config {

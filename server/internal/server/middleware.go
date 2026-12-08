@@ -239,6 +239,9 @@ func (s *Server) observabilityMiddleware(listener model.ListenerKind, next http.
 
 		meta := &requestTelemetryMeta{}
 		ctx = context.WithValue(ctx, contextKeyTelemetryMeta, meta)
+		ctx = api.WithErrorCodeRecorder(ctx, func(code string) {
+			meta.errorCode = code
+		})
 
 		ctx, span := s.telemetry.StartSpan(ctx, request.Method, "http.server", observe.Attributes{
 			"http.method": request.Method,
