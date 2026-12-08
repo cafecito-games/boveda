@@ -20,7 +20,7 @@ sudo chown root:root /etc/boveda/master.kek && sudo chmod 0400 /etc/boveda/maste
 sudo install -d -o boveda -g boveda -m 0750 /var/lib/boveda
 ```
 
-Start from [`configs/systemd/boveda.service`][boveda-service] and place it at
+Start from [`server/configs/systemd/boveda.service`][boveda-service] and place it at
 `/etc/systemd/system/boveda.service` (raising `TimeoutStopSec` to `30s` so it safely exceeds the
 15s graceful drain):
 
@@ -102,7 +102,7 @@ sudo systemctl enable --now caddy && sudo systemctl reload caddy
 ### Optional: `boveda agent` systemd template (`boveda-agent@.service`)
 
 On Linux hosts running the local token broker, install
-[`configs/systemd/boveda-agent@.service`][agent-service] at
+[`server/configs/systemd/boveda-agent@.service`][agent-service] at
 `/etc/systemd/system/boveda-agent@.service`:
 
 ```sh
@@ -182,13 +182,13 @@ reboots, install a LaunchDaemon under `/Library/LaunchDaemons` (`root:wheel`, mo
 
 ## Docker / `docker compose`
 
-Prefer the repository's [`docker-compose.yaml`][compose] + [`configs/container.yaml`][container]
+Prefer the repository's [`docker-compose.yaml`][compose] + [`server/configs/container.yaml`][container]
 over a hand-written `docker run` — it already sets `:8443`/`:8444`, loopback-only admin port
 binding, and `stop_grace_period: 30s`:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/cafecito-games/boveda/main/docker-compose.yaml
-curl -fsSLo boveda.yaml https://raw.githubusercontent.com/cafecito-games/boveda/main/configs/container.yaml
+curl -fsSLo boveda.yaml https://raw.githubusercontent.com/cafecito-games/boveda/main/server/configs/container.yaml
 # Generate master.kek (0400, uid 65532) or set BOVEDA_KEK in .env (0600) alongside S3/bootstrap vars
 docker compose up -d
 docker compose logs -f
@@ -236,7 +236,7 @@ Because the image is distroless, probe readiness externally from the host or orc
    ```
    Test restoration against a scratch instance with `boveda admin restore` before you ever need it.
 
-[boveda-service]: https://github.com/cafecito-games/boveda/blob/main/configs/systemd/boveda.service
-[agent-service]: https://github.com/cafecito-games/boveda/blob/main/configs/systemd/boveda-agent@.service
+[boveda-service]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda.service
+[agent-service]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda-agent@.service
 [compose]: https://github.com/cafecito-games/boveda/blob/main/docker-compose.yaml
-[container]: https://github.com/cafecito-games/boveda/blob/main/configs/container.yaml
+[container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml

@@ -78,7 +78,7 @@ See [demo/README.md](demo/README.md) for the seed script, storyboard, and record
 | **Split-listener boundary** | Public Workload Listener (`:8443` behind Caddy TLS 1.3) lets ephemeral CI runners fetch scoped secrets without Tailscale, while `/v1/admin/*` and `private_only` identities live exclusively on the private Admin Listener (`:8444` via `tailscale serve` or SSH). |
 | **Exact-byte secret fidelity** | Preserves trailing spaces, trailing newlines, multiline PEM blocks, and raw binary files verbatim — with monotonic version history and one-command rollback. |
 | **Local token broker included** | `boveda agent` holds long-lived Universal Auth credentials under a dedicated system user and writes rotating short-lived tokens atomically to a tmpfs sink (`BOVEDA_TOKEN_FILE`). |
-| **CLI, TUI, SDK & agent-native** | Universal `--json`, strict stdout/stderr separation, `boveda describe --json`, a 4-view Bubble Tea TUI (`boveda tui`), a public Go SDK (`pkg/client`), and an installable `npx skills` package. |
+| **CLI, TUI, SDK & agent-native** | Universal `--json`, strict stdout/stderr separation, `boveda describe --json`, a 4-view Bubble Tea TUI (`boveda tui`), a public Go SDK (`sdk/go`), and an installable `npx skills` package. |
 
 ## Install
 
@@ -87,7 +87,7 @@ See [demo/README.md](demo/README.md) for the seed script, storyboard, and record
 brew install cafecito-games/tap/boveda
 
 # Go
-go install github.com/cafecito-games/boveda/cmd/boveda@latest
+go install github.com/cafecito-games/boveda/server/cmd/boveda@latest
 
 # Docker (multi-arch: linux/amd64, linux/arm64)
 docker run -d --name boveda \
@@ -114,7 +114,7 @@ daemonizing, and verifying a server.
 
 ## Quickstart
 
-**1. Initialize a Master Key (KEK) and config.** Start from [`configs/example.yaml`](configs/example.yaml)
+**1. Initialize a Master Key (KEK) and config.** Start from [`server/configs/example.yaml`](server/configs/example.yaml)
 or run `boveda init`:
 
 ```sh
@@ -130,7 +130,7 @@ are always loaded from environment variables (never inlined in YAML).
 boveda serve --config /etc/boveda/boveda.yaml
 ```
 
-Production deployments pair `configs/systemd/boveda.service` with [`configs/Caddyfile.example`](configs/Caddyfile.example)
+Production deployments pair `server/configs/systemd/boveda.service` with [`server/configs/Caddyfile.example`](server/configs/Caddyfile.example)
 for the public Workload Listener (`127.0.0.1:8443`) and `tailscale serve --https=443 http://127.0.0.1:8444`
 for the private Admin Listener.
 
@@ -205,8 +205,8 @@ boveda export --project app --env dev --path /client --format ini --merge-file .
 
 **6. Run the local token broker on Linux hosts (`boveda agent`).**
 
-Configure `/etc/boveda/agent-app.yaml` from [`configs/agent.example.yaml`](configs/agent.example.yaml)
-and run [`configs/systemd/boveda-agent@.service`](configs/systemd/boveda-agent@.service):
+Configure `/etc/boveda/agent-app.yaml` from [`server/configs/agent.example.yaml`](server/configs/agent.example.yaml)
+and run [`server/configs/systemd/boveda-agent@.service`](server/configs/systemd/boveda-agent@.service):
 
 ```sh
 boveda agent --config /etc/boveda/agent-app.yaml
@@ -247,11 +247,11 @@ package manager, nothing but the static binary, CA certificates, and zoneinfo �
 uid `65532`.
 
 The quickest correct deployment is [`docker-compose.yaml`](docker-compose.yaml) with
-[`configs/container.yaml`](configs/container.yaml) as `boveda.yaml`:
+[`server/configs/container.yaml`](server/configs/container.yaml) as `boveda.yaml`:
 
 ```sh
 curl -O https://raw.githubusercontent.com/cafecito-games/boveda/main/docker-compose.yaml
-curl -o boveda.yaml https://raw.githubusercontent.com/cafecito-games/boveda/main/configs/container.yaml
+curl -o boveda.yaml https://raw.githubusercontent.com/cafecito-games/boveda/main/server/configs/container.yaml
 openssl rand -hex 32 > master.kek
 sudo chown 65532:65532 master.kek && chmod 0400 master.kek
 cat > .env <<'EOF'
@@ -265,9 +265,9 @@ docker compose up -d
 
 Four things are easy to get wrong, and all four fail silently or lock you out:
 
-**Bind `:8443` and `:8444` inside the container, then restrict at the host.** [`configs/example.yaml`](configs/example.yaml)
+**Bind `:8443` and `:8444` inside the container, then restrict at the host.** [`server/configs/example.yaml`](server/configs/example.yaml)
 binds both listeners to `127.0.0.1`, which is right for a host install and unreachable from outside
-a container. Use [`configs/container.yaml`](configs/container.yaml) (`":8443"` and `":8444"`) and
+a container. Use [`server/configs/container.yaml`](server/configs/container.yaml) (`":8443"` and `":8444"`) and
 publish both ports on loopback only (`127.0.0.1:8443:8443` for Caddy TLS, `127.0.0.1:8444:8444`
 for `tailscale serve` or SSH) — never publish `:8444` on `0.0.0.0`.
 
@@ -337,13 +337,21 @@ cold-restart durability.
 Global flags: `--url` (`BOVEDA_URL`), `--token` (`BOVEDA_TOKEN`), `--token-file` (`BOVEDA_TOKEN_FILE`),
 `--profile` (`BOVEDA_PROFILE`), `--json`, `--log-level`, `--log-format`.
 
-## Go SDK (`pkg/client`)
+## Go SDK (`github.com/cafecito-games/boveda/sdk/go`)
+
+Install the standalone Go SDK module:
+
+```bash
+go get github.com/cafecito-games/boveda/sdk/go
+```
 
 Embed Boveda directly in Go tools (`uzirctl`, CLIs, services) with automatic retries, single `401`
 re-authentication, broker sink reloading, Universal Auth, and GitHub OIDC auto-detection:
 
 ```go
-client, err := client.New(
+import client "github.com/cafecito-games/boveda/sdk/go"
+
+c, err := client.New(
     "https://boveda.uzir.net",
     client.WithTokenFile("/run/boveda/uzirctl-token"),
 )
@@ -460,7 +468,8 @@ exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runti
 
 - [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
 - [docs/uzir-migration.md](docs/uzir-migration.md) — step-by-step operator and agent runbook for migrating `cafecito-games/uzir` from Infisical to Boveda.
-- [configs/](configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
+- [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
+- [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, and `GOWORK=off` gate.
 
 ## License
 

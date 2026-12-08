@@ -21,7 +21,7 @@ Boveda is a minimal, zero-database, single-binary secret management server, loca
 
 ### Non-Goals (v1)
 - Web UI / browser dashboard (replaced by CLI + interactive TUI).
-- Infisical wire-protocol compatibility shim (consumers migrate cleanly to Boveda's native `/v1/*` API and `pkg/client` Go SDK using `boveda import infisical` and `docs/uzir-migration.md`).
+- Infisical wire-protocol compatibility shim (consumers migrate cleanly to Boveda's native `/v1/*` API and `sdk/go` Go SDK using `boveda import infisical` and `docs/uzir-migration.md`).
 - Dynamic secret generation engines (e.g., Vault-style ephemeral PostgreSQL role creation or AWS STS minting).
 - Secret reference interpolation (`${OTHER_SECRET}`) — stored values are always returned verbatim.
 - Multi-node active-active clustering (deliberate single-instance simplicity; stateless VM recovery from S3 takes seconds).
@@ -190,7 +190,7 @@ Pure-Go AWS Signature V4 client over `net/http` (supporting path-style and virtu
 
 ---
 
-## 5. Native HTTP REST API (`/v1/*`) & Go SDK (`pkg/client/`)
+## 5. Native HTTP REST API (`/v1/*`) & Go SDK (`sdk/go/`)
 
 ### 5.1 Workload Endpoints (Workload & Admin Listeners)
 - `GET /v1/healthz`, `GET /v1/readyz` — unauthenticated liveness/readiness probes.
@@ -221,7 +221,7 @@ Pure-Go AWS Signature V4 client over `net/http` (supporting path-style and virtu
 - `POST /v1/admin/rekey` — rotate KEK (and optionally re-wrap DEKs).
 - `POST /v1/admin/backup` — stream encrypted portable vault snapshot for offline DR.
 
-### 5.3 Public Go SDK (`pkg/client/`)
+### 5.3 Public Go SDK (`sdk/go/`)
 Designed for direct consumption by `uzirctl` and other Cafecito Games Go tools:
 - Clean `Client` supporting `WithToken`, `WithTokenFile` (re-reads broker sink dynamically on every auth/401), `WithUniversalAuth`, and `WithGitHubOIDC` (`ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN` or pre-minted `BOVEDA_OIDC_JWT`).
 - Built-in exponential-backoff retries on transport errors, `429`, and `5xx`, plus automatic single re-auth on `401`.
@@ -231,7 +231,7 @@ Designed for direct consumption by `uzirctl` and other Cafecito Games Go tools:
 
 ## 6. CLI, Token Broker Agent, Interactive TUI & Migration
 
-### 6.1 Cobra CLI (`cmd/boveda`)
+### 6.1 Cobra CLI (`server/cmd/boveda`)
 - **Global flags:** `--url` (`BOVEDA_URL`), `--token` (`BOVEDA_TOKEN`), `--token-file` (`BOVEDA_TOKEN_FILE`), `--profile` (`BOVEDA_PROFILE`), `--json`, `--log-level`, `--log-format`.
 - **Exit codes:** `0` success, `1` runtime/API failure, `2` usage/flag error, `3` auth/permission denied, `4` not found.
 - **Strict `stdout`/`stderr` separation** and full schema introspection via `boveda describe --json`.
@@ -281,36 +281,45 @@ boveda/
 │   └── release.yml            # verify + workflow_dispatch semver tag + goreleaser + homebrew-tap
 ├── .go-header.yml             # Copyright (c) 2026 Cafecito Games LLC / SPDX-License-Identifier: MIT
 ├── .golangci.yml              # golangci-lint v2 (goheader, modernize, revive, staticcheck, etc.)
-├── .goreleaser.yaml           # CGO_ENABLED=0 darwin/linux/windows amd64/arm64 + homebrew cask
 ├── AGENTS.md
 ├── Dockerfile                 # Multi-stage distroless/scratch static binary image
 ├── LICENSE                    # MIT
 ├── README.md
 ├── SPEC.md
-├── Taskfile.yml               # build, test, test:race, vet, header:check, lint, format, tidy, ci
-├── cmd/boveda/                # Cobra CLI + serve + tui + agent + import + describe
-├── configs/
-│   ├── example.yaml           # Annotated boveda.yaml
-│   ├── agent.example.yaml     # Annotated boveda agent config
-│   ├── Caddyfile.example      # Direct TLS 1.3 reverse proxy for workload listener
-│   └── systemd/               # Example boveda.service & boveda-agent@.service units
+├── Taskfile.yml               # Namespaced server:*, sdk:go:*, ios:* tasks + GOWORK=off gate
+├── go.work                    # Go workspace wiring ./sdk/go and ./server
+├── android/                   # Placeholder README for future Android client
+├── api/                       # Language-neutral OpenAPI specs and shared test fixtures
 ├── docs/
+│   ├── runbooks/releasing.md  # Two-step release order, tag formats, and GOWORK=off gate
 │   └── uzir-migration.md      # Complete agent-ready migration guide for cafecito-games/uzir
-├── internal/
-│   ├── audit/                 # Structured audit log ring + S3 zstd batch writer & query reader
-│   ├── auth/                  # Universal Auth, GitHub OIDC JWKS validator, Ed25519 tokens, WhoIs
-│   ├── broker/                # Local token-broker daemon (`boveda agent`) with atomic sink writes
-│   ├── config/                # Fail-closed YAML + env config loader
-│   ├── crypto/                # KEK/DEK keyring & XChaCha20-Poly1305 AEAD envelope codec
-│   ├── importer/              # Infisical API importer + parity verifier
-│   ├── model/                 # Shared domain types, API DTOs, error codes
-│   ├── policy/                # Allow/Deny path-glob + CIDR + network_scope evaluator
-│   ├── server/                # Split Workload + Admin HTTP servers, rate limiter, middleware
-│   ├── storage/               # Storage interface + Pure-Go SigV4 S3 store + local file store
-│   ├── tui/                   # Bubble Tea + Lip Gloss interactive TUI
-│   └── vault/                 # Core vault engine, write serialization, versioning, backup/rekey
-├── pkg/client/                # Public Go SDK for uzirctl and external Go tools
-└── skills/boveda/             # npx skills installable agent skill
+├── sdk/
+│   └── go/                    # Public Go SDK module (github.com/cafecito-games/boveda/sdk/go)
+├── server/
+│   ├── .goreleaser.yaml       # CGO_ENABLED=0 darwin/linux/windows amd64/arm64 + homebrew cask
+│   ├── go.mod                 # Server/CLI module (github.com/cafecito-games/boveda/server)
+│   ├── cmd/boveda/            # Cobra CLI + serve + tui + agent + import + describe
+│   ├── configs/
+│   │   ├── example.yaml       # Annotated boveda.yaml
+│   │   ├── agent.example.yaml # Annotated boveda agent config
+│   │   ├── Caddyfile.example  # Direct TLS 1.3 reverse proxy for workload listener
+│   │   └── systemd/           # Example boveda.service & boveda-agent@.service units
+│   └── internal/
+│       ├── audit/             # Structured audit log ring + S3 zstd batch writer & query reader
+│       ├── auth/              # Universal Auth, GitHub OIDC JWKS validator, Ed25519 tokens, WhoIs
+│       ├── broker/            # Local token-broker daemon (`boveda agent`) with atomic sink writes
+│       ├── config/            # Fail-closed YAML + env config loader
+│       ├── crypto/            # KEK/DEK keyring & XChaCha20-Poly1305 AEAD envelope codec
+│       ├── importer/          # Infisical API importer + parity verifier
+│       ├── model/             # Shared domain types, API DTOs, error codes
+│       ├── policy/            # Allow/Deny path-glob + CIDR + network_scope evaluator
+│       ├── server/            # Split Workload + Admin HTTP servers, rate limiter, middleware
+│       ├── storage/           # Storage interface + Pure-Go SigV4 S3 store + local file store
+│       ├── telemetry/         # Observe Go SDK structured logging, metrics, and tracing
+│       ├── tui/               # Bubble Tea + Lip Gloss interactive TUI
+│       └── vault/             # Core vault engine, write serialization, versioning, backup/rekey
+├── skills/boveda/             # npx skills installable agent skill
+└── web/                       # Placeholder README for future web client
 ```
 
 ### Linode Cost & Deployment Profile

@@ -63,10 +63,10 @@ admin identity exists yet, `boveda serve` starts cleanly and answers every `/v1/
 with `401`. Verify the token is loaded from the `0600` env file, create a permanent admin identity,
 verify login with it, and then remove `BOVEDA_BOOTSTRAP_ADMIN_TOKEN` and restart.
 
-**3. Container bind address trap.** [`configs/example.yaml`][example] binds `127.0.0.1:8443` and
+**3. Container bind address trap.** [`server/configs/example.yaml`][example] binds `127.0.0.1:8443` and
 `127.0.0.1:8444` — right for a host install behind local Caddy and `tailscale serve`, but
 unreachable from outside a Docker container. Inside Docker, use
-[`configs/container.yaml`][container] (`workload_listen: ":8443"`, `admin_listen: ":8444"`) and
+[`server/configs/container.yaml`][container] (`workload_listen: ":8443"`, `admin_listen: ":8444"`) and
 publish `:8444` **only** on `127.0.0.1:8444:8444` or a Tailscale interface — **never**
 `0.0.0.0:8444`.
 
@@ -117,5 +117,5 @@ Hand back exactly this, and nothing secret:
 For day-to-day secret operations, projects, folders, GitHub Actions OIDC, machine identities,
 `boveda run`/`export`, and Infisical migrations, switch to the separate **`boveda`** skill.
 
-[example]: https://github.com/cafecito-games/boveda/blob/main/configs/example.yaml
-[container]: https://github.com/cafecito-games/boveda/blob/main/configs/container.yaml
+[example]: https://github.com/cafecito-games/boveda/blob/main/server/configs/example.yaml
+[container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml

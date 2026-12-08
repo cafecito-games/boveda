@@ -106,7 +106,7 @@ xattr -dr com.apple.quarantine /usr/local/bin/boveda
 ## `go install`
 
 ```sh
-go install github.com/cafecito-games/boveda/cmd/boveda@latest
+go install github.com/cafecito-games/boveda/server/cmd/boveda@latest
 ```
 
 Requires Go 1.26 or later and installs into `$(go env GOPATH)/bin`, which may not be on `PATH`.
