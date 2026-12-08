@@ -92,6 +92,18 @@ tasks:
     cmds:
       - task: server:check:release-order
 
+  openapi:
+    desc: Generate OpenAPI 3.1 specifications into api/
+    dir: server
+    cmds:
+      - go run ./cmd/openapi -out ../api
+
+  openapi:check:
+    desc: Verify committed OpenAPI 3.1 specifications match the API handlers
+    dir: server
+    cmds:
+      - go run ./cmd/openapi -out ../api -check
+
   ci:
     desc: Run all CI checks locally
     cmds:
@@ -100,6 +112,7 @@ tasks:
       - task: header:check
       - task: vet
       - task: lint
+      - task: openapi:check
       - task: test:race
       - task: build
       - task: check:release-order

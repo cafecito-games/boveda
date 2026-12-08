@@ -1,0 +1,990 @@
+components:
+  schemas:
+    CreateFolderRequest:
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+      required:
+        - path
+      type: object
+    Error:
+      additionalProperties: false
+      properties:
+        code:
+          description: Stable machine-readable error code
+          type: string
+        error:
+          description: Human-readable error message
+          type: string
+        request_id:
+          description: Request correlation identifier
+          type: string
+      required:
+        - error
+        - code
+      type: object
+    FolderInfo:
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        secret_count:
+          format: int64
+          type: integer
+      required:
+        - path
+        - secret_count
+      type: object
+    HealthResponse:
+      additionalProperties: false
+      properties:
+        listener:
+          type: string
+        status:
+          type: string
+        version:
+          type: string
+      required:
+        - status
+        - listener
+      type: object
+    ListFoldersResponse:
+      additionalProperties: false
+      properties:
+        environment:
+          type: string
+        folders:
+          items:
+            $ref: "#/components/schemas/FolderInfo"
+          type:
+            - array
+            - "null"
+        path:
+          type: string
+        project:
+          type: string
+      required:
+        - project
+        - environment
+        - path
+        - folders
+      type: object
+    ListSecretVersionsResponse:
+      additionalProperties: false
+      properties:
+        current_version:
+          format: int64
+          type: integer
+        environment:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        project:
+          type: string
+        versions:
+          items:
+            $ref: "#/components/schemas/SecretVersionSummary"
+          type:
+            - array
+            - "null"
+      required:
+        - project
+        - environment
+        - path
+        - name
+        - current_version
+        - versions
+      type: object
+    ListSecretsResponse:
+      additionalProperties: false
+      properties:
+        environment:
+          type: string
+        path:
+          type: string
+        project:
+          type: string
+        recursive:
+          type: boolean
+        secrets:
+          items:
+            $ref: "#/components/schemas/SecretItem"
+          type:
+            - array
+            - "null"
+      required:
+        - project
+        - environment
+        - path
+        - recursive
+        - secrets
+      type: object
+    LoginOIDCRequest:
+      additionalProperties: false
+      properties:
+        identity_id:
+          type: string
+        jwt:
+          type: string
+      required:
+        - identity_id
+        - jwt
+      type: object
+    LoginUniversalRequest:
+      additionalProperties: false
+      properties:
+        client_id:
+          type: string
+        client_secret:
+          type: string
+      required:
+        - client_id
+        - client_secret
+      type: object
+    PolicyRule:
+      additionalProperties: false
+      properties:
+        actions:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        effect:
+          type: string
+        environments:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        paths:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        projects:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - effect
+        - projects
+        - environments
+        - paths
+        - actions
+      type: object
+    PutSecretRequest:
+      additionalProperties: false
+      properties:
+        content_type:
+          type: string
+        create_folders:
+          type: boolean
+        encoding:
+          type: string
+        expected_version:
+          format: int64
+          type: integer
+        notes:
+          type: string
+        path:
+          type: string
+        value:
+          type: string
+      required:
+        - path
+        - value
+      type: object
+    RollbackSecretRequest:
+      additionalProperties: false
+      properties:
+        notes:
+          type: string
+        path:
+          type: string
+        target_version:
+          format: int64
+          type: integer
+      required:
+        - path
+        - target_version
+      type: object
+    SecretItem:
+      additionalProperties: false
+      properties:
+        byte_length:
+          format: int64
+          type: integer
+        content_type:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          type: string
+        encoding:
+          type: string
+        environment:
+          type: string
+        has_value:
+          type: boolean
+        name:
+          type: string
+        notes:
+          type: string
+        path:
+          type: string
+        project:
+          type: string
+        sha256:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        updated_by:
+          type: string
+        value:
+          type: string
+        version:
+          format: int64
+          type: integer
+      required:
+        - project
+        - environment
+        - path
+        - name
+        - version
+        - byte_length
+        - sha256
+        - created_at
+        - updated_at
+        - created_by
+        - updated_by
+      type: object
+    SecretVersionSummary:
+      additionalProperties: false
+      properties:
+        byte_length:
+          format: int64
+          type: integer
+        content_type:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          type: string
+        encoding:
+          type: string
+        notes:
+          type: string
+        sha256:
+          type: string
+        value:
+          type: string
+        version:
+          format: int64
+          type: integer
+      required:
+        - version
+        - byte_length
+        - sha256
+        - created_at
+        - created_by
+      type: object
+    TokenResponse:
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+        expires_at:
+          format: date-time
+          type: string
+        identity_id:
+          type: string
+        identity_name:
+          type: string
+        max_expires_at:
+          format: date-time
+          type: string
+        token_type:
+          type: string
+      required:
+        - access_token
+        - token_type
+        - expires_at
+        - max_expires_at
+        - identity_id
+        - identity_name
+      type: object
+    WhoAmIResponse:
+      additionalProperties: false
+      properties:
+        auth_method:
+          type: string
+        auth_type:
+          type: string
+        expires_at:
+          format: date-time
+          type: string
+        identity_id:
+          type: string
+        identity_name:
+          type: string
+        is_admin:
+          type: boolean
+        listener:
+          type: string
+        network_scope:
+          type: string
+        policies:
+          items:
+            $ref: "#/components/schemas/PolicyRule"
+          type:
+            - array
+            - "null"
+      required:
+        - identity_id
+        - identity_name
+        - auth_type
+        - auth_method
+        - is_admin
+        - network_scope
+        - listener
+        - policies
+      type: object
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: Boveda token
+      description: Short-lived Ed25519-signed Boveda bearer token.
+      scheme: bearer
+      type: http
+info:
+  description: Workload operation group for health checks, authentication, folders, and secrets. The admin listener serves the union of both the workload and admin operation groups; the workload listener may additionally serve admin operations when allow_admin_on_workload is enabled.
+  title: Boveda Workload API
+  version: 1.0.0
+openapi: 3.1.0
+paths:
+  /v1/auth/oidc/login:
+    post:
+      description: Exchanges a verified OIDC JWT for a short-lived bearer token.
+      operationId: oidcLogin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginOIDCRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: OIDC login
+      tags:
+        - Auth
+  /v1/auth/token/renew:
+    post:
+      description: Renews the caller's current bearer token up to its configured max TTL.
+      operationId: renewToken
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Renew bearer token
+      tags:
+        - Auth
+  /v1/auth/token/revoke:
+    post:
+      description: Immediately revokes the caller's current bearer token.
+      operationId: revokeToken
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Revoke bearer token
+      tags:
+        - Auth
+  /v1/auth/universal/login:
+    post:
+      description: Exchanges a Universal Auth client_id and client_secret for a short-lived bearer token.
+      operationId: universalLogin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginUniversalRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Universal Auth login
+      tags:
+        - Auth
+  /v1/auth/whoami:
+    get:
+      description: Returns the authenticated caller's identity metadata and effective policy scope.
+      operationId: whoami
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhoAmIResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Inspect current caller
+      tags:
+        - Auth
+  /v1/healthz:
+    get:
+      description: Returns server liveness status, listener kind, and version.
+      operationId: healthz
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Liveness check
+      tags:
+        - Health
+  /v1/projects/{project}/envs/{env}/folders:
+    delete:
+      description: Deletes a folder in a project environment, optionally recursively.
+      operationId: deleteFolder
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Folder path to delete
+          explode: false
+          in: query
+          name: path
+          required: true
+          schema:
+            description: Folder path to delete
+            type: string
+        - description: Delete nested subfolders and secrets
+          explode: false
+          in: query
+          name: recursive
+          schema:
+            description: Delete nested subfolders and secrets
+            type: boolean
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Delete folder
+      tags:
+        - Folders
+    get:
+      description: Lists folders under the specified path in a project environment.
+      operationId: listFolders
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Folder path prefix, defaults to /
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Folder path prefix, defaults to /
+            type: string
+        - description: Include nested subfolders recursively
+          explode: false
+          in: query
+          name: recursive
+          schema:
+            description: Include nested subfolders recursively
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListFoldersResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: List folders
+      tags:
+        - Folders
+    post:
+      description: Creates or ensures a folder path inside a project environment.
+      operationId: createFolder
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFolderRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderInfo"
+          description: Created
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Create folder
+      tags:
+        - Folders
+  /v1/projects/{project}/envs/{env}/secrets:
+    get:
+      description: Lists secrets in a folder, optionally recursively and optionally including decrypted values.
+      operationId: listSecrets
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Folder path, defaults to /
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Folder path, defaults to /
+            type: string
+        - description: Include secrets in nested subfolders
+          explode: false
+          in: query
+          name: recursive
+          schema:
+            description: Include secrets in nested subfolders
+            type: boolean
+        - description: Include decrypted secret values
+          explode: false
+          in: query
+          name: include_values
+          schema:
+            description: Include decrypted secret values
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSecretsResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: List secrets
+      tags:
+        - Secrets
+  /v1/projects/{project}/envs/{env}/secrets/{name}:
+    delete:
+      description: Deletes a secret from the specified folder path.
+      operationId: deleteSecret
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Secret name
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Secret name
+            type: string
+        - description: Folder path, defaults to /
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Folder path, defaults to /
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Delete secret
+      tags:
+        - Secrets
+    get:
+      description: Retrieves a secret by name and folder path, optionally targeting a specific version.
+      operationId: getSecret
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Secret name
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Secret name
+            type: string
+        - description: Folder path, defaults to /
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Folder path, defaults to /
+            type: string
+        - description: Secret version number or 'latest'
+          explode: false
+          in: query
+          name: version
+          schema:
+            description: Secret version number or 'latest'
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretItem"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Get secret
+      tags:
+        - Secrets
+    put:
+      description: Creates or updates a secret with exact bytes and optional optimistic concurrency check.
+      operationId: putSecret
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Secret name
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Secret name
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutSecretRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretItem"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Put secret
+      tags:
+        - Secrets
+  /v1/projects/{project}/envs/{env}/secrets/{name}/rollback:
+    post:
+      description: Creates a new secret version copied from a specified historical version.
+      operationId: rollbackSecret
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Secret name
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Secret name
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackSecretRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretItem"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: Rollback secret
+      tags:
+        - Secrets
+  /v1/projects/{project}/envs/{env}/secrets/{name}/versions:
+    get:
+      description: Lists version history for a secret, optionally including decrypted historical values.
+      operationId: listSecretVersions
+      parameters:
+        - description: Project slug
+          in: path
+          name: project
+          required: true
+          schema:
+            description: Project slug
+            type: string
+        - description: Environment slug
+          in: path
+          name: env
+          required: true
+          schema:
+            description: Environment slug
+            type: string
+        - description: Secret name
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Secret name
+            type: string
+        - description: Folder path, defaults to /
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Folder path, defaults to /
+            type: string
+        - description: Include decrypted secret values for each version
+          explode: false
+          in: query
+          name: include_values
+          schema:
+            description: Include decrypted secret values for each version
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSecretVersionsResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+      summary: List secret versions
+      tags:
+        - Secrets
+  /v1/readyz:
+    get:
+      description: Verifies storage backend reachability and returns readiness status.
+      operationId: readyz
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Readiness check
+      tags:
+        - Health
+servers:
+  - description: Workload listener (default :8443)
+    url: http://127.0.0.1:8443
