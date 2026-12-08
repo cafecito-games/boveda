@@ -13,7 +13,7 @@ One static binary. Zero database. S3-backed.
 <img src="https://img.shields.io/badge/cgo-disabled-2ea44f" alt="CGO_ENABLED=0">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
 
-[Demo](#demo) · [Install](#install) · [Quickstart](#quickstart) · [Docker](#docker) · [Security Model](#security-model) · [CLI](#cli-reference) · [Agent Setup](#let-an-agent-set-it-up-for-you) · [Spec](SPEC.md)
+[Demo](#demo) · [Install](#install) · [Quickstart](#quickstart) · [GitHub Actions](#github-actions) · [Docker](#docker) · [Security Model](#security-model) · [CLI](#cli-reference) · [Agent Setup](#let-an-agent-set-it-up-for-you) · [Spec](SPEC.md)
 
 </div>
 
@@ -184,7 +184,7 @@ boveda identity oidc test app-ci --claim iss=https://token.actions.githubusercon
   --claim aud=https://boveda.example.com --claim sub=repo:org/app:environment:production \
   --claim repository=org/app --claim ref=refs/heads/main --claim environment=production --json
 boveda identity policy check app-ci --action read --project app --env prod --path /release-signing/key --listener workload --json
-boveda identity snippet app-ci --format github-actions-curl
+boveda identity snippet app-ci --format github-actions
 ```
 
 **5. Store secrets and inject them without `.env` files.**
@@ -214,6 +214,30 @@ boveda agent --config /etc/boveda/agent-app.yaml
 
 Consumers point `BOVEDA_TOKEN_FILE=/run/boveda/app-token` at the tmpfs sink and never hold the
 long-lived Universal Auth client secret.
+
+## GitHub Actions (`cafecito-games/boveda/action`)
+
+Consume secrets directly in GitHub Actions workflows without installing the CLI or maintaining shell scripts using the first-party [`action/`](action/README.md) Node 24 action:
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+
+steps:
+  - name: Fetch secrets from Boveda
+    uses: cafecito-games/boveda/action@action/v1
+    with:
+      url: https://boveda.example.com
+      identity-id: app-ci
+      project: app
+      environment: prod
+      path: /deploy
+      write-files: |
+        signing_key: certs/signing.p8
+```
+
+The action exchanges a GitHub OIDC JWT (or Universal Auth fallback) for a short-lived Boveda token, masks single-line, multiline PEM, and base64/decoded values before exporting to `GITHUB_ENV` or writing mode-`0600` files inside `$RUNNER_TEMP`, and automatically revokes the session token and deletes temp files in its `post:` hook. Generate a ready-to-paste workflow step for any identity with `boveda identity snippet <id>` (or `--format github-actions-cli` / `--format github-actions-curl`). See [action/README.md](action/README.md) for all inputs, outputs, and examples.
 
 ## Security Model
 
@@ -459,6 +483,9 @@ task test:integration # LocalStack S3 integration tests (requires Docker or BOVE
 task demo:up          # start the integrated LocalStack S3 + Boveda + Caddy + Agent demo stack
 task demo:down        # stop the demo stack and remove volumes
 task format           # gofmt + go mod tidy
+task action:build     # bundle official GitHub Action into action/dist/
+task action:test      # typecheck and run GitHub Action unit + API fixture tests
+task action:check-dist # verify committed action/dist/ has zero drift
 ```
 
 Contributions follow [AGENTS.md](AGENTS.md): tabs, MixedCaps, no uncommon abbreviations, documented

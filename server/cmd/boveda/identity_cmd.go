@@ -1186,9 +1186,6 @@ func (app *cliApp) newIdentitySnippetCommand() *cobra.Command {
 					selectedFormat = "universal-cli"
 				}
 			}
-			if selectedFormat == "github-actions-cli" {
-				selectedFormat = "github-actions"
-			}
 
 			resolvedURL := resolvePublicURLForSnippet(cmd, apiClient, connection.baseURL, identity, publicURL)
 			snippet, err := auth.GenerateSnippet(clientIdentityToModel(identity), resolvedURL, selectedFormat)
@@ -1210,7 +1207,7 @@ func (app *cliApp) newIdentitySnippetCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&format, "format", "", "Snippet format (github-actions, github-actions-curl, universal-cli)")
+	flags.StringVar(&format, "format", "", "Snippet format (github-actions, github-actions-cli, github-actions-curl, universal-cli)")
 	flags.StringVar(&publicURL, "public-url", "", "Override public Boveda URL in the generated snippet")
 	return cmd
 }

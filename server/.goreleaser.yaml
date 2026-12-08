@@ -10,6 +10,7 @@ git:
   ignore_tags:
     - "sdk/*"
     - "ios-*"
+    - "action/*"
 
 builds:
   - id: boveda

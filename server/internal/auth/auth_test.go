@@ -330,12 +330,31 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 		OIDC:     githubConfig,
 	}
 
-	for _, format := range []string{"github-actions", "github-actions-curl", "universal-cli"} {
+	for _, format := range []string{"github-actions", "github-actions-cli", "github-actions-curl", "universal-cli"} {
 		snippet, snippetErr := GenerateSnippet(identity, "https://boveda.cafecito.games/", format)
 		require.NoError(t, snippetErr)
 		assert.Contains(t, snippet, "id-gh-deploy")
 		assert.Contains(t, snippet, "https://boveda.cafecito.games")
+		switch format {
+		case "github-actions":
+			assert.Contains(t, snippet, "uses: cafecito-games/boveda/action@action/v1")
+			assert.Contains(t, snippet, "id-token: write")
+			assert.Contains(t, snippet, "identity-id: \"id-gh-deploy\"")
+			assert.NotContains(t, snippet, "audience:")
+		case "github-actions-cli":
+			assert.Contains(t, snippet, "boveda auth login --oidc")
+		case "github-actions-curl":
+			assert.Contains(t, snippet, "/v1/auth/oidc/login")
+		}
 	}
+
+	customAudienceIdentity := identity
+	customAudienceOIDC := *githubConfig
+	customAudienceOIDC.Audience = "boveda-prod-audience"
+	customAudienceIdentity.OIDC = &customAudienceOIDC
+	customSnippet, customErr := GenerateSnippet(customAudienceIdentity, "https://boveda.cafecito.games", "github-actions")
+	require.NoError(t, customErr)
+	assert.Contains(t, customSnippet, `audience: "boveda-prod-audience"`)
 
 	_, snippetErr := GenerateSnippet(identity, "https://boveda.cafecito.games", "unknown")
 	require.ErrorIs(t, snippetErr, model.ErrInvalidInput)

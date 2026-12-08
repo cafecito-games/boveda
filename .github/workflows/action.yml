@@ -1,0 +1,61 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+name: Action
+
+on:
+  pull_request:
+    paths:
+      - "action/**"
+      - "api/testdata/fixtures/**"
+      - ".github/workflows/action.yml"
+  push:
+    branches: [main]
+    paths:
+      - "action/**"
+      - "api/testdata/fixtures/**"
+      - ".github/workflows/action.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  action-checks:
+    name: Build, Test & Verify dist/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: action/package-lock.json
+
+      - name: Install dependencies
+        working-directory: action
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: action
+        run: npm run typecheck
+
+      - name: Run unit and fixture contract tests
+        working-directory: action
+        run: npm test
+
+      - name: Rebuild dist/ and verify zero drift
+        run: |
+          set -euo pipefail
+          (cd action && npm run build)
+          git diff --exit-code -- action/dist
+          if [[ -n "$(git status --porcelain -- action/dist)" ]]; then
+            echo "::error::Untracked files detected under action/dist"
+            git status --short -- action/dist
+            exit 1
+          fi
