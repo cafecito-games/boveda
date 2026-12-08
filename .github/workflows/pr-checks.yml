@@ -84,6 +84,9 @@ jobs:
       - name: Vet
         run: task vet
 
+      - name: Check OpenAPI specifications
+        run: task openapi:check
+
       - name: Release-order gate (GOWORK=off)
         run: task check:release-order
 
