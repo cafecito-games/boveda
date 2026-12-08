@@ -311,3 +311,148 @@ func TestWorkloadFolderOperations(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Empty(t, rec.Body.Bytes())
 }
+
+func TestWorkloadSecretOperations(t *testing.T) {
+	t.Parallel()
+
+	harness := newWorkloadTestHarness(t, model.ListenerAdmin, nil)
+	ctx := context.Background()
+
+	_, err := harness.vault.CreateProject(ctx, harness.adminCaller, model.CreateProjectRequest{
+		Slug:         "app",
+		Environments: []string{"prod"},
+	})
+	require.NoError(t, err)
+
+	// PUT secret v1 (with create_folders)
+	rec := harness.doRequest(t, http.MethodPut, "/v1/projects/app/envs/prod/secrets/db_password", testBootstrapAdminToken, model.PutSecretRequest{
+		Path:          "/backend",
+		Value:         "v1-secret",
+		CreateFolders: true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var item model.SecretItem
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, 1, item.Version)
+	assert.Equal(t, "db_password", item.Name)
+	assert.Equal(t, "/backend", item.Path)
+
+	// PUT secret v2 with optimistic concurrency
+	expectedVersion := 1
+	rec = harness.doRequest(t, http.MethodPut, "/v1/projects/app/envs/prod/secrets/db_password", testBootstrapAdminToken, model.PutSecretRequest{
+		Path:            "/backend",
+		Value:           "v2-secret",
+		ExpectedVersion: &expectedVersion,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, 2, item.Version)
+
+	// PUT secret with stale expected_version -> 409 version_conflict
+	rec = harness.doRequest(t, http.MethodPut, "/v1/projects/app/envs/prod/secrets/db_password", testBootstrapAdminToken, model.PutSecretRequest{
+		Path:            "/backend",
+		Value:           "stale",
+		ExpectedVersion: &expectedVersion,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code)
+	var errResp model.ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, "version_conflict", errResp.Code)
+
+	// GET secret latest & specific version
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/app/envs/prod/secrets/db_password?path=/backend", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, "v2-secret", item.Value)
+
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/app/envs/prod/secrets/db_password?path=/backend&version=1", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, "v1-secret", item.Value)
+
+	// GET listSecrets
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/app/envs/prod/secrets?path=/&recursive=true&include_values=true", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listed model.ListSecretsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	require.Len(t, listed.Secrets, 1)
+	assert.Equal(t, "v2-secret", listed.Secrets[0].Value)
+
+	// GET listSecretVersions
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/app/envs/prod/secrets/db_password/versions?path=/backend&include_values=true", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var versions model.ListSecretVersionsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &versions))
+	assert.Equal(t, 2, versions.CurrentVersion)
+	assert.Len(t, versions.Versions, 2)
+
+	// POST rollbackSecret -> v3 with v1 value
+	rec = harness.doRequest(t, http.MethodPost, "/v1/projects/app/envs/prod/secrets/db_password/rollback", testBootstrapAdminToken, model.RollbackSecretRequest{
+		Path:          "/backend",
+		TargetVersion: 1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, 3, item.Version)
+
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/app/envs/prod/secrets/db_password?path=/backend", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &item))
+	assert.Equal(t, 3, item.Version)
+	assert.Equal(t, "v1-secret", item.Value)
+
+	// DELETE secret -> 204
+	rec = harness.doRequest(t, http.MethodDelete, "/v1/projects/app/envs/prod/secrets/db_password?path=/backend", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Empty(t, rec.Body.Bytes())
+}
+
+func TestWorkloadOpenAPIOperationIDs(t *testing.T) {
+	t.Parallel()
+
+	mux := http.NewServeMux()
+	humaAPI := api.NewWorkloadAPI(mux)
+	api.RegisterWorkloadOperations(humaAPI, api.Dependencies{}, model.ListenerWorkload)
+
+	spec := humaAPI.OpenAPI()
+	require.NotNil(t, spec)
+
+	gotIDs := make(map[string]bool)
+	for _, pathItem := range spec.Paths {
+		for _, op := range []*huma.Operation{
+			pathItem.Get,
+			pathItem.Post,
+			pathItem.Put,
+			pathItem.Patch,
+			pathItem.Delete,
+		} {
+			if op != nil {
+				gotIDs[op.OperationID] = true
+			}
+		}
+	}
+
+	expectedIDs := []string{
+		"healthz",
+		"readyz",
+		"universalLogin",
+		"oidcLogin",
+		"renewToken",
+		"revokeToken",
+		"whoami",
+		"listFolders",
+		"createFolder",
+		"deleteFolder",
+		"listSecrets",
+		"getSecret",
+		"putSecret",
+		"deleteSecret",
+		"listSecretVersions",
+		"rollbackSecret",
+	}
+
+	assert.Len(t, gotIDs, len(expectedIDs))
+	for _, id := range expectedIDs {
+		assert.True(t, gotIDs[id], "missing expected workload OperationID %q", id)
+	}
+}
