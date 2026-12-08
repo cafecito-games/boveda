@@ -3,9 +3,19 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      component:
+        description: "Component(s) to release (both releases sdk/go first, bumps server/go.mod, then releases server)"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - server
+          - sdk/go
       increment:
         description: "Semantic version component to increment"
         required: true
+        default: "patch"
         type: choice
         options:
           - patch
@@ -13,7 +23,8 @@ on:
           - major
   push:
     tags:
-      - "v*"
+      - "sdk/go/v*"
+      - "server/v*"
 
 permissions:
   contents: write
@@ -34,7 +45,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: server/go.mod
           cache: false
 
       - uses: actions/cache/restore@v6
@@ -65,14 +76,22 @@ jobs:
       - name: Vet
         run: task vet
 
-  goreleaser:
-    name: GoReleaser
+  release-sdk-go:
+    name: Release Go SDK
     needs: verify
+    if: >-
+      startsWith(github.ref, 'refs/tags/sdk/go/v')
+      || (github.event_name == 'workflow_dispatch'
+          && (inputs.component == 'sdk/go' || inputs.component == 'both'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     concurrency:
       group: release
       cancel-in-progress: false
+    outputs:
+      sdk_tag: ${{ steps.tag.outputs.sdk_tag }}
+      sdk_version: ${{ steps.tag.outputs.sdk_version }}
+      server_ref: ${{ steps.bump.outputs.server_ref }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,32 +100,41 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: sdk/go/go.mod
           cache: true
+          cache-dependency-path: sdk/go/go.sum
 
-      - name: Compute version and create release tag
-        if: github.event_name == 'workflow_dispatch'
+      - name: Verify sdk/go independently (GOWORK=off)
+        working-directory: sdk/go
+        run: |
+          GOWORK=off go mod tidy -diff
+          GOWORK=off go test -race -count=1 ./...
+
+      - name: Compute and push sdk/go tag
+        id: tag
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_INCREMENT: ${{ inputs.increment }}
         shell: bash
         run: |
           set -euo pipefail
 
-          release_error="${RUNNER_TEMP}/boveda-latest-release-error"
-          if latest_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>"${release_error}")"; then
-            :
-          elif grep -q 'HTTP 404' "${release_error}"; then
-            latest_tag="v0.0.0"
-          else
-            cat "${release_error}" >&2
-            exit 1
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            sdk_tag="${GITHUB_REF_NAME}"
+            sdk_version="${sdk_tag#sdk/go/}"
+            echo "sdk_tag=${sdk_tag}" >> "${GITHUB_OUTPUT}"
+            echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
 
-          current="${latest_tag#v}"
+          latest_tag="$(git tag --list 'sdk/go/v*' --sort=-v:refname | head -n 1 || true)"
+          if [[ -z "${latest_tag}" ]]; then
+            latest_tag="sdk/go/v0.0.0"
+          fi
+
+          current="${latest_tag#sdk/go/v}"
           stable_semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [[ ! "${current}" =~ ${stable_semver} ]]; then
-            echo "::error::Latest published release ${latest_tag} is not a stable semantic version"
+            echo "::error::Latest Go SDK tag ${latest_tag} is not a stable semantic version"
             exit 1
           fi
 
@@ -130,27 +158,178 @@ jobs:
               ;;
           esac
 
-          tag="v${major}.${minor}.${patch}"
+          sdk_version="v${major}.${minor}.${patch}"
+          sdk_tag="sdk/go/${sdk_version}"
           head_sha="$(git rev-parse HEAD)"
-          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-            git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
-            tag_sha="$(git rev-list -n 1 "${tag}")"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag --annotate "${sdk_tag}" --message "boveda sdk/go ${sdk_version}"
+          git push origin "refs/tags/${sdk_tag}"
+
+          echo "sdk_tag=${sdk_tag}" >> "${GITHUB_OUTPUT}"
+          echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Released Go SDK ${sdk_tag}"
+            echo "Previous tag: \`${latest_tag}\`"
+            echo "Commit: \`${head_sha}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Warm proxy.golang.org for sdk/go
+        env:
+          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          proxy_url="https://proxy.golang.org/github.com/cafecito-games/boveda/sdk/go/@v/${SDK_VERSION}.info"
+          for attempt in $(seq 1 12); do
+            if curl -fsS "${proxy_url}" >/dev/null 2>&1; then
+              echo "proxy.golang.org indexed github.com/cafecito-games/boveda/sdk/go@${SDK_VERSION}"
+              exit 0
+            fi
+            echo "Waiting for proxy.golang.org (${attempt}/12)..."
+            sleep 5
+          done
+          echo "::warning::proxy.golang.org did not index ${SDK_VERSION} within 60s; continuing"
+
+      - name: Bump server/go.mod to new sdk/go version
+        id: bump
+        if: github.event_name == 'workflow_dispatch' && inputs.component == 'both'
+        env:
+          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            GOWORK=off go get "github.com/cafecito-games/boveda/sdk/go@${SDK_VERSION}"
+            GOWORK=off go mod tidy
+          )
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/go.mod server/go.sum
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(server): bump sdk/go to ${SDK_VERSION}"
+            git push origin "HEAD:${DEFAULT_BRANCH}"
+          fi
+          echo "server_ref=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+  release-server:
+    name: Release Server (GoReleaser)
+    needs: [verify, release-sdk-go]
+    if: >-
+      always()
+      && needs.verify.result == 'success'
+      && (needs.release-sdk-go.result == 'success' || needs.release-sdk-go.result == 'skipped')
+      && (startsWith(github.ref, 'refs/tags/server/v')
+          || (github.event_name == 'workflow_dispatch'
+              && (inputs.component == 'server' || inputs.component == 'both')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: >-
+            ${{ needs.release-sdk-go.outputs.server_ref
+                || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch)
+                || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache: true
+          cache-dependency-path: |
+            server/go.sum
+            sdk/go/go.sum
+
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enforce release-order gate (GOWORK=off)
+        run: task server:check:release-order
+
+      - name: Compute and push server tag
+        id: tag
+        env:
+          RELEASE_INCREMENT: ${{ inputs.increment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            server_tag="${GITHUB_REF_NAME}"
+            clean_tag="${server_tag#server/}"
+            echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
+            echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          latest_tag="$(git tag --list 'server/v*' --sort=-v:refname | head -n 1 || true)"
+          if [[ -z "${latest_tag}" ]]; then
+            latest_tag="server/v0.0.0"
+          fi
+
+          current="${latest_tag#server/v}"
+          stable_semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "${current}" =~ ${stable_semver} ]]; then
+            echo "::error::Latest server tag ${latest_tag} is not a stable semantic version"
+            exit 1
+          fi
+
+          IFS='.' read -r major minor patch <<< "${current}"
+          case "${RELEASE_INCREMENT}" in
+            major)
+              major=$((major + 1))
+              minor=0
+              patch=0
+              ;;
+            minor)
+              minor=$((minor + 1))
+              patch=0
+              ;;
+            patch)
+              patch=$((patch + 1))
+              ;;
+            *)
+              echo "::error::Unknown release increment ${RELEASE_INCREMENT}"
+              exit 1
+              ;;
+          esac
+
+          clean_tag="v${major}.${minor}.${patch}"
+          server_tag="server/${clean_tag}"
+          head_sha="$(git rev-parse HEAD)"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${server_tag}" >/dev/null 2>&1; then
+            git fetch --force origin "refs/tags/${server_tag}:refs/tags/${server_tag}"
+            tag_sha="$(git rev-list -n 1 "${server_tag}")"
             if [[ "${tag_sha}" != "${head_sha}" ]]; then
-              echo "::error::${tag} already points to ${tag_sha}, not current main ${head_sha}"
+              echo "::error::${server_tag} already points to ${tag_sha}, not current main ${head_sha}"
               exit 1
             fi
-            echo "Reusing ${tag} at ${head_sha} for a release retry"
+            echo "Reusing ${server_tag} at ${head_sha} for a release retry"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag --annotate "${tag}" --message "boveda ${tag}"
-            git push origin "refs/tags/${tag}"
-            echo "Created ${tag} at ${head_sha}"
+            git tag --annotate "${server_tag}" --message "boveda server ${clean_tag}"
+            git push origin "refs/tags/${server_tag}"
+            echo "Created ${server_tag} at ${head_sha}"
           fi
 
+          echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
+          echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
+
           {
-            echo "### Releasing ${tag}"
-            echo "Previous release: \`${latest_tag}\`"
+            echo "### Releasing Server ${server_tag}"
+            echo "Previous tag: \`${latest_tag}\`"
             echo "Increment: \`${RELEASE_INCREMENT}\`"
             echo "Commit: \`${head_sha}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -170,7 +349,8 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --skip=validate -f server/.goreleaser.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.clean_tag }}
