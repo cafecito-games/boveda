@@ -245,12 +245,7 @@ tasks:
     dir: server
     cmds:
       - golangci-lint fmt --config ../.golangci.yml
-      - |
-        if ! grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v[0-9]+\.[0-9]+\.[0-9]+' go.mod || grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v0\.0\.0([[:space:]]|$)' go.mod; then
-          echo "NOTE: skipping server go mod tidy during initial monorepo bootstrap (github.com/cafecito-games/boveda/sdk/go not yet published)"
-          exit 0
-        fi
-        GOWORK=off go mod tidy
+      - GOWORK=off go mod tidy
 
   server:format:check:
     desc: Verify Go source files are formatted in server
@@ -262,12 +257,7 @@ tasks:
     desc: Verify server/go.mod and go.sum are tidy
     dir: server
     cmds:
-      - |
-        if ! grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v[0-9]+\.[0-9]+\.[0-9]+' go.mod || grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v0\.0\.0([[:space:]]|$)' go.mod; then
-          echo "NOTE: skipping server go mod tidy -diff during initial monorepo bootstrap (github.com/cafecito-games/boveda/sdk/go not yet published)"
-          exit 0
-        fi
-        GOWORK=off go mod tidy -diff
+      - GOWORK=off go mod tidy -diff
 
   server:check:no-replace:
     desc: Reject any replace directive in server/go.mod
@@ -285,13 +275,8 @@ tasks:
     deps:
       - server:check:no-replace
     cmds:
-      - |
-        if ! grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v[0-9]+\.[0-9]+\.[0-9]+' go.mod || grep -qE '^[[:space:]]*github\.com/cafecito-games/boveda/sdk/go[[:space:]]+v0\.0\.0([[:space:]]|$)' go.mod; then
-          echo "NOTE: skipping GOWORK=off gate during initial monorepo bootstrap (github.com/cafecito-games/boveda/sdk/go not yet published)"
-          exit 0
-        fi
-        GOWORK=off go build ./...
-        GOWORK=off go test -count=1 ./...
+      - GOWORK=off go build ./...
+      - GOWORK=off go test -count=1 ./...
 
   # --- iOS (ios/) placeholder tasks (macOS only) ---
 
