@@ -96,17 +96,25 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger, optio
 		}
 	}
 
-	workloadMux := http.NewServeMux()
-	srv.registerWorkloadRoutes(workloadMux, model.ListenerWorkload)
-	if cfg.Server.AllowAdminOnWorkload {
-		srv.registerAdminRoutes(workloadMux, model.ListenerWorkload)
+	apiDeps := api.Dependencies{
+		Vault:     vaultEngine,
+		Logger:    logger,
+		Telemetry: srv.telemetry,
 	}
-	srv.workloadHandler = srv.wrapHandler(model.ListenerWorkload, workloadMux)
+
+	workloadMux := http.NewServeMux()
+	workloadAPI := api.NewWorkloadAPI(workloadMux)
+	api.RegisterWorkloadOperations(workloadAPI, apiDeps, model.ListenerWorkload)
+	if cfg.Server.AllowAdminOnWorkload {
+		api.RegisterAdminOperations(workloadAPI, apiDeps, model.ListenerWorkload)
+	}
+	srv.workloadHandler = srv.wrapHandler(model.ListenerWorkload, srv.authMiddleware(workloadMux, model.ListenerWorkload, workloadMux))
 
 	adminMux := http.NewServeMux()
-	srv.registerWorkloadRoutes(adminMux, model.ListenerAdmin)
-	srv.registerAdminRoutes(adminMux, model.ListenerAdmin)
-	srv.adminHandler = srv.wrapHandler(model.ListenerAdmin, adminMux)
+	adminAPI := api.NewAdminAPI(adminMux)
+	api.RegisterWorkloadOperations(adminAPI, apiDeps, model.ListenerAdmin)
+	api.RegisterAdminOperations(adminAPI, apiDeps, model.ListenerAdmin)
+	srv.adminHandler = srv.wrapHandler(model.ListenerAdmin, srv.authMiddleware(adminMux, model.ListenerAdmin, adminMux))
 
 	return srv, nil
 }
@@ -253,39 +261,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func (s *Server) registerWorkloadRoutes(mux *http.ServeMux, listener model.ListenerKind) {
-	mux.HandleFunc("GET /v1/healthz", s.handleHealthz(listener))
-	mux.HandleFunc("GET /v1/readyz", s.handleReadyz(listener))
-
-	mux.HandleFunc("POST /v1/auth/universal/login", s.handleUniversalLogin(listener))
-	mux.HandleFunc("POST /v1/auth/oidc/login", s.handleOIDCLogin(listener))
-	mux.HandleFunc("POST /v1/auth/token/renew", s.handleTokenRenew(listener))
-	mux.HandleFunc("POST /v1/auth/token/revoke", s.handleTokenRevoke(listener))
-	mux.HandleFunc("GET /v1/auth/whoami", s.handleWhoAmI(listener))
-
-	mux.HandleFunc("GET /v1/projects/{project}/envs/{env}/folders", s.handleListFolders(listener))
-	mux.HandleFunc("POST /v1/projects/{project}/envs/{env}/folders", s.handleCreateFolder(listener))
-	mux.HandleFunc("DELETE /v1/projects/{project}/envs/{env}/folders", s.handleDeleteFolder(listener))
-
-	mux.HandleFunc("GET /v1/projects/{project}/envs/{env}/secrets", s.handleListSecrets(listener))
-	mux.HandleFunc("GET /v1/projects/{project}/envs/{env}/secrets/{name}", s.handleGetSecret(listener))
-	mux.HandleFunc("PUT /v1/projects/{project}/envs/{env}/secrets/{name}", s.handlePutSecret(listener))
-	mux.HandleFunc("DELETE /v1/projects/{project}/envs/{env}/secrets/{name}", s.handleDeleteSecret(listener))
-	mux.HandleFunc("GET /v1/projects/{project}/envs/{env}/secrets/{name}/versions", s.handleListSecretVersions(listener))
-	mux.HandleFunc("POST /v1/projects/{project}/envs/{env}/secrets/{name}/rollback", s.handleRollbackSecret(listener))
-}
-
-func (s *Server) registerAdminRoutes(mux *http.ServeMux, listener model.ListenerKind) {
-	adminMux := http.NewServeMux()
-	adminAPI := api.NewAdminAPI(adminMux)
-	api.RegisterAdminOperations(adminAPI, api.Dependencies{
-		Vault:     s.vault,
-		Logger:    s.logger,
-		Telemetry: s.telemetry,
-	}, listener)
-	mux.Handle("/v1/admin/", s.authenticateAdminMux(listener, adminMux))
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {

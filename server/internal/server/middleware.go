@@ -510,25 +510,41 @@ func recoveryMiddlewareWithTelemetry(listener model.ListenerKind, logger *slog.L
 	})
 }
 
-func (s *Server) authenticateAdminMux(listener model.ListenerKind, adminMux *http.ServeMux) http.Handler {
+var publicRoutePatterns = map[string]struct{}{
+	"GET /v1/healthz":               {},
+	"GET /v1/readyz":                {},
+	"POST /v1/auth/universal/login": {},
+	"POST /v1/auth/oidc/login":      {},
+}
+
+func (s *Server) authMiddleware(mux *http.ServeMux, listener model.ListenerKind, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		_, pattern := adminMux.Handler(request)
+		_, pattern := mux.Handler(request)
 		if pattern == "" {
-			adminMux.ServeHTTP(writer, request)
+			next.ServeHTTP(writer, request)
 			return
 		}
+		// Set Pattern on the outer request before any WithContext copy so
+		// observabilityMiddleware always observes the low-cardinality route.
 		request.Pattern = pattern
+		if _, isPublic := publicRoutePatterns[pattern]; isPublic {
+			next.ServeHTTP(writer, request)
+			return
+		}
 		caller, err := s.authenticateRequest(request, listener)
 		if err != nil {
 			s.writeError(writer, request, err)
 			return
 		}
 		ctx := api.WithCaller(request.Context(), caller)
-		adminMux.ServeHTTP(writer, request.WithContext(ctx))
+		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
 
 func (s *Server) authenticateRequest(request *http.Request, listener model.ListenerKind) (*vault.Caller, error) {
+	if caller := api.CallerFromContext(request.Context()); caller != nil {
+		return caller, nil
+	}
 	sourceIP := sourceIPFromContext(request.Context())
 	requestID := requestIDFromContext(request.Context())
 
