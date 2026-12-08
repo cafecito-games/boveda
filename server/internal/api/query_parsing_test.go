@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cafecito-games/boveda/server/internal/api"
 	"github.com/cafecito-games/boveda/server/internal/model"
 )
 
@@ -26,23 +28,30 @@ func standardBoolQueryCases(param string) []boolQueryCase {
 	return []boolQueryCase{
 		{name: "omitted", rawQuery: "", expectValid: true, expectedValue: false},
 		{name: "empty", rawQuery: param + "=", expectValid: true, expectedValue: false},
+		{name: "key_only", rawQuery: param, expectValid: true, expectedValue: false},
+		{name: "whitespace_only", rawQuery: param + "=%20%20", expectValid: true, expectedValue: false},
 		{name: "1", rawQuery: param + "=1", expectValid: true, expectedValue: true},
 		{name: "t", rawQuery: param + "=t", expectValid: true, expectedValue: true},
 		{name: "T", rawQuery: param + "=T", expectValid: true, expectedValue: true},
 		{name: "TRUE", rawQuery: param + "=TRUE", expectValid: true, expectedValue: true},
 		{name: "true", rawQuery: param + "=true", expectValid: true, expectedValue: true},
 		{name: "True", rawQuery: param + "=True", expectValid: true, expectedValue: true},
+		{name: "padded_true", rawQuery: param + "=%20true%20", expectValid: true, expectedValue: true},
+		{name: "padded_1", rawQuery: param + "=%201%20", expectValid: true, expectedValue: true},
 		{name: "0", rawQuery: param + "=0", expectValid: true, expectedValue: false},
 		{name: "f", rawQuery: param + "=f", expectValid: true, expectedValue: false},
 		{name: "F", rawQuery: param + "=F", expectValid: true, expectedValue: false},
 		{name: "FALSE", rawQuery: param + "=FALSE", expectValid: true, expectedValue: false},
 		{name: "false", rawQuery: param + "=false", expectValid: true, expectedValue: false},
 		{name: "False", rawQuery: param + "=False", expectValid: true, expectedValue: false},
+		{name: "padded_false", rawQuery: param + "=%20false%20", expectValid: true, expectedValue: false},
+		{name: "padded_0", rawQuery: param + "=%200%20", expectValid: true, expectedValue: false},
 		{name: "invalid_yes", rawQuery: param + "=yes", expectValid: false},
 		{name: "invalid_no", rawQuery: param + "=no", expectValid: false},
 		{name: "invalid_2", rawQuery: param + "=2", expectValid: false},
 		{name: "invalid_neg1", rawQuery: param + "=-1", expectValid: false},
 		{name: "invalid_maybe", rawQuery: param + "=maybe", expectValid: false},
+		{name: "invalid_padded_maybe", rawQuery: param + "=%20maybe%20", expectValid: false},
 		{name: "invalid_on", rawQuery: param + "=on", expectValid: false},
 		{name: "invalid_off", rawQuery: param + "=off", expectValid: false},
 		{name: "invalid_text", rawQuery: param + "=notabool", expectValid: false},
@@ -303,4 +312,49 @@ func TestWorkloadQueryVersionAndPathParsing(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestWorkloadQueryBoolOpenAPISchemaType(t *testing.T) {
+	t.Parallel()
+
+	mux := http.NewServeMux()
+	humaAPI := api.NewWorkloadAPI(mux)
+	api.RegisterWorkloadOperations(humaAPI, api.Dependencies{}, model.ListenerWorkload)
+
+	spec := humaAPI.OpenAPI()
+	require.NotNil(t, spec)
+
+	expectedBoolParams := map[string][]string{
+		"listFolders":        {"recursive"},
+		"deleteFolder":       {"recursive"},
+		"listSecrets":        {"recursive", "include_values"},
+		"listSecretVersions": {"include_values"},
+	}
+
+	foundOps := make(map[string]bool)
+	for _, pathItem := range spec.Paths {
+		for _, op := range []*huma.Operation{pathItem.Get, pathItem.Delete} {
+			if op == nil {
+				continue
+			}
+			expectedNames, tracked := expectedBoolParams[op.OperationID]
+			if !tracked {
+				continue
+			}
+			foundOps[op.OperationID] = true
+			paramsByName := make(map[string]*huma.Param, len(op.Parameters))
+			for _, param := range op.Parameters {
+				if param.In == "query" {
+					paramsByName[param.Name] = param
+				}
+			}
+			for _, name := range expectedNames {
+				param, ok := paramsByName[name]
+				require.True(t, ok, "operation %s missing query param %q", op.OperationID, name)
+				require.NotNil(t, param.Schema, "operation %s query param %q missing schema", op.OperationID, name)
+				assert.Equal(t, huma.TypeBoolean, param.Schema.Type, "operation %s query param %q must have OpenAPI type boolean", op.OperationID, name)
+			}
+		}
+	}
+	assert.Len(t, foundOps, len(expectedBoolParams))
 }

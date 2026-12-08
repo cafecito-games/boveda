@@ -16,10 +16,20 @@ import (
 
 // ListFoldersInput specifies parameters for listing folders in a project environment.
 type ListFoldersInput struct {
-	Project     string `path:"project" doc:"Project slug"`
-	Environment string `path:"env" doc:"Environment slug"`
-	Path        string `query:"path" doc:"Folder path prefix, defaults to /"`
-	Recursive   bool   `query:"recursive" doc:"Include nested subfolders recursively"`
+	Project     string    `path:"project" doc:"Project slug"`
+	Environment string    `path:"env" doc:"Environment slug"`
+	Path        string    `query:"path" doc:"Folder path prefix, defaults to /"`
+	Recursive   QueryBool `query:"recursive" doc:"Include nested subfolders recursively"`
+}
+
+// Resolve parses boolean query parameters using legacy net/url + strconv.ParseBool rules.
+func (i *ListFoldersInput) Resolve(ctx huma.Context) []error {
+	recursive, err := parseLegacyBoolQuery(ctx, "recursive")
+	if err != nil {
+		return []error{err}
+	}
+	i.Recursive.Value = recursive
+	return nil
 }
 
 // ListFoldersOutput wraps the folder listing payload.
@@ -41,21 +51,40 @@ type CreateFolderOutput struct {
 
 // DeleteFolderInput specifies parameters for deleting a folder in a project environment.
 type DeleteFolderInput struct {
-	Project     string `path:"project" doc:"Project slug"`
-	Environment string `path:"env" doc:"Environment slug"`
-	Path        string `query:"path" required:"true" doc:"Folder path to delete"`
-	Recursive   bool   `query:"recursive" doc:"Delete nested subfolders and secrets"`
+	Project     string    `path:"project" doc:"Project slug"`
+	Environment string    `path:"env" doc:"Environment slug"`
+	Path        string    `query:"path" required:"true" doc:"Folder path to delete"`
+	Recursive   QueryBool `query:"recursive" doc:"Delete nested subfolders and secrets"`
+}
+
+// Resolve validates required path and parses boolean query parameters using legacy rules.
+func (i *DeleteFolderInput) Resolve(ctx huma.Context) []error {
+	var errs []error
+	if strings.TrimSpace(i.Path) == "" {
+		errs = append(errs, &huma.ErrorDetail{
+			Location: "query.path",
+			Message:  "query parameter 'path' is required",
+		})
+	}
+	recursive, err := parseLegacyBoolQuery(ctx, "recursive")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		i.Recursive.Value = recursive
+	}
+	return errs
 }
 
 func registerWorkloadFolderOperations(humaAPI huma.API, deps Dependencies, _ model.ListenerKind) {
 	huma.Register(humaAPI, huma.Operation{
-		OperationID: "listFolders",
-		Method:      http.MethodGet,
-		Path:        "/v1/projects/{project}/envs/{env}/folders",
-		Summary:     "List folders",
-		Description: "Lists folders under the specified path in a project environment.",
-		Tags:        []string{"Folders"},
-		Security:    bearerAuthSecurity,
+		OperationID:        "listFolders",
+		Method:             http.MethodGet,
+		Path:               "/v1/projects/{project}/envs/{env}/folders",
+		Summary:            "List folders",
+		Description:        "Lists folders under the specified path in a project environment.",
+		Tags:               []string{"Folders"},
+		Security:           bearerAuthSecurity,
+		SkipValidateParams: true,
 	}, func(ctx context.Context, input *ListFoldersInput) (*ListFoldersOutput, error) {
 		caller, err := requireCaller(ctx)
 		if err != nil {
@@ -67,7 +96,7 @@ func registerWorkloadFolderOperations(humaAPI huma.API, deps Dependencies, _ mod
 			input.Project,
 			input.Environment,
 			normalizeFolderQueryPath(input.Path),
-			input.Recursive,
+			input.Recursive.Value,
 		)
 		if err != nil {
 			return nil, mapOperationError(ctx, deps, "listFolders", err)
@@ -103,14 +132,15 @@ func registerWorkloadFolderOperations(humaAPI huma.API, deps Dependencies, _ mod
 	})
 
 	huma.Register(humaAPI, huma.Operation{
-		OperationID:   "deleteFolder",
-		Method:        http.MethodDelete,
-		Path:          "/v1/projects/{project}/envs/{env}/folders",
-		Summary:       "Delete folder",
-		Description:   "Deletes a folder in a project environment, optionally recursively.",
-		Tags:          []string{"Folders"},
-		Security:      bearerAuthSecurity,
-		DefaultStatus: http.StatusNoContent,
+		OperationID:        "deleteFolder",
+		Method:             http.MethodDelete,
+		Path:               "/v1/projects/{project}/envs/{env}/folders",
+		Summary:            "Delete folder",
+		Description:        "Deletes a folder in a project environment, optionally recursively.",
+		Tags:               []string{"Folders"},
+		Security:           bearerAuthSecurity,
+		DefaultStatus:      http.StatusNoContent,
+		SkipValidateParams: true,
 	}, func(ctx context.Context, input *DeleteFolderInput) (*struct{}, error) {
 		caller, err := requireCaller(ctx)
 		if err != nil {
@@ -125,7 +155,7 @@ func registerWorkloadFolderOperations(humaAPI huma.API, deps Dependencies, _ mod
 			input.Project,
 			input.Environment,
 			input.Path,
-			input.Recursive,
+			input.Recursive.Value,
 		); err != nil {
 			return nil, mapOperationError(ctx, deps, "deleteFolder", err)
 		}

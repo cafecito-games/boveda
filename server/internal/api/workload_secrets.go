@@ -14,11 +14,29 @@ import (
 
 // ListSecretsInput specifies parameters for listing secrets in a folder.
 type ListSecretsInput struct {
-	Project       string `path:"project" doc:"Project slug"`
-	Environment   string `path:"env" doc:"Environment slug"`
-	Path          string `query:"path" doc:"Folder path, defaults to /"`
-	Recursive     bool   `query:"recursive" doc:"Include secrets in nested subfolders"`
-	IncludeValues bool   `query:"include_values" doc:"Include decrypted secret values"`
+	Project       string    `path:"project" doc:"Project slug"`
+	Environment   string    `path:"env" doc:"Environment slug"`
+	Path          string    `query:"path" doc:"Folder path, defaults to /"`
+	Recursive     QueryBool `query:"recursive" doc:"Include secrets in nested subfolders"`
+	IncludeValues QueryBool `query:"include_values" doc:"Include decrypted secret values"`
+}
+
+// Resolve parses boolean query parameters using legacy net/url + strconv.ParseBool rules.
+func (i *ListSecretsInput) Resolve(ctx huma.Context) []error {
+	var errs []error
+	recursive, err := parseLegacyBoolQuery(ctx, "recursive")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		i.Recursive.Value = recursive
+	}
+	includeValues, err := parseLegacyBoolQuery(ctx, "include_values")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		i.IncludeValues.Value = includeValues
+	}
+	return errs
 }
 
 // ListSecretsOutput wraps the secret listing payload.
@@ -58,11 +76,21 @@ type DeleteSecretInput struct {
 
 // ListSecretVersionsInput specifies parameters for listing historical versions of a secret.
 type ListSecretVersionsInput struct {
-	Project       string `path:"project" doc:"Project slug"`
-	Environment   string `path:"env" doc:"Environment slug"`
-	Name          string `path:"name" doc:"Secret name"`
-	Path          string `query:"path" doc:"Folder path, defaults to /"`
-	IncludeValues bool   `query:"include_values" doc:"Include decrypted secret values for each version"`
+	Project       string    `path:"project" doc:"Project slug"`
+	Environment   string    `path:"env" doc:"Environment slug"`
+	Name          string    `path:"name" doc:"Secret name"`
+	Path          string    `query:"path" doc:"Folder path, defaults to /"`
+	IncludeValues QueryBool `query:"include_values" doc:"Include decrypted secret values for each version"`
+}
+
+// Resolve parses boolean query parameters using legacy net/url + strconv.ParseBool rules.
+func (i *ListSecretVersionsInput) Resolve(ctx huma.Context) []error {
+	includeValues, err := parseLegacyBoolQuery(ctx, "include_values")
+	if err != nil {
+		return []error{err}
+	}
+	i.IncludeValues.Value = includeValues
+	return nil
 }
 
 // ListSecretVersionsOutput wraps secret version history.
@@ -80,13 +108,14 @@ type RollbackSecretInput struct {
 
 func registerWorkloadSecretOperations(humaAPI huma.API, deps Dependencies, _ model.ListenerKind) {
 	huma.Register(humaAPI, huma.Operation{
-		OperationID: "listSecrets",
-		Method:      http.MethodGet,
-		Path:        "/v1/projects/{project}/envs/{env}/secrets",
-		Summary:     "List secrets",
-		Description: "Lists secrets in a folder, optionally recursively and optionally including decrypted values.",
-		Tags:        []string{"Secrets"},
-		Security:    bearerAuthSecurity,
+		OperationID:        "listSecrets",
+		Method:             http.MethodGet,
+		Path:               "/v1/projects/{project}/envs/{env}/secrets",
+		Summary:            "List secrets",
+		Description:        "Lists secrets in a folder, optionally recursively and optionally including decrypted values.",
+		Tags:               []string{"Secrets"},
+		Security:           bearerAuthSecurity,
+		SkipValidateParams: true,
 	}, func(ctx context.Context, input *ListSecretsInput) (*ListSecretsOutput, error) {
 		caller, err := requireCaller(ctx)
 		if err != nil {
@@ -98,8 +127,8 @@ func registerWorkloadSecretOperations(humaAPI huma.API, deps Dependencies, _ mod
 			input.Project,
 			input.Environment,
 			normalizeFolderQueryPath(input.Path),
-			input.Recursive,
-			input.IncludeValues,
+			input.Recursive.Value,
+			input.IncludeValues.Value,
 		)
 		if err != nil {
 			return nil, mapOperationError(ctx, deps, "listSecrets", err)
@@ -190,13 +219,14 @@ func registerWorkloadSecretOperations(humaAPI huma.API, deps Dependencies, _ mod
 	})
 
 	huma.Register(humaAPI, huma.Operation{
-		OperationID: "listSecretVersions",
-		Method:      http.MethodGet,
-		Path:        "/v1/projects/{project}/envs/{env}/secrets/{name}/versions",
-		Summary:     "List secret versions",
-		Description: "Lists version history for a secret, optionally including decrypted historical values.",
-		Tags:        []string{"Secrets"},
-		Security:    bearerAuthSecurity,
+		OperationID:        "listSecretVersions",
+		Method:             http.MethodGet,
+		Path:               "/v1/projects/{project}/envs/{env}/secrets/{name}/versions",
+		Summary:            "List secret versions",
+		Description:        "Lists version history for a secret, optionally including decrypted historical values.",
+		Tags:               []string{"Secrets"},
+		Security:           bearerAuthSecurity,
+		SkipValidateParams: true,
 	}, func(ctx context.Context, input *ListSecretVersionsInput) (*ListSecretVersionsOutput, error) {
 		caller, err := requireCaller(ctx)
 		if err != nil {
@@ -209,7 +239,7 @@ func registerWorkloadSecretOperations(humaAPI huma.API, deps Dependencies, _ mod
 			input.Environment,
 			normalizeFolderQueryPath(input.Path),
 			input.Name,
-			input.IncludeValues,
+			input.IncludeValues.Value,
 		)
 		if err != nil {
 			return nil, mapOperationError(ctx, deps, "listSecretVersions", err)
