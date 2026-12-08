@@ -74,7 +74,12 @@ func TestTokenSignerSignVerifyAndSkew(t *testing.T) {
 
 	// Tampered token must fail.
 	now = time.Date(2026, 6, 1, 12, 1, 0, 0, time.UTC)
-	tampered := token[:len(token)-2] + "AA"
+	tamperedSuffix := "AA"
+	if strings.HasSuffix(token, tamperedSuffix) {
+		tamperedSuffix = "QQ"
+	}
+	tampered := token[:len(token)-2] + tamperedSuffix
+	require.NotEqual(t, token, tampered)
 	_, err = signer.Verify(tampered)
 	require.ErrorIs(t, err, model.ErrUnauthorized)
 
