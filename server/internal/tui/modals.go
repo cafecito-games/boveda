@@ -159,6 +159,7 @@ const (
 
 var snippetFormats = []string{
 	"github-actions",
+	"github-actions-cli",
 	"github-actions-curl",
 	"universal-cli",
 }

@@ -42,3 +42,6 @@ ios/fastlane/report.xml
 ios/fastlane/api_key.json
 *.ipa
 *.dSYM.zip
+
+# GitHub Action dependencies
+action/node_modules/

@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+name: Action
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "action/**"
+      - "api/testdata/fixtures/**"
+      - ".github/workflows/action.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect Action Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      action: ${{ steps.filter.outputs.action }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "action=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"; then
+            echo "Unable to diff $BASE_SHA...$HEAD_SHA; defaulting to action=true."
+            echo "action=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          action_changed="false"
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              action/*|api/testdata/fixtures/*|.github/workflows/action.yml)
+                action_changed="true"
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          echo "action=${action_changed}" >> "$GITHUB_OUTPUT"
+
+  action-checks:
+    name: Build, Test & Verify dist/
+    needs: [changes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Skip (no Action/fixture files changed)
+        if: needs.changes.outputs.action != 'true'
+        run: echo "No action or fixture files changed; skipping Action checks."
+
+      - uses: actions/checkout@v7
+        if: needs.changes.outputs.action == 'true'
+
+      - uses: actions/setup-node@v7
+        if: needs.changes.outputs.action == 'true'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: action/package-lock.json
+
+      - name: Install dependencies
+        if: needs.changes.outputs.action == 'true'
+        working-directory: action
+        run: npm ci
+
+      - name: Typecheck
+        if: needs.changes.outputs.action == 'true'
+        working-directory: action
+        run: npm run typecheck
+
+      - name: Run unit and fixture contract tests
+        if: needs.changes.outputs.action == 'true'
+        working-directory: action
+        run: npm test
+
+      - name: Rebuild dist/ and verify zero drift
+        if: needs.changes.outputs.action == 'true'
+        run: |
+          set -euo pipefail
+          (cd action && npm run build)
+          git diff --exit-code -- action/dist
+          if [[ -n "$(git status --porcelain -- action/dist)" ]]; then
+            echo "::error::Untracked files detected under action/dist"
+            git status --short -- action/dist
+            exit 1
+          fi

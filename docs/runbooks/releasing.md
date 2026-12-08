@@ -13,6 +13,7 @@ changes that `server` depends on.
 | --- | --- | --- |
 | Go SDK (`sdk/go`) | `sdk/go/vX.Y.Z` | Nested Go module tag for `github.com/cafecito-games/boveda/sdk/go`. |
 | Server & CLI (`server`) | `server/vA.B.C` | Nested Go module tag for `github.com/cafecito-games/boveda/server`. |
+| GitHub Action (`action`) | `action/vX.Y.Z` (+ floating `action/vX`) | Releases `cafecito-games/boveda/action` independently of Go modules and iOS. |
 | iOS app (`ios`) | `ios-X.Y.Z` | Deliberately omits a leading `v` so the Go toolchain never treats `ios/` as a Go module. |
 
 ## Two-Step Release Order

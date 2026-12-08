@@ -293,6 +293,40 @@ tasks:
       - GOWORK=off go build ./...
       - GOWORK=off go test -count=1 ./...
 
+  # --- GitHub Action (action/) tasks (excluded from task ci) ---
+
+  action:install:
+    desc: Install Node dependencies for the official GitHub Action
+    dir: action
+    cmds:
+      - npm ci
+
+  action:build:
+    desc: Bundle action/dist/{main,post}.js via esbuild
+    dir: action
+    cmds:
+      - npm run build
+
+  action:test:
+    desc: Run TypeScript typecheck and node:test suite for the official GitHub Action
+    dir: action
+    cmds:
+      - npm run typecheck
+      - npm test
+
+  action:check-dist:
+    desc: Rebuild action/dist/ and verify committed bundles match source with zero drift
+    cmds:
+      - task: action:build
+      - |
+        set -euo pipefail
+        git diff --exit-code -- action/dist
+        if [[ -n "$(git status --porcelain -- action/dist)" ]]; then
+          echo "ERROR: untracked files detected under action/dist" >&2
+          git status --short -- action/dist >&2
+          exit 1
+        fi
+
   # --- iOS (ios/) tasks (macOS only unless noted; excluded from task ci) ---
 
   ios:project:
