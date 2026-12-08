@@ -1,0 +1,5 @@
+{
+  "code": "request_too_large",
+  "error": "request body is too large limit=16 bytes",
+  "request_id": "req_fixture_001"
+}

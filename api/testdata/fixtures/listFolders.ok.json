@@ -1,0 +1,19 @@
+{
+  "environment": "prod",
+  "folders": [
+    {
+      "path": "/",
+      "secret_count": 0
+    },
+    {
+      "path": "/services",
+      "secret_count": 0
+    },
+    {
+      "path": "/services/auth",
+      "secret_count": 0
+    }
+  ],
+  "path": "/",
+  "project": "platform"
+}

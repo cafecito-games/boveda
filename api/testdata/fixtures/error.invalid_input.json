@@ -1,0 +1,5 @@
+{
+  "code": "invalid_input",
+  "error": "validation failed: query parameter 'path' is required (query.path)",
+  "request_id": "req_fixture_001"
+}

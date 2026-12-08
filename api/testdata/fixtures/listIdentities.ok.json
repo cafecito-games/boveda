@@ -1,0 +1,64 @@
+{
+  "identities": [
+    {
+      "auth_type": "oidc",
+      "created_at": "2026-01-15T12:00:00Z",
+      "id": "ci-oidc",
+      "max_ttl_seconds": 0,
+      "name": "CI OIDC",
+      "network_scope": "any",
+      "oidc": {
+        "audience": "https://boveda.example.com",
+        "claims": {
+          "repository": [
+            "cafecito-games/boveda"
+          ]
+        },
+        "issuer": "https://token.actions.githubusercontent.com",
+        "provider": "github"
+      },
+      "policies": [],
+      "token_ttl_seconds": 0,
+      "updated_at": "2026-01-15T12:00:00Z"
+    },
+    {
+      "auth_type": "universal",
+      "client_secrets": [
+        {
+          "created_at": "2026-01-15T12:00:00Z",
+          "description": "fixture-client-secret",
+          "id": "csec_fixture_01",
+          "prefix": "bvd_cs_fixt"
+        }
+      ],
+      "created_at": "2026-01-15T12:00:00Z",
+      "description": "Demo workload identity (updated)",
+      "id": "worker-demo",
+      "max_ttl_seconds": 0,
+      "name": "Worker Demo",
+      "network_scope": "any",
+      "policies": [
+        {
+          "actions": [
+            "list",
+            "read",
+            "write",
+            "delete"
+          ],
+          "effect": "allow",
+          "environments": [
+            "prod"
+          ],
+          "paths": [
+            "/**"
+          ],
+          "projects": [
+            "platform"
+          ]
+        }
+      ],
+      "token_ttl_seconds": 0,
+      "updated_at": "2026-01-15T12:00:00Z"
+    }
+  ]
+}

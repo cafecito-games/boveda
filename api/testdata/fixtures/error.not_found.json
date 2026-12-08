@@ -1,0 +1,5 @@
+{
+  "code": "not_found",
+  "error": "not found: secret /services/auth/missing_secret",
+  "request_id": "req_fixture_001"
+}

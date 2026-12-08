@@ -1,0 +1,5 @@
+{
+  "code": "unauthorized",
+  "error": "unauthorized: missing bearer token",
+  "request_id": "req_fixture_001"
+}

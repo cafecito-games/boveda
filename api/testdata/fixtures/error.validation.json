@@ -1,0 +1,5 @@
+{
+  "code": "invalid_input",
+  "error": "validation failed: expected number >= 1 (query.limit)",
+  "request_id": "req_fixture_001"
+}
