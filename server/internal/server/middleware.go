@@ -20,6 +20,7 @@ import (
 
 	observe "github.com/cafecito-games/observe/sdk/go"
 
+	"github.com/cafecito-games/boveda/server/internal/api"
 	"github.com/cafecito-games/boveda/server/internal/model"
 	"github.com/cafecito-games/boveda/server/internal/telemetry"
 	"github.com/cafecito-games/boveda/server/internal/vault"
@@ -238,6 +239,9 @@ func (s *Server) observabilityMiddleware(listener model.ListenerKind, next http.
 
 		meta := &requestTelemetryMeta{}
 		ctx = context.WithValue(ctx, contextKeyTelemetryMeta, meta)
+		ctx = api.WithErrorCodeRecorder(ctx, func(code string) {
+			meta.errorCode = code
+		})
 
 		ctx, span := s.telemetry.StartSpan(ctx, request.Method, "http.server", observe.Attributes{
 			"http.method": request.Method,
@@ -407,6 +411,7 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 		}
 		writer.Header().Set("X-Request-Id", requestID)
 		ctx := context.WithValue(request.Context(), contextKeyRequestID, requestID)
+		ctx = api.WithRequestID(ctx, requestID)
 		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
@@ -415,6 +420,7 @@ func sourceIPMiddleware(trustedProxies []netip.Prefix, next http.Handler) http.H
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		sourceIP := extractClientIP(request, trustedProxies)
 		ctx := context.WithValue(request.Context(), contextKeySourceIP, sourceIP)
+		ctx = api.WithSourceIP(ctx, sourceIP)
 		next.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
@@ -501,6 +507,24 @@ func recoveryMiddlewareWithTelemetry(listener model.ListenerKind, logger *slog.L
 			}
 		}()
 		next.ServeHTTP(writer, request)
+	})
+}
+
+func (s *Server) authenticateAdminMux(listener model.ListenerKind, adminMux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, pattern := adminMux.Handler(request)
+		if pattern == "" {
+			adminMux.ServeHTTP(writer, request)
+			return
+		}
+		request.Pattern = pattern
+		caller, err := s.authenticateRequest(request, listener)
+		if err != nil {
+			s.writeError(writer, request, err)
+			return
+		}
+		ctx := api.WithCaller(request.Context(), caller)
+		adminMux.ServeHTTP(writer, request.WithContext(ctx))
 	})
 }
 
