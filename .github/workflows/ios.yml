@@ -5,13 +5,6 @@ name: iOS
 
 on:
   pull_request:
-    paths:
-      - "ios/**"
-      - "sdk/swift/**"
-      - "api/workload.openapi.yaml"
-      - "api/admin.openapi.yaml"
-      - "api/testdata/fixtures/**"
-      - ".github/workflows/ios.yml"
   push:
     branches: [main]
     paths:
@@ -30,8 +23,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios-checks:
-    name: Build, Lint & Test (iOS)
+  changes:
+    name: Detect iOS Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"; then
+            echo "Unable to diff $BASE_SHA...$HEAD_SHA; defaulting to ios=true."
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ios_changed="false"
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              ios/*|sdk/swift/*|api/workload.openapi.yaml|api/admin.openapi.yaml|api/testdata/fixtures/*|.github/workflows/ios.yml)
+                ios_changed="true"
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          echo "ios=${ios_changed}" >> "$GITHUB_OUTPUT"
+
+  ios-build-test:
+    name: Build, Lint & Test (macOS)
+    needs: [changes]
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -151,3 +192,30 @@ jobs:
             -destination "${DESTINATION}" \
             -derivedDataPath "${derived_data}" \
             -skipPackagePluginValidation
+
+  ios-checks:
+    name: Build, Lint & Test (iOS)
+    needs: [changes, ios-build-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report iOS check result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          IOS_CHANGED: ${{ needs.changes.outputs.ios }}
+          BUILD_RESULT: ${{ needs.ios-build-test.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${CHANGES_RESULT}" != "success" ]]; then
+            echo "::error::Change detection failed (${CHANGES_RESULT})."
+            exit 1
+          fi
+          if [[ "${IOS_CHANGED}" != "true" ]]; then
+            echo "No iOS, Swift SDK, or OpenAPI files changed; skipping macOS build & test."
+            exit 0
+          fi
+          if [[ "${BUILD_RESULT}" != "success" ]]; then
+            echo "::error::iOS build/lint/test job concluded with '${BUILD_RESULT}'."
+            exit 1
+          fi

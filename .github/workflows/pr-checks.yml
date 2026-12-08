@@ -2,17 +2,6 @@ name: PR Checks
 
 on:
   pull_request:
-    paths:
-      - "server/**"
-      - "sdk/go/**"
-      - "api/**"
-      - "go.work"
-      - "go.work.sum"
-      - "Taskfile.yml"
-      - ".golangci.yml"
-      - ".go-header.yml"
-      - "Dockerfile*"
-      - ".github/workflows/pr-checks.yml"
   push:
     branches: [main]
     paths:
@@ -38,25 +27,80 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
+  changes:
+    name: Detect Go Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"; then
+            echo "Unable to diff $BASE_SHA...$HEAD_SHA; defaulting to go=true."
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          go_changed="false"
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              server/*|sdk/go/*|api/*|go.work|go.work.sum|Taskfile.yml|.golangci.yml|.go-header.yml|Dockerfile*|.github/workflows/pr-checks.yml)
+                go_changed="true"
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          echo "go=${go_changed}" >> "$GITHUB_OUTPUT"
+
   build-vet:
     name: Build & Vet
+    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Skip (no Go/CI files changed)
+        if: needs.changes.outputs.go != 'true'
+        run: echo "No Go or release pipeline files changed; skipping Build & Vet."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.go == 'true'
 
       - uses: actions/setup-go@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         id: go-mod-cache
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-build-vet-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -65,34 +109,42 @@ jobs:
             go-build-${{ runner.os }}-build-vet-
 
       - name: Download modules
+        if: needs.changes.outputs.go == 'true'
         id: go-mod-download
         run: |
           (cd sdk/go && go mod download)
           (cd server && go mod download)
 
       - uses: go-task/setup-task@v2
+        if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify go.mod files are tidy
+        if: needs.changes.outputs.go == 'true'
         run: task tidy:check
 
       - name: Build
+        if: needs.changes.outputs.go == 'true'
         run: task build
 
       - name: Vet
+        if: needs.changes.outputs.go == 'true'
         run: task vet
 
       - name: Check OpenAPI specifications
+        if: needs.changes.outputs.go == 'true'
         run: task openapi:check
 
       - name: Release-order gate (GOWORK=off)
+        if: needs.changes.outputs.go == 'true'
         run: task check:release-order
 
       - uses: actions/cache/save@v6
         if: >-
-          always() && steps.go-mod-download.outcome == 'success'
+          always() && needs.changes.outputs.go == 'true'
+          && steps.go-mod-download.outcome == 'success'
           && steps.go-mod-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
@@ -100,7 +152,7 @@ jobs:
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
 
       - uses: actions/cache/save@v6
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
           path: ~/.cache/go-build
@@ -108,23 +160,32 @@ jobs:
 
   test:
     name: Test (race)
+    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Skip (no Go/CI files changed)
+        if: needs.changes.outputs.go != 'true'
+        run: echo "No Go or release pipeline files changed; skipping Test (race)."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.go == 'true'
 
       - uses: actions/setup-go@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -135,22 +196,26 @@ jobs:
             go-build-${{ runner.os }}-build-vet-
 
       - uses: go-task/setup-task@v2
+        if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Test (race)
+        if: needs.changes.outputs.go == 'true'
         run: task test:race
 
       - uses: actions/cache/save@v6
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
-  integration:
-    name: Integration (LocalStack S3)
+  integration-run:
+    name: Integration Run (LocalStack S3)
+    needs: [changes]
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -211,25 +276,61 @@ jobs:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-integration-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
+  integration:
+    name: Integration (LocalStack S3)
+    needs: [changes, integration-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report Integration (LocalStack S3) result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          GO_CHANGED: ${{ needs.changes.outputs.go }}
+          INTEGRATION_RESULT: ${{ needs.integration-run.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${CHANGES_RESULT}" != "success" ]]; then
+            echo "::error::Change detection failed (${CHANGES_RESULT})."
+            exit 1
+          fi
+          if [[ "${GO_CHANGED}" != "true" ]]; then
+            echo "No Go or release pipeline files changed; skipping LocalStack S3 integration tests."
+            exit 0
+          fi
+          if [[ "${INTEGRATION_RESULT}" != "success" ]]; then
+            echo "::error::Integration tests concluded with '${INTEGRATION_RESULT}'."
+            exit 1
+          fi
+
   lint:
     name: Lint
+    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Skip (no Go/CI files changed)
+        if: needs.changes.outputs.go != 'true'
+        run: echo "No Go or release pipeline files changed; skipping Lint."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.go == 'true'
 
       - uses: actions/setup-go@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
       - uses: actions/cache/restore@v6
+        if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-lint-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -238,26 +339,31 @@ jobs:
             go-build-${{ runner.os }}-lint-
 
       - uses: go-task/setup-task@v2
+        if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: golangci/golangci-lint-action@v9
+        if: needs.changes.outputs.go == 'true'
         with:
           version: v2.11
           install-only: true
 
       - name: Check formatting
+        if: needs.changes.outputs.go == 'true'
         run: task format:check
 
       - name: Check license headers
+        if: needs.changes.outputs.go == 'true'
         run: task header:check
 
       - name: Lint
+        if: needs.changes.outputs.go == 'true'
         run: task lint
 
       - uses: actions/cache/save@v6
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
           path: ~/.cache/go-build
@@ -265,14 +371,21 @@ jobs:
 
   release-snapshot:
     name: Release Snapshot
+    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Skip (no Go/CI files changed)
+        if: needs.changes.outputs.go != 'true'
+        run: echo "No Go or release pipeline files changed; skipping Release Snapshot."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           fetch-depth: 0
 
       - uses: actions/setup-go@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: true
@@ -281,10 +394,13 @@ jobs:
             sdk/go/go.sum
 
       - uses: docker/setup-qemu-action@v4
+        if: needs.changes.outputs.go == 'true'
 
       - uses: docker/setup-buildx-action@v4
+        if: needs.changes.outputs.go == 'true'
 
       - uses: goreleaser/goreleaser-action@v7
+        if: needs.changes.outputs.go == 'true'
         with:
           distribution: goreleaser
           version: "~> v2"
