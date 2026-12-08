@@ -2,8 +2,8 @@
 
 Boveda reads one YAML file (`boveda.yaml`), one 32-byte Master Key (KEK), and environment
 variables for S3 and bootstrap credentials. Unknown YAML keys are rejected **fail-closed** at
-startup (`KnownFields(true)`). Start from [`configs/example.yaml`][example] for a host install or
-[`configs/container.yaml`][container] for Docker.
+startup (`KnownFields(true)`). Start from [`server/configs/example.yaml`][example] for a host install or
+[`server/configs/container.yaml`][container] for Docker.
 
 ## 1. Generate the Master Key (KEK) and env file first
 
@@ -165,7 +165,7 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 
 ### Public Workload Listener via Caddy (direct TLS 1.3)
 
-Start from [`configs/Caddyfile.example`][caddy]. Point your DNS record (`boveda.example.com`)
+Start from [`server/configs/Caddyfile.example`][caddy]. Point your DNS record (`boveda.example.com`)
 directly at the server IP — **DNS-only** (grey cloud in Cloudflare) so no third-party proxy
 terminates TLS or sees bearer tokens and secrets in transit.
 
@@ -273,7 +273,7 @@ On shared or unattended Linux hosts, run `boveda agent` under a dedicated servic
 (`boveda-agent`) that owns the `0400` Universal Auth credentials and writes a rotating short-lived
 token atomically (`0640`) to a tmpfs sink readable by the consumer group.
 
-Start from [`configs/agent.example.yaml`][agent]:
+Start from [`server/configs/agent.example.yaml`][agent]:
 
 ```yaml
 url: "https://boveda-admin.tailnet.ts.net"    # or https://boveda.example.com for network_scope: any
@@ -295,7 +295,7 @@ boveda agent --config /etc/boveda/agent-app.yaml --once --json
 Consumers then set `BOVEDA_TOKEN_FILE=/run/boveda/app-token` and never see the long-lived client
 secret. See [service.md](service.md) for the `boveda-agent@.service` systemd unit.
 
-[example]: https://github.com/cafecito-games/boveda/blob/main/configs/example.yaml
-[container]: https://github.com/cafecito-games/boveda/blob/main/configs/container.yaml
-[caddy]: https://github.com/cafecito-games/boveda/blob/main/configs/Caddyfile.example
-[agent]: https://github.com/cafecito-games/boveda/blob/main/configs/agent.example.yaml
+[example]: https://github.com/cafecito-games/boveda/blob/main/server/configs/example.yaml
+[container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml
+[caddy]: https://github.com/cafecito-games/boveda/blob/main/server/configs/Caddyfile.example
+[agent]: https://github.com/cafecito-games/boveda/blob/main/server/configs/agent.example.yaml

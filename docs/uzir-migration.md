@@ -53,7 +53,7 @@ sudo boveda init \
 
 **Back up `/etc/boveda/master.kek` offline immediately** (e.g. in your password manager / encrypted offline recovery kit). S3 holds only ciphertext wrapped by this KEK; without it, objects in S3 cannot be decrypted.
 
-Configure `/etc/boveda/boveda.yaml` from [`configs/example.yaml`](../configs/example.yaml):
+Configure `/etc/boveda/boveda.yaml` from [`server/configs/example.yaml`](../server/configs/example.yaml):
 
 - `server.workload_listen: "127.0.0.1:8443"`
 - `server.admin_listen: "127.0.0.1:8444"`
@@ -78,13 +78,13 @@ EOF
 
 ```sh
 # Install and start Boveda
-sudo install -m 0644 configs/systemd/boveda.service /etc/systemd/system/boveda.service
+sudo install -m 0644 server/configs/systemd/boveda.service /etc/systemd/system/boveda.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now boveda.service
 sudo systemctl status boveda.service
 
 # Public Workload Listener (:8443 only) via Caddy TLS 1.3
-sudo install -m 0644 configs/Caddyfile.example /etc/caddy/Caddyfile
+sudo install -m 0644 server/configs/Caddyfile.example /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 
 # Private Admin Listener (:8444) over Tailscale Serve
@@ -340,7 +340,7 @@ Create `tools/uzirctl/internal/secrets/boveda.go` implementing `SecretsBackend` 
   2. `BOVEDA_TOKEN` (pre-exchanged session token, e.g. inside the Blacksmith plan sandbox)
   3. `BOVEDA_IDENTITY_ID` + GitHub OIDC (`BOVEDA_OIDC_JWT` or `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN`)
   4. `BOVEDA_CLIENT_ID` + `BOVEDA_CLIENT_SECRET` (Universal Auth)
-- Per-folder caching via `pkg/client` so multi-key `uzirctl` plans fetch each folder once.
+- Per-folder caching via `sdk/go` so multi-key `uzirctl` plans fetch each folder once.
 
 ```go
 package secrets
@@ -354,7 +354,7 @@ import (
 	"strings"
 	"sync"
 
-	bovedaclient "github.com/cafecito-games/boveda/pkg/client"
+	bovedaclient "github.com/cafecito-games/boveda/sdk/go"
 	"uzir.net/tools/uzirctl/internal/control"
 )
 
@@ -373,7 +373,7 @@ const (
 	bovedaKeyMinSegments    = 3
 )
 
-// BovedaBackend resolves secrets from a Boveda server using pkg/client.
+// BovedaBackend resolves secrets from a Boveda server using sdk/go.
 // The CA private key is isolated in the control project; every other key
 // lives in the main uzirctl project.
 type BovedaBackend struct {
@@ -576,7 +576,7 @@ func (b *BovedaBackend) invalidateFolder(reference bovedaSecretReference) {
 }
 ```
 
-> Verify the exact `pkg/client` option and method signatures in your installed `github.com/cafecito-games/boveda` tag with `go doc github.com/cafecito-games/boveda/pkg/client`.
+> Verify the exact `sdk/go` option and method signatures in your installed `github.com/cafecito-games/boveda/sdk/go` tag with `go doc github.com/cafecito-games/boveda/sdk/go`.
 
 Wire `case "boveda": return NewBovedaBackend()` into `tools/uzirctl/internal/secrets/backend.go`. During migration, keep `infisical` available so `UZIRCTL_SECRETS_BACKEND=boveda` can be rolled out per host and per workflow before making `boveda` the default.
 
@@ -649,7 +649,7 @@ On each Linux agent/infra host (such as `fabrica`):
    sudo chown boveda-agent:boveda-agent /etc/boveda/uzirctl.client-id /etc/boveda/uzirctl.client-secret
    sudo chmod 0400 /etc/boveda/uzirctl.client-id /etc/boveda/uzirctl.client-secret
    ```
-4. Write `/etc/boveda/agent-uzirctl.yaml` (mode `0440`, `boveda-agent:boveda-agent`) from [`configs/agent.example.yaml`](../configs/agent.example.yaml):
+4. Write `/etc/boveda/agent-uzirctl.yaml` (mode `0440`, `boveda-agent:boveda-agent`) from [`server/configs/agent.example.yaml`](../server/configs/agent.example.yaml):
    ```yaml
    url: "https://boveda.<your-tailnet>.ts.net"
    client_id_file: "/etc/boveda/uzirctl.client-id"
@@ -659,9 +659,9 @@ On each Linux agent/infra host (such as `fabrica`):
    renew_ratio: 0.7
    ```
    Repeat for `agent` profile (`/etc/boveda/agent-agent.yaml` -> `/run/boveda/agent-token`).
-5. Install [`configs/systemd/boveda-agent@.service`](../configs/systemd/boveda-agent@.service) and start both profiles:
+5. Install [`server/configs/systemd/boveda-agent@.service`](../server/configs/systemd/boveda-agent@.service) and start both profiles:
    ```sh
-   sudo install -m 0644 configs/systemd/boveda-agent@.service /etc/systemd/system/boveda-agent@.service
+   sudo install -m 0644 server/configs/systemd/boveda-agent@.service /etc/systemd/system/boveda-agent@.service
    sudo systemctl daemon-reload
    sudo systemctl enable --now boveda-agent@agent.service boveda-agent@uzirctl.service
    ```

@@ -193,7 +193,7 @@ Other symptoms:
 | `401` on `/v1/admin/status` right after startup | `BOVEDA_BOOTSTRAP_ADMIN_TOKEN` was not exported in the server env (Boveda fails closed), or `BOVEDA_TOKEN` in your shell does not match it. |
 | `404` on `/v1/admin/*` or `boveda project`/`identity` commands | `BOVEDA_URL` points at the public Workload Listener (`:8443`) instead of the private Admin Listener (`:8444`). |
 | `403` `identity is restricted to private listener (network_scope=private_only)` | Expected for `private_only` identities hitting `:8443`. Use the Admin Listener or set `network_scope: any` only for read-only CI/external workloads. |
-| Container healthy in `docker logs`, but connection refused from host | `boveda.yaml` binds `127.0.0.1:8443`/`8444` inside the container. Switch to `:8443`/`:8444` (`configs/container.yaml`). |
+| Container healthy in `docker logs`, but connection refused from host | `boveda.yaml` binds `127.0.0.1:8443`/`8444` inside the container. Switch to `:8443`/`:8444` (`server/configs/container.yaml`). |
 | `docker exec … sh` fails with `executable file not found` | Expected — the distroless image has no shell. Use `docker logs` and `/v1/readyz` / Admin API. |
 | `boveda version` reports `dev` / `none` / `unknown` | Installed via `go install`, which does not stamp release ldflags. Not a broken install. |
 | Newest audit entries missing after container/service stop | Stop timeout cut short the 15s graceful audit flush. Raise `--stop-timeout` / `stop_grace_period` / `TimeoutStopSec` to `30s`. |

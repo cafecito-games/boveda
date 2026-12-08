@@ -28,7 +28,7 @@ Full operator & code reference: `docs/uzir-migration.md` in `cafecito-games/bove
    - Confirm zero verification mismatches and inspect counts with `boveda secret list --recursive --json` (metadata only — never reveal values).
 
 4. **Update `cafecito-games/uzir` code & scripts:**
-   - Add `tools/uzirctl/internal/secrets/boveda.go` using `github.com/cafecito-games/boveda/pkg/client`, preserving `uzirctl/<env>/<folder...>/<name>`, `control.IsCAPrivateKey` routing to `BOVEDA_CONTROL_PROJECT`, `BOVEDA_TOKEN_FILE` sink support, and GitHub OIDC. Wire `case "boveda":` into `tools/uzirctl/internal/secrets/backend.go`.
+   - Add `tools/uzirctl/internal/secrets/boveda.go` using `github.com/cafecito-games/boveda/sdk/go`, preserving `uzirctl/<env>/<folder...>/<name>`, `control.IsCAPrivateKey` routing to `BOVEDA_CONTROL_PROJECT`, `BOVEDA_TOKEN_FILE` sink support, and GitHub OIDC. Wire `case "boveda":` into `tools/uzirctl/internal/secrets/backend.go`.
    - Migrate `scripts/agent/fetch-local-config.sh` to `boveda export --project uzir-agents --env dev --path /client --format ini --section uzir --merge-file "$CFG" --out-file "$CFG" --mode 0600` (keeping the git-tracked file guard).
    - Migrate `scripts/setup/infisical-env.sh` and `install-infisical-agent.sh` to `boveda-env.sh` + `boveda-agent@.service` (`/run/boveda/<profile>-token`, mode `0640`, reader group `uzir-agents`).
 

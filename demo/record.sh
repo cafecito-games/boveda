@@ -116,7 +116,7 @@ echo "record.sh: building boveda (CGO_ENABLED=0)"
 DEMO_COMMIT="$(cd "$REPO_ROOT" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 DEMO_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DEMO_VERSION="$(cd "$REPO_ROOT" && git describe --tags --abbrev=0 2>/dev/null || echo 0.1.0)"
-(cd "$REPO_ROOT" && CGO_ENABLED=0 go build \
+(cd "$REPO_ROOT/server" && CGO_ENABLED=0 go build \
 	-ldflags "-X main.version=$DEMO_VERSION -X main.commit=$DEMO_COMMIT -X main.date=$DEMO_DATE" \
 	-o "$RUN_DIR/bin/boveda" ./cmd/boveda)
 

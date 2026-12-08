@@ -65,7 +65,7 @@ Revocation takes effect immediately on the next request because every API call v
 
 ## Local Token Broker (`boveda agent`)
 
-On shared or unattended Linux agent hosts, run `boveda agent` under a dedicated service user (`boveda-agent`) that exclusively owns the mode-`0400` Universal Auth files under `/etc/boveda/`. The systemd unit (`configs/systemd/boveda-agent@.service`) runs with:
+On shared or unattended Linux agent hosts, run `boveda agent` under a dedicated service user (`boveda-agent`) that exclusively owns the mode-`0400` Universal Auth files under `/etc/boveda/`. The systemd unit (`server/configs/systemd/boveda-agent@.service`) runs with:
 
 - `User=boveda-agent`, `Group=<reader-group>` (e.g. `uzir-agents`)
 - `RuntimeDirectory=boveda`, `RuntimeDirectoryMode=0750`, `RuntimeDirectoryPreserve=no`, `UMask=0027`
