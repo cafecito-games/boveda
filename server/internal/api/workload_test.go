@@ -262,3 +262,52 @@ func TestWorkloadAuthOperations(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
 	assert.Equal(t, "unauthorized", errResp.Code)
 }
+
+func TestWorkloadFolderOperations(t *testing.T) {
+	t.Parallel()
+
+	harness := newWorkloadTestHarness(t, model.ListenerAdmin, nil)
+	ctx := context.Background()
+
+	_, err := harness.vault.CreateProject(ctx, harness.adminCaller, model.CreateProjectRequest{
+		Slug:         "platform",
+		Environments: []string{"prod"},
+	})
+	require.NoError(t, err)
+
+	// POST /v1/projects/{project}/envs/{env}/folders -> 201
+	rec := harness.doRequest(t, http.MethodPost, "/v1/projects/platform/envs/prod/folders", testBootstrapAdminToken, model.CreateFolderRequest{
+		Path: "/services/auth",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var created model.FolderInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	assert.Equal(t, "/services/auth", created.Path)
+
+	// GET /v1/projects/{project}/envs/{env}/folders?recursive=true -> 200
+	rec = harness.doRequest(t, http.MethodGet, "/v1/projects/platform/envs/prod/folders?path=/&recursive=true", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listed model.ListFoldersResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	assert.Equal(t, "platform", listed.Project)
+	assert.Equal(t, "prod", listed.Environment)
+	assert.NotEmpty(t, listed.Folders)
+
+	// DELETE without path -> 400 invalid_input
+	rec = harness.doRequest(t, http.MethodDelete, "/v1/projects/platform/envs/prod/folders", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	var errResp model.ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, "invalid_input", errResp.Code)
+
+	// DELETE non-empty folder without recursive -> 409 folder_not_empty
+	rec = harness.doRequest(t, http.MethodDelete, "/v1/projects/platform/envs/prod/folders?path=/services&recursive=false", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, "folder_not_empty", errResp.Code)
+
+	// DELETE recursive -> 204
+	rec = harness.doRequest(t, http.MethodDelete, "/v1/projects/platform/envs/prod/folders?path=/services&recursive=true", testBootstrapAdminToken, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Empty(t, rec.Body.Bytes())
+}

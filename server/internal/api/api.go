@@ -128,6 +128,7 @@ func NewAdminAPI(mux *http.ServeMux) huma.API {
 func RegisterWorkloadOperations(humaAPI huma.API, deps Dependencies, listener model.ListenerKind) {
 	registerWorkloadHealthOperations(humaAPI, deps, listener)
 	registerWorkloadAuthOperations(humaAPI, deps, listener)
+	registerWorkloadFolderOperations(humaAPI, deps, listener)
 }
 
 // RegisterAdminOperations registers all admin /v1/admin/* operations on api for listener.
