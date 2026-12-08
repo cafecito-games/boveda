@@ -13,8 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/crypto"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 func (app *cliApp) newAdminCommand() *cobra.Command {

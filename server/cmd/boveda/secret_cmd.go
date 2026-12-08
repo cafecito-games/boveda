@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/cafecito-games/boveda/sdk/go"
+	client "github.com/cafecito-games/boveda/sdk/go"
 )
 
 func (app *cliApp) newSecretCommand() *cobra.Command {

@@ -17,8 +17,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/model"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 const (

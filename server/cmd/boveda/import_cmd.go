@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/importer"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 func (app *cliApp) newImportCommand() *cobra.Command {

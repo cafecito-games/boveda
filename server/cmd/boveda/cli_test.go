@@ -22,13 +22,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/crypto"
 	"github.com/cafecito-games/boveda/server/internal/importer"
 	"github.com/cafecito-games/boveda/server/internal/server"
 	"github.com/cafecito-games/boveda/server/internal/storage"
 	"github.com/cafecito-games/boveda/server/internal/vault"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 type testHarness struct {

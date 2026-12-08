@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/broker"
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/crypto"
@@ -33,7 +34,6 @@ import (
 	"github.com/cafecito-games/boveda/server/internal/storage"
 	"github.com/cafecito-games/boveda/server/internal/testutil"
 	"github.com/cafecito-games/boveda/server/internal/vault"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 const integrationBootstrapToken = "bvd_adm_integration_bootstrap_token"

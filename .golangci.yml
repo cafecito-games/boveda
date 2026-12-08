@@ -32,7 +32,7 @@ linters:
           disabled: true
   exclusions:
     rules:
-      - path-except: ^pkg/
+      - path: ^(server/)?(cmd|internal)/
         linters:
           - revive
         text: "exported:"

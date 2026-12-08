@@ -13,10 +13,10 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/auth"
 	"github.com/cafecito-games/boveda/server/internal/model"
 	"github.com/cafecito-games/boveda/server/internal/policy"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 func (app *cliApp) newIdentityCommand() *cobra.Command {

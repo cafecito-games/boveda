@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/broker"
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/telemetry"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 func TestBrokerRunOnceAtomicWriteAndPermissions(t *testing.T) {

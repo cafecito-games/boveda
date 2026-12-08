@@ -16,9 +16,9 @@ import (
 
 	observe "github.com/cafecito-games/observe/sdk/go"
 
+	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/telemetry"
-	"github.com/cafecito-games/boveda/sdk/go"
 )
 
 const (

@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/cafecito-games/boveda/sdk/go"
+	client "github.com/cafecito-games/boveda/sdk/go"
 )
 
 func TestNewValidation(t *testing.T) {
