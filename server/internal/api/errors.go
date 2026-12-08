@@ -89,10 +89,14 @@ func init() {
 	}
 	huma.NewErrorWithContext = func(ctx huma.Context, status int, message string, errs ...error) huma.StatusError {
 		requestID := ""
+		var reqCtx context.Context
 		if ctx != nil {
-			requestID = RequestIDFromContext(ctx.Context())
+			reqCtx = ctx.Context()
+			requestID = RequestIDFromContext(reqCtx)
 		}
-		return newBovedaError(requestID, status, message, errs...)
+		bovedaErr := newBovedaError(requestID, status, message, errs...)
+		recordErrorCode(reqCtx, bovedaErr.Code)
+		return bovedaErr
 	}
 }
 
@@ -163,6 +167,18 @@ func NewError(ctx context.Context, status int, code, message string) *Error {
 }
 
 func newBovedaError(requestID string, status int, message string, errs ...error) *Error {
+	for _, err := range errs {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return &Error{
+				status:    http.StatusRequestEntityTooLarge,
+				Message:   "request body exceeds configured limit",
+				Code:      errCodeRequestTooLarge,
+				RequestID: requestID,
+			}
+		}
+	}
+
 	// If Huma wrapped a raw non-StatusError returned by a handler, delegate to
 	// our domain error mapper so typed model errors keep their status and code.
 	if status == http.StatusInternalServerError && len(errs) == 1 && errs[0] != nil {

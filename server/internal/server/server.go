@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cafecito-games/boveda/server/internal/api"
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/model"
 	"github.com/cafecito-games/boveda/server/internal/telemetry"
@@ -277,33 +278,14 @@ func (s *Server) registerWorkloadRoutes(mux *http.ServeMux, listener model.Liste
 }
 
 func (s *Server) registerAdminRoutes(mux *http.ServeMux, listener model.ListenerKind) {
-	mux.HandleFunc("GET /v1/admin/status", s.handleAdminStatus(listener))
-
-	mux.HandleFunc("GET /v1/admin/projects", s.handleListProjects(listener))
-	mux.HandleFunc("POST /v1/admin/projects", s.handleCreateProject(listener))
-	mux.HandleFunc("GET /v1/admin/projects/{project}", s.handleGetProject(listener))
-	mux.HandleFunc("PATCH /v1/admin/projects/{project}", s.handleUpdateProject(listener))
-	mux.HandleFunc("DELETE /v1/admin/projects/{project}", s.handleDeleteProject(listener))
-
-	mux.HandleFunc("POST /v1/admin/projects/{project}/envs", s.handleCreateEnvironment(listener))
-	mux.HandleFunc("DELETE /v1/admin/projects/{project}/envs/{env}", s.handleDeleteEnvironment(listener))
-
-	mux.HandleFunc("GET /v1/admin/identities", s.handleListIdentities(listener))
-	mux.HandleFunc("POST /v1/admin/identities", s.handleCreateIdentity(listener))
-	mux.HandleFunc("GET /v1/admin/identities/{id}", s.handleGetIdentity(listener))
-	mux.HandleFunc("PATCH /v1/admin/identities/{id}", s.handleUpdateIdentity(listener))
-	mux.HandleFunc("DELETE /v1/admin/identities/{id}", s.handleDeleteIdentity(listener))
-
-	mux.HandleFunc("POST /v1/admin/identities/{id}/secrets", s.handleCreateClientSecret(listener))
-	mux.HandleFunc("DELETE /v1/admin/identities/{id}/secrets/{secret_id}", s.handleRevokeClientSecret(listener))
-	mux.HandleFunc("POST /v1/admin/identities/{id}/revoke-tokens", s.handleRevokeIdentityTokens(listener))
-
-	mux.HandleFunc("POST /v1/admin/policies/check", s.handleCheckPolicy(listener))
-	mux.HandleFunc("POST /v1/admin/oidc/simulate", s.handleSimulateOIDC(listener))
-	mux.HandleFunc("GET /v1/admin/audit", s.handleQueryAudit(listener))
-	mux.HandleFunc("POST /v1/admin/rekey", s.handleRekey(listener))
-	mux.HandleFunc("POST /v1/admin/backup", s.handleExportBackup(listener))
-	mux.HandleFunc("POST /v1/admin/restore", s.handleRestoreBackup(listener))
+	adminMux := http.NewServeMux()
+	adminAPI := api.NewAdminAPI(adminMux)
+	api.RegisterAdminOperations(adminAPI, api.Dependencies{
+		Vault:     s.vault,
+		Logger:    s.logger,
+		Telemetry: s.telemetry,
+	}, listener)
+	mux.Handle("/v1/admin/", s.authenticateAdminMux(listener, adminMux))
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {
