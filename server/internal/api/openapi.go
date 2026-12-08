@@ -6,6 +6,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -27,7 +28,25 @@ func AdminOpenAPISpec() *huma.OpenAPI {
 	mux := http.NewServeMux()
 	humaAPI := NewAdminAPI(mux)
 	RegisterAdminOperations(humaAPI, Dependencies{}, model.ListenerAdmin)
-	return humaAPI.OpenAPI()
+	spec := humaAPI.OpenAPI()
+	sanitizeAdminOpenAPISpec(spec)
+	return spec
+}
+
+// sanitizeAdminOpenAPISpec removes storage-only fields that are stripped by
+// Identity.Sanitized() before any HTTP response is serialized.
+func sanitizeAdminOpenAPISpec(spec *huma.OpenAPI) {
+	if spec == nil || spec.Components == nil || spec.Components.Schemas == nil {
+		return
+	}
+	clientSecretSchema, ok := spec.Components.Schemas.Map()["ClientSecretRecord"]
+	if !ok || clientSecretSchema == nil {
+		return
+	}
+	delete(clientSecretSchema.Properties, "hash")
+	clientSecretSchema.Required = slices.DeleteFunc(clientSecretSchema.Required, func(field string) bool {
+		return field == "hash"
+	})
 }
 
 // MarshalWorkloadOpenAPIYAML marshals the workload operation group OpenAPI 3.1

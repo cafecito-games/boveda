@@ -31,7 +31,10 @@ type openAPIDocument struct {
 		Description string `yaml:"description"`
 	} `yaml:"servers"`
 	Components struct {
-		Schemas         map[string]any `yaml:"schemas"`
+		Schemas map[string]struct {
+			Properties map[string]any `yaml:"properties"`
+			Required   []string       `yaml:"required"`
+		} `yaml:"schemas"`
 		SecuritySchemes map[string]struct {
 			Type   string `yaml:"type"`
 			Scheme string `yaml:"scheme"`
@@ -109,6 +112,11 @@ func TestOpenAPIGoldenFiles(t *testing.T) {
 			assert.Equal(t, "http", parsed.Components.SecuritySchemes["bearerAuth"].Type)
 			assert.Equal(t, "bearer", parsed.Components.SecuritySchemes["bearerAuth"].Scheme)
 			assert.NotEmpty(t, parsed.Components.Schemas)
+
+			if clientSecretSchema, ok := parsed.Components.Schemas["ClientSecretRecord"]; ok {
+				assert.NotContains(t, clientSecretSchema.Properties, "hash", "ClientSecretRecord must not expose internal hash property")
+				assert.NotContains(t, clientSecretSchema.Required, "hash", "ClientSecretRecord must not require internal hash property")
+			}
 
 			assert.NotEmpty(t, parsed.Paths)
 			operationCount := 0

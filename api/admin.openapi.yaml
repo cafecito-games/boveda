@@ -54,8 +54,6 @@ components:
         expires_at:
           format: date-time
           type: string
-        hash:
-          type: string
         id:
           type: string
         prefix:
