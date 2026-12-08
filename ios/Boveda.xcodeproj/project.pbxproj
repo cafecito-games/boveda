@@ -1,0 +1,581 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1E0C1E19414DC60FB4ED1DA9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9DA843AD462DCD2202C921B3 /* Assets.xcassets */; };
+		227E2B3D6226B9D870300D9B /* IPadRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4021D5F64F8119AADE6F286 /* IPadRootView.swift */; };
+		3F1E6AB404F7B6D90AABA0F1 /* BovedaFeatures in Frameworks */ = {isa = PBXBuildFile; productRef = 407C9FDCAA4AC4738BE37A9F /* BovedaFeatures */; };
+		52DB8393FCA19AB078804220 /* BovedaTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = 967EE70953CE1E3CCD0EF810 /* BovedaTestSupport */; };
+		5793091BEA5A3C05AE3BA0C6 /* AppContainer+Wiring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0022D6C98C2FA7B2B6BF4F04 /* AppContainer+Wiring.swift */; };
+		799CF96B11987252858492B9 /* UIPasteboardClipboardService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 112A8B5E3ECE89BF7E26DF4C /* UIPasteboardClipboardService.swift */; };
+		8D38C2A1FBE54A427EFD817F /* BovedaSmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AF80557B4692C71A21CFBE8 /* BovedaSmokeUITests.swift */; };
+		94BF09C7F19C2C18A9FEDA06 /* BovedaCache in Frameworks */ = {isa = PBXBuildFile; productRef = 2E9374A9FD1159B9BB5F7AFB /* BovedaCache */; };
+		98224FFEDC5912EF8ECE4E30 /* BovedaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9AA41D10710CF3FCBED78DE5 /* BovedaCore */; };
+		9CDE7D1C2735F24C6D867B3A /* AppContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15BD2B9CC029EC685E75B0D5 /* AppContainer.swift */; };
+		AE988DDFD0E016CFC2BB0497 /* BovedaDesign in Frameworks */ = {isa = PBXBuildFile; productRef = 9FEF5CED979694C2A78F1359 /* BovedaDesign */; };
+		B009B6BFEEAFA52D045D13A5 /* BovedaCredentials in Frameworks */ = {isa = PBXBuildFile; productRef = 040308DE61AC7CDE091E1E3D /* BovedaCredentials */; };
+		B8003DACF5FEF90401035A13 /* BovedaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C63EA0582BC8FEF0B2CCB0FB /* BovedaApp.swift */; };
+		C542ECD2BF12AB79708683F3 /* BovedaAPI in Frameworks */ = {isa = PBXBuildFile; productRef = BC1CBB0A530E5F30422F4386 /* BovedaAPI */; };
+		E35F78AABDBD24ECD63CA447 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5330D1148C59A9CBB74B5F97 /* RootView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B78F71F1FA547E4823F6BF97 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 78C6BA652BBBE896D10B8E77 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C3F61619F9671D92051741A7;
+			remoteInfo = Boveda;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0022D6C98C2FA7B2B6BF4F04 /* AppContainer+Wiring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppContainer+Wiring.swift"; sourceTree = "<group>"; };
+		0AF80557B4692C71A21CFBE8 /* BovedaSmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BovedaSmokeUITests.swift; sourceTree = "<group>"; };
+		112A8B5E3ECE89BF7E26DF4C /* UIPasteboardClipboardService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIPasteboardClipboardService.swift; sourceTree = "<group>"; };
+		15BD2B9CC029EC685E75B0D5 /* AppContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppContainer.swift; sourceTree = "<group>"; };
+		3870057AD7FFC6639CEE2DD1 /* Boveda.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Boveda.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5330D1148C59A9CBB74B5F97 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		9DA843AD462DCD2202C921B3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AEA68E8C56026DC12A93D647 /* BovedaFeatures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BovedaFeatures; path = Packages/BovedaFeatures; sourceTree = SOURCE_ROOT; };
+		B9BE875BA6BA75EBA9EDE9B2 /* BovedaUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BovedaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C63EA0582BC8FEF0B2CCB0FB /* BovedaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BovedaApp.swift; sourceTree = "<group>"; };
+		D4021D5F64F8119AADE6F286 /* IPadRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadRootView.swift; sourceTree = "<group>"; };
+		D6B03DBBD23E03DB2445CE4B /* BovedaDesign */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BovedaDesign; path = Packages/BovedaDesign; sourceTree = SOURCE_ROOT; };
+		D6F12D1D4862F33FBDED5251 /* swift */ = {isa = PBXFileReference; lastKnownFileType = folder; name = swift; path = ../sdk/swift; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E4F27F198F0EF9A4DC90B9A7 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				98224FFEDC5912EF8ECE4E30 /* BovedaCore in Frameworks */,
+				C542ECD2BF12AB79708683F3 /* BovedaAPI in Frameworks */,
+				B009B6BFEEAFA52D045D13A5 /* BovedaCredentials in Frameworks */,
+				94BF09C7F19C2C18A9FEDA06 /* BovedaCache in Frameworks */,
+				52DB8393FCA19AB078804220 /* BovedaTestSupport in Frameworks */,
+				AE988DDFD0E016CFC2BB0497 /* BovedaDesign in Frameworks */,
+				3F1E6AB404F7B6D90AABA0F1 /* BovedaFeatures in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0391281D11D0B2FC9B667D76 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				D6B03DBBD23E03DB2445CE4B /* BovedaDesign */,
+				AEA68E8C56026DC12A93D647 /* BovedaFeatures */,
+				D6F12D1D4862F33FBDED5251 /* swift */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		199A9B1C3E192F5635E46489 = {
+			isa = PBXGroup;
+			children = (
+				27C2EB1D0B82136DB279416E /* App */,
+				0391281D11D0B2FC9B667D76 /* Packages */,
+				F0AFEBFDD0D0CB058D772B07 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		1BE83DE756F2CCBB83BA057D /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				15BD2B9CC029EC685E75B0D5 /* AppContainer.swift */,
+				0022D6C98C2FA7B2B6BF4F04 /* AppContainer+Wiring.swift */,
+				C63EA0582BC8FEF0B2CCB0FB /* BovedaApp.swift */,
+				D4021D5F64F8119AADE6F286 /* IPadRootView.swift */,
+				5330D1148C59A9CBB74B5F97 /* RootView.swift */,
+				112A8B5E3ECE89BF7E26DF4C /* UIPasteboardClipboardService.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		27C2EB1D0B82136DB279416E /* App */ = {
+			isa = PBXGroup;
+			children = (
+				57FC6BD5CD42D928C951E1E3 /* BovedaUITests */,
+				AE915485AD02FD28AD3C97C2 /* Resources */,
+				1BE83DE756F2CCBB83BA057D /* Sources */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		57FC6BD5CD42D928C951E1E3 /* BovedaUITests */ = {
+			isa = PBXGroup;
+			children = (
+				0AF80557B4692C71A21CFBE8 /* BovedaSmokeUITests.swift */,
+			);
+			path = BovedaUITests;
+			sourceTree = "<group>";
+		};
+		AE915485AD02FD28AD3C97C2 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				9DA843AD462DCD2202C921B3 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		F0AFEBFDD0D0CB058D772B07 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3870057AD7FFC6639CEE2DD1 /* Boveda.app */,
+				B9BE875BA6BA75EBA9EDE9B2 /* BovedaUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		41C90BBE4F4253AD1CB9558E /* BovedaUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F7CE0CA211B26AFB1A743E76 /* Build configuration list for PBXNativeTarget "BovedaUITests" */;
+			buildPhases = (
+				7F330045377E106FA4477FB7 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1493B4C5F095D200F0B17A6 /* PBXTargetDependency */,
+			);
+			name = BovedaUITests;
+			packageProductDependencies = (
+			);
+			productName = BovedaUITests;
+			productReference = B9BE875BA6BA75EBA9EDE9B2 /* BovedaUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		C3F61619F9671D92051741A7 /* Boveda */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AB68C1BB085AD19786696EF7 /* Build configuration list for PBXNativeTarget "Boveda" */;
+			buildPhases = (
+				AC199A7C6B96EC7E3F262710 /* Sources */,
+				C4E9C2CCC045F6FC590DB314 /* Resources */,
+				E4F27F198F0EF9A4DC90B9A7 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Boveda;
+			packageProductDependencies = (
+				9AA41D10710CF3FCBED78DE5 /* BovedaCore */,
+				BC1CBB0A530E5F30422F4386 /* BovedaAPI */,
+				040308DE61AC7CDE091E1E3D /* BovedaCredentials */,
+				2E9374A9FD1159B9BB5F7AFB /* BovedaCache */,
+				967EE70953CE1E3CCD0EF810 /* BovedaTestSupport */,
+				9FEF5CED979694C2A78F1359 /* BovedaDesign */,
+				407C9FDCAA4AC4738BE37A9F /* BovedaFeatures */,
+			);
+			productName = Boveda;
+			productReference = 3870057AD7FFC6639CEE2DD1 /* Boveda.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		78C6BA652BBBE896D10B8E77 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					41C90BBE4F4253AD1CB9558E = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+						TestTargetID = C3F61619F9671D92051741A7;
+					};
+					C3F61619F9671D92051741A7 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 041BFF020ED2C27CBE42EDF1 /* Build configuration list for PBXProject "Boveda" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 199A9B1C3E192F5635E46489;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7AC2586C44367619FDC69AAA /* XCLocalSwiftPackageReference "Packages/BovedaDesign" */,
+				A1AC09B2CC51252E89CED084 /* XCLocalSwiftPackageReference "Packages/BovedaFeatures" */,
+				1F1869F5DD39F3DB84E391FF /* XCLocalSwiftPackageReference "../sdk/swift" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F0AFEBFDD0D0CB058D772B07 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C3F61619F9671D92051741A7 /* Boveda */,
+				41C90BBE4F4253AD1CB9558E /* BovedaUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C4E9C2CCC045F6FC590DB314 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1E0C1E19414DC60FB4ED1DA9 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7F330045377E106FA4477FB7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8D38C2A1FBE54A427EFD817F /* BovedaSmokeUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC199A7C6B96EC7E3F262710 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5793091BEA5A3C05AE3BA0C6 /* AppContainer+Wiring.swift in Sources */,
+				9CDE7D1C2735F24C6D867B3A /* AppContainer.swift in Sources */,
+				B8003DACF5FEF90401035A13 /* BovedaApp.swift in Sources */,
+				227E2B3D6226B9D870300D9B /* IPadRootView.swift in Sources */,
+				E35F78AABDBD24ECD63CA447 /* RootView.swift in Sources */,
+				799CF96B11987252858492B9 /* UIPasteboardClipboardService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1493B4C5F095D200F0B17A6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C3F61619F9671D92051741A7 /* Boveda */;
+			targetProxy = B78F71F1FA547E4823F6BF97 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1AC50CDC29B858F67E620AF1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Boveda;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Boveda uses the camera to scan the enrollment QR code from boveda identity provision --qr.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Boveda uses Face ID to protect your device credential, secret reveal, and destructive actions.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = games.cafecito.platform.boveda;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		26CBDDA96E90F85F9470AE1B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = games.cafecito.platform.boveda.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Boveda;
+			};
+			name = Debug;
+		};
+		3C4470BA5FEDD8BEC264E993 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.2;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		41EAD007DE72772F3E0A2965 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Boveda;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Boveda uses the camera to scan the enrollment QR code from boveda identity provision --qr.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Boveda uses Face ID to protect your device credential, secret reveal, and destructive actions.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = games.cafecito.platform.boveda;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5B576F475BEA23116A40CCC6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = games.cafecito.platform.boveda.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Boveda;
+			};
+			name = Release;
+		};
+		BE053ACC2ADEC004D224EDCB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.2;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		041BFF020ED2C27CBE42EDF1 /* Build configuration list for PBXProject "Boveda" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3C4470BA5FEDD8BEC264E993 /* Debug */,
+				BE053ACC2ADEC004D224EDCB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		AB68C1BB085AD19786696EF7 /* Build configuration list for PBXNativeTarget "Boveda" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				41EAD007DE72772F3E0A2965 /* Debug */,
+				1AC50CDC29B858F67E620AF1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F7CE0CA211B26AFB1A743E76 /* Build configuration list for PBXNativeTarget "BovedaUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				26CBDDA96E90F85F9470AE1B /* Debug */,
+				5B576F475BEA23116A40CCC6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		1F1869F5DD39F3DB84E391FF /* XCLocalSwiftPackageReference "../sdk/swift" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../sdk/swift;
+		};
+		7AC2586C44367619FDC69AAA /* XCLocalSwiftPackageReference "Packages/BovedaDesign" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/BovedaDesign;
+		};
+		A1AC09B2CC51252E89CED084 /* XCLocalSwiftPackageReference "Packages/BovedaFeatures" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/BovedaFeatures;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		040308DE61AC7CDE091E1E3D /* BovedaCredentials */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaCredentials;
+		};
+		2E9374A9FD1159B9BB5F7AFB /* BovedaCache */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaCache;
+		};
+		407C9FDCAA4AC4738BE37A9F /* BovedaFeatures */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaFeatures;
+		};
+		967EE70953CE1E3CCD0EF810 /* BovedaTestSupport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaTestSupport;
+		};
+		9AA41D10710CF3FCBED78DE5 /* BovedaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaCore;
+		};
+		9FEF5CED979694C2A78F1359 /* BovedaDesign */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaDesign;
+		};
+		BC1CBB0A530E5F30422F4386 /* BovedaAPI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BovedaAPI;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 78C6BA652BBBE896D10B8E77 /* Project object */;
+}

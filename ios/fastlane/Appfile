@@ -1,0 +1,7 @@
+# frozen_string_literal: true
+
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+app_identifier("games.cafecito.platform.boveda")
+# team_id is supplied at build time via APPLE_TEAM_ID or resolved from match.

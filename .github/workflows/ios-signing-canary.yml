@@ -1,0 +1,385 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+name: iOS Signing Canary
+
+on:
+  schedule:
+    - cron: "0 9 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  issues: write
+
+concurrency:
+  group: ios-signing-canary
+  cancel-in-progress: false
+
+jobs:
+  signing-canary:
+    name: Verify iOS signing and Release archive
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode for App Store SDK floor
+        run: |
+          set -euo pipefail
+
+          floor="$(ruby -r ./ios/fastlane/release_helpers -e \
+            'print BovedaFastlane::MIN_IOS_SDK_VERSION')"
+          echo "Required iPhoneOS SDK floor: ${floor}"
+
+          selected=""
+          selected_sdk=""
+          while read -r developer_dir; do
+            sdk="$(DEVELOPER_DIR="${developer_dir}" \
+              xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            [[ -n "${sdk}" ]] || continue
+            if ruby -r ./ios/fastlane/release_helpers -e \
+              'exit BovedaFastlane.parse_ios_sdk_version(ARGV[0]) >= BovedaFastlane::MIN_IOS_SDK_VERSION' \
+              "${sdk}" 2>/dev/null; then
+              selected="${developer_dir}"
+              selected_sdk="${sdk}"
+              break
+            fi
+          done < <(find /Applications -maxdepth 1 -name 'Xcode*.app' \
+            -exec printf '%s/Contents/Developer\n' {} \; | sort -Vr)
+
+          if [[ -z "${selected}" ]]; then
+            echo "::error::No Xcode on this runner provides iPhoneOS SDK ${floor} or later."
+            find /Applications -maxdepth 1 -name 'Xcode*.app' -print
+            exit 1
+          fi
+
+          echo "Selecting ${selected} (iPhoneOS SDK ${selected_sdk})"
+          sudo xcode-select -s "${selected}"
+          xcodebuild -version
+          echo "DEVELOPER_DIR=${selected}" >> "${GITHUB_ENV}"
+
+      - name: Ensure XcodeGen is installed
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Install pinned Fastlane
+        run: |
+          set -euo pipefail
+
+          ruby_bin=""
+          while read -r candidate; do
+            if [[ -x "${candidate}/gem" ]]; then
+              ruby_bin="${candidate}"
+              break
+            fi
+          done < <(
+            printf '%s\n' /opt/homebrew/opt/ruby/bin
+            printf '%s\n' /opt/homebrew/opt/ruby@*/bin | sort -Vr
+          )
+
+          if [[ -z "${ruby_bin}" ]]; then
+            echo "::error::No Homebrew Ruby found under /opt/homebrew/opt/ruby*/bin."
+            exit 1
+          fi
+
+          export PATH="${ruby_bin}:${PATH}"
+          ruby --version
+
+          gem install fastlane \
+            --version "$(tr -d '[:space:]' < ios/fastlane/.fastlane-version)" \
+            --no-document --user-install
+
+          gem_bin="$(ruby -e 'require "rubygems"; print Gem.user_dir')/bin"
+          export PATH="${gem_bin}:${PATH}"
+
+          resolved="$(command -v fastlane)"
+          if [[ "${resolved}" != "${gem_bin}/fastlane" ]]; then
+            echo "::error::fastlane resolves to ${resolved}, expected ${gem_bin}/fastlane."
+            exit 1
+          fi
+
+          {
+            echo "${gem_bin}"
+            echo "${ruby_bin}"
+          } >> "${GITHUB_PATH}"
+
+      - name: Prepare Apple signing credentials
+        env:
+          INFISICAL_HOST: ${{ vars.INFISICAL_HOST }}
+          INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
+          INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          INFISICAL_ENV: ${{ vars.INFISICAL_ENV || 'prod' }}
+          INFISICAL_PATH: ${{ vars.INFISICAL_PATH || '/client/ios' }}
+          INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
+          INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
+          DIRECT_ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          DIRECT_ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          DIRECT_ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          DIRECT_MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          DIRECT_MATCH_SSH_PRIVATE_KEY: ${{ secrets.MATCH_SSH_PRIVATE_KEY }}
+          DIRECT_MATCH_KEYCHAIN_PASSWORD: ${{ secrets.MATCH_KEYCHAIN_PASSWORD }}
+          DIRECT_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import pathlib
+          import secrets as pysecrets
+          import shlex
+          import subprocess
+          import urllib.parse
+          import urllib.request
+
+          def mask_value(value: str) -> None:
+              for line in value.splitlines():
+                  if line:
+                      print(f"::add-mask::{line}", flush=True)
+
+          def write_github_env(fh, name: str, value: str) -> None:
+              if "\n" in value or "\r" in value:
+                  raise SystemExit(f"Environment variable {name} must be a single line")
+              fh.write(f"{name}={value}\n")
+
+          def http_json(url: str, method: str = "GET", headers: dict | None = None, payload: dict | None = None) -> dict:
+              data = None
+              req_headers = {"Accept": "application/json"}
+              if headers:
+                  req_headers.update(headers)
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  req_headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def decode_maybe_base64(value: str) -> str:
+              stripped = value.strip()
+              if stripped.startswith("-----BEGIN "):
+                  return stripped + "\n"
+              decoded = base64.b64decode(stripped).decode("utf-8")
+              return decoded if decoded.endswith("\n") else decoded + "\n"
+
+          def load_from_infisical() -> dict[str, str]:
+              host = (os.environ.get("INFISICAL_HOST") or "https://app.infisical.com").rstrip("/")
+              project_id = os.environ["INFISICAL_PROJECT_ID"].strip()
+              identity_id = os.environ.get("INFISICAL_IDENTITY_ID", "").strip()
+              client_id = os.environ.get("INFISICAL_CLIENT_ID", "").strip()
+              client_secret = os.environ.get("INFISICAL_CLIENT_SECRET", "").strip()
+              env_name = os.environ.get("INFISICAL_ENV", "prod").strip() or "prod"
+              secret_path = os.environ.get("INFISICAL_PATH", "/client/ios").strip() or "/client/ios"
+
+              if identity_id:
+                  req_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+                  req_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+                  if not req_url or not req_token:
+                      raise SystemExit("Infisical OIDC requires ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+                  sep = "&" if "?" in req_url else "?"
+                  oidc_url = f"{req_url}{sep}audience=https%3A%2F%2Fgithub.com%2Fcafecito-games"
+                  oidc_jwt = http_json(oidc_url, headers={"Authorization": f"bearer {req_token}"}).get("value", "")
+                  if not oidc_jwt:
+                      raise SystemExit("GitHub OIDC endpoint returned an empty JWT")
+                  mask_value(oidc_jwt)
+                  auth = http_json(
+                      f"{host}/api/v1/auth/oidc-auth/login",
+                      method="POST",
+                      payload={"identityId": identity_id, "jwt": oidc_jwt},
+                  )
+              elif client_id and client_secret:
+                  auth = http_json(
+                      f"{host}/api/v1/auth/universal-auth/login",
+                      method="POST",
+                      payload={"clientId": client_id, "clientSecret": client_secret},
+                  )
+              else:
+                  raise SystemExit(
+                      "INFISICAL_PROJECT_ID is set, but neither INFISICAL_IDENTITY_ID (OIDC) "
+                      "nor INFISICAL_CLIENT_ID/INFISICAL_CLIENT_SECRET (Universal Auth) is configured"
+                  )
+
+              token = auth.get("accessToken", "")
+              if not token:
+                  raise SystemExit("Infisical authentication did not return an accessToken")
+              mask_value(token)
+
+              query = urllib.parse.urlencode(
+                  {
+                      "projectId": project_id,
+                      "environment": env_name,
+                      "secretPath": secret_path,
+                  }
+              )
+              body = http_json(
+                  f"{host}/api/v4/secrets?{query}",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              result: dict[str, str] = {}
+              for item in body.get("secrets", []):
+                  key = item.get("secretKey", "")
+                  val = item.get("secretValue", "")
+                  if key and val:
+                      mask_value(val)
+                      result[key] = val
+              return result
+
+          if os.environ.get("INFISICAL_PROJECT_ID", "").strip():
+              infisical_secrets = load_from_infisical()
+              asc_key_id = os.environ.get("DIRECT_ASC_KEY_ID", "").strip() or infisical_secrets.get("appstore_connect_key_id", "").strip()
+              asc_issuer_id = os.environ.get("DIRECT_ASC_ISSUER_ID", "").strip() or infisical_secrets.get("appstore_connect_issuer_id", "").strip()
+              asc_key_raw = os.environ.get("DIRECT_ASC_KEY_P8", "").strip() or infisical_secrets.get("appstore_connect_private_key_base64", "").strip()
+              match_password = os.environ.get("DIRECT_MATCH_PASSWORD", "").strip() or infisical_secrets.get("match_password", "").strip()
+              match_ssh_raw = os.environ.get("DIRECT_MATCH_SSH_PRIVATE_KEY", "").strip() or infisical_secrets.get("match_ssh_private_key_base64", "").strip()
+              apple_team_id = os.environ.get("DIRECT_APPLE_TEAM_ID", "").strip() or infisical_secrets.get("apple_team_id", "").strip()
+          else:
+              asc_key_id = os.environ.get("DIRECT_ASC_KEY_ID", "").strip()
+              asc_issuer_id = os.environ.get("DIRECT_ASC_ISSUER_ID", "").strip()
+              asc_key_raw = os.environ.get("DIRECT_ASC_KEY_P8", "").strip()
+              match_password = os.environ.get("DIRECT_MATCH_PASSWORD", "").strip()
+              match_ssh_raw = os.environ.get("DIRECT_MATCH_SSH_PRIVATE_KEY", "").strip()
+              apple_team_id = os.environ.get("DIRECT_APPLE_TEAM_ID", "").strip()
+
+          missing = [
+              name
+              for name, value in [
+                  ("APP_STORE_CONNECT_API_KEY_ID", asc_key_id),
+                  ("APP_STORE_CONNECT_API_KEY_ISSUER_ID", asc_issuer_id),
+                  ("APP_STORE_CONNECT_API_KEY_P8", asc_key_raw),
+                  ("MATCH_PASSWORD", match_password),
+                  ("MATCH_SSH_PRIVATE_KEY", match_ssh_raw),
+              ]
+              if not value
+          ]
+          if missing:
+              raise SystemExit(
+                  "Missing required Apple signing credentials: " + ", ".join(missing)
+              )
+
+          asc_key_pem = decode_maybe_base64(asc_key_raw)
+          match_ssh_pem = decode_maybe_base64(match_ssh_raw)
+          keychain_password = (
+              os.environ.get("DIRECT_MATCH_KEYCHAIN_PASSWORD", "").strip()
+              or pysecrets.token_urlsafe(32)
+          )
+
+          for secret_value in (
+              asc_key_id,
+              asc_issuer_id,
+              asc_key_pem,
+              match_password,
+              match_ssh_pem,
+              keychain_password,
+          ):
+              mask_value(secret_value)
+
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          p8_path = runner_temp / "asc_api_key.p8"
+          ssh_key_path = runner_temp / "match_deploy_key"
+
+          for path, content in ((p8_path, asc_key_pem), (ssh_key_path, match_ssh_pem)):
+              fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+              with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                  fh.write(content)
+
+          ssh_dir = pathlib.Path.home() / ".ssh"
+          ssh_dir.mkdir(mode=0o700, exist_ok=True)
+          known_hosts = ssh_dir / "known_hosts"
+          scan = subprocess.run(
+              ["ssh-keyscan", "-t", "ed25519,rsa", "github.com"],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          with open(known_hosts, "a", encoding="utf-8") as fh:
+              fh.write(scan.stdout)
+
+          github_env = pathlib.Path(os.environ["GITHUB_ENV"])
+          with open(github_env, "a", encoding="utf-8") as fh:
+              write_github_env(fh, "APP_STORE_CONNECT_API_KEY_ID", asc_key_id)
+              write_github_env(fh, "APP_STORE_CONNECT_API_KEY_ISSUER_ID", asc_issuer_id)
+              write_github_env(fh, "APP_STORE_CONNECT_API_KEY_PATH", str(p8_path))
+              write_github_env(fh, "MATCH_PASSWORD", match_password)
+              write_github_env(fh, "MATCH_KEYCHAIN_PASSWORD", keychain_password)
+              write_github_env(
+                  fh,
+                  "GIT_SSH_COMMAND",
+                  f"ssh -i {shlex.quote(str(ssh_key_path))} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes",
+              )
+              if apple_team_id:
+                  write_github_env(fh, "APPLE_TEAM_ID", apple_team_id)
+          PY
+
+      - name: Sync App Store signing material (read-only)
+        working-directory: ios
+        env:
+          CI: "true"
+        run: fastlane ios match_appstore readonly:true
+
+      - name: Build signed Release IPA (no upload)
+        working-directory: ios
+        env:
+          CI: "true"
+        run: fastlane ios build readonly:true
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/asc_api_key.p8" "${RUNNER_TEMP}/match_deploy_key"
+
+      - name: Open or update signing canary alert issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          issue_title="iOS signing canary failed"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          runbook_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/runbooks/ios-signing.md"
+
+          body="$(cat <<EOF
+          The scheduled iOS signing canary failed while verifying App Store signing (\`match_appstore readonly:true\`) and a signed Release archive (\`fastlane ios build readonly:true\`) for \`games.cafecito.platform.boveda\`.
+
+          - **Workflow run:** ${run_url}
+          - **Event:** \`${GITHUB_EVENT_NAME}\`
+          - **Commit:** \`${GITHUB_SHA}\`
+          - **Runbook:** [docs/runbooks/ios-signing.md](${runbook_url})
+
+          ### Suggested Triage
+          1. Check whether the Apple Distribution certificate or App Store provisioning profile in \`cafecito-games/ios-certificates\` has expired or been invalidated.
+          2. Verify the App Store Connect API key and \`cafecito-games/ios-certificates\` deploy key in Infisical (\`/client/ios\`) or GitHub Actions secrets.
+          3. Confirm the \`macos-26\` runner Xcode satisfies \`BovedaFastlane::MIN_IOS_SDK_VERSION\`.
+          4. Follow the remediation steps in [docs/runbooks/ios-signing.md](${runbook_url}) and re-run the **iOS Signing Canary** workflow via \`workflow_dispatch\` before closing this issue.
+          EOF
+          )"
+
+          gh label create "ios" --repo "${GITHUB_REPOSITORY}" --color "0052cc" --description "iOS client" --force >/dev/null 2>&1 || true
+
+          existing_number="$(gh issue list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --state open \
+            --search "\"${issue_title}\" in:title" \
+            --json number,title \
+            --jq ".[] | select(.title == \"${issue_title}\") | .number" \
+            | head -n 1 || true)"
+
+          if [[ -n "${existing_number}" ]]; then
+            echo "Commenting on existing open issue #${existing_number}"
+            gh issue comment "${existing_number}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --body "${body}"
+          else
+            echo "Creating new issue: ${issue_title}"
+            gh issue create \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${issue_title}" \
+              --label "ios" \
+              --body "${body}"
+          fi

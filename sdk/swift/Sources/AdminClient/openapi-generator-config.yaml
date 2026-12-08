@@ -1,0 +1,29 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+generate:
+  - types
+  - client
+accessModifier: public
+filter:
+  operations:
+    - queryAudit
+    - exportBackup
+    - listIdentities
+    - createIdentity
+    - deleteIdentity
+    - getIdentity
+    - updateIdentity
+    - revokeIdentityTokens
+    - createClientSecret
+    - revokeClientSecret
+    - simulateOIDC
+    - checkPolicy
+    - listProjects
+    - createProject
+    - deleteProject
+    - getProject
+    - updateProject
+    - createEnvironment
+    - deleteEnvironment
+    - getAdminStatus

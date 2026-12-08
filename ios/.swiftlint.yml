@@ -1,0 +1,52 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+included:
+  - ../sdk/swift/Package.swift
+  - ../sdk/swift/Sources
+  - ../sdk/swift/Tests
+  - Packages
+  - App/Sources
+  - App/BovedaUITests
+
+excluded:
+  - ../sdk/swift/.build
+  - ../sdk/swift/.swiftpm
+  - .build
+  - .swiftpm
+  - DerivedData
+  - Boveda.xcodeproj
+  - Packages/BovedaDesign/.build
+  - Packages/BovedaDesign/.swiftpm
+  - Packages/BovedaFeatures/.build
+  - Packages/BovedaFeatures/.swiftpm
+
+disabled_rules:
+  - trailing_comma
+
+opt_in_rules:
+  - empty_count
+  - explicit_init
+  - file_header
+  - first_where
+  - sorted_imports
+  - unneeded_parentheses_in_closure_argument
+  - vertical_whitespace_closing_braces
+  - yoda_condition
+
+file_header:
+  required_pattern: |
+    \A(?:// swift-tools-version: [0-9]+\.[0-9]+\n)?// Copyright \(c\) 2026 Cafecito Games LLC
+    // SPDX-License-Identifier: MIT
+
+line_length:
+  warning: 120
+  error: 140
+
+identifier_name:
+  min_length:
+    warning: 2
+  excluded:
+    - id
+    - x
+    - y

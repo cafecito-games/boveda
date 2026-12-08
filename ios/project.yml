@@ -1,0 +1,99 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+name: Boveda
+options:
+  bundleIdPrefix: games.cafecito.platform
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+packages:
+  BovedaKit:
+    path: ../sdk/swift
+  BovedaDesign:
+    path: Packages/BovedaDesign
+  BovedaFeatures:
+    path: Packages/BovedaFeatures
+settings:
+  base:
+    SWIFT_VERSION: "6.2"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": "NO"
+  configs:
+    Debug:
+      CODE_SIGNING_ALLOWED: "NO"
+      CODE_SIGNING_REQUIRED: "NO"
+    Release:
+      CODE_SIGNING_ALLOWED: "YES"
+targets:
+  Boveda:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources/Assets.xcassets
+    dependencies:
+      - package: BovedaKit
+        product: BovedaCore
+      - package: BovedaKit
+        product: BovedaAPI
+      - package: BovedaKit
+        product: BovedaCredentials
+      - package: BovedaKit
+        product: BovedaCache
+      - package: BovedaKit
+        product: BovedaTestSupport
+      - package: BovedaDesign
+        product: BovedaDesign
+      - package: BovedaFeatures
+        product: BovedaFeatures
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: games.cafecito.platform.boveda
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_CFBundleDisplayName: Boveda
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
+        INFOPLIST_KEY_NSCameraUsageDescription: "Boveda uses the camera to scan the enrollment QR code from boveda identity provision --qr."
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "Boveda uses Face ID to protect your device credential, secret reveal, and destructive actions."
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        SUPPORTS_MACCATALYST: "NO"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+  BovedaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: App/BovedaUITests
+    dependencies:
+      - target: Boveda
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: games.cafecito.platform.boveda.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: Boveda
+schemes:
+  Boveda:
+    build:
+      targets:
+        Boveda: all
+        BovedaUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - BovedaUITests
+    archive:
+      config: Release

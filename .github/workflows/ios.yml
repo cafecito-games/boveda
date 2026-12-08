@@ -1,0 +1,153 @@
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - "sdk/swift/**"
+      - "api/workload.openapi.yaml"
+      - "api/admin.openapi.yaml"
+      - "api/testdata/fixtures/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "sdk/swift/**"
+      - "api/workload.openapi.yaml"
+      - "api/admin.openapi.yaml"
+      - "api/testdata/fixtures/**"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-checks:
+    name: Build, Lint & Test (iOS)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # Select an Xcode toolchain that satisfies BovedaFastlane::MIN_IOS_SDK_VERSION.
+      - name: Select Xcode for iOS SDK floor
+        run: |
+          set -euo pipefail
+
+          floor="$(ruby -r ./ios/fastlane/release_helpers -e \
+            'print BovedaFastlane::MIN_IOS_SDK_VERSION')"
+          echo "Required iPhoneOS SDK floor: ${floor}"
+
+          selected=""
+          selected_sdk=""
+          while read -r developer_dir; do
+            sdk="$(DEVELOPER_DIR="${developer_dir}" \
+              xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            [[ -n "${sdk}" ]] || continue
+            if ruby -r ./ios/fastlane/release_helpers -e \
+              'exit BovedaFastlane.parse_ios_sdk_version(ARGV[0]) >= BovedaFastlane::MIN_IOS_SDK_VERSION' \
+              "${sdk}" 2>/dev/null; then
+              selected="${developer_dir}"
+              selected_sdk="${sdk}"
+              break
+            fi
+          done < <(find /Applications -maxdepth 1 -name 'Xcode*.app' \
+            -exec printf '%s/Contents/Developer\n' {} \; | sort -Vr)
+
+          if [[ -z "${selected}" ]]; then
+            echo "::error::No Xcode on this runner provides iPhoneOS SDK ${floor} or later."
+            find /Applications -maxdepth 1 -name 'Xcode*.app' -print
+            exit 1
+          fi
+
+          echo "Selecting ${selected} (iPhoneOS SDK ${selected_sdk})"
+          sudo xcode-select -s "${selected}"
+          xcodebuild -version
+          echo "DEVELOPER_DIR=${selected}" >> "${GITHUB_ENV}"
+
+      - name: Run Fastlane Ruby syntax and helper tests
+        run: |
+          set -euo pipefail
+          ruby -c ios/fastlane/Appfile
+          ruby -c ios/fastlane/Matchfile
+          ruby -c ios/fastlane/Fastfile
+          ruby -c ios/fastlane/release_helpers.rb
+          ruby -c ios/fastlane/release_helpers_test.rb
+          ruby ios/fastlane/release_helpers_test.rb
+
+      - name: Ensure XcodeGen and SwiftLint are installed
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          if ! command -v swiftlint >/dev/null 2>&1; then
+            brew install swiftlint
+          fi
+          xcodegen --version
+          swiftlint version
+
+      - name: Lint Swift sources
+        working-directory: ios
+        run: swiftlint lint --strict --config .swiftlint.yml
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve iOS Simulator destination
+        id: simulator
+        run: |
+          set -euo pipefail
+          destination="$(./ios/scripts/simulator-destination.sh)"
+          echo "Using simulator destination: ${destination}"
+          echo "destination=${destination}" >> "${GITHUB_OUTPUT}"
+
+      - name: Test SwiftPM packages (shared DerivedData)
+        env:
+          DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          set -euo pipefail
+          derived_data="${GITHUB_WORKSPACE}/ios/.build/DerivedData"
+          mkdir -p "${derived_data}"
+
+          for pkg_dir in sdk/swift ios/Packages/BovedaDesign ios/Packages/BovedaFeatures; do
+            echo "::group::Testing ${pkg_dir}"
+            (
+              cd "${pkg_dir}"
+              list_json="$(xcodebuild -list -json)"
+              scheme="$(ruby -r "${GITHUB_WORKSPACE}/ios/fastlane/release_helpers" -e \
+                'schemes = BovedaFastlane.parse_xcodebuild_schemes(STDIN.read); print BovedaFastlane.select_xcodebuild_scheme(schemes: schemes, package_name: ARGV[0])' \
+                "$(basename "${pkg_dir}")" <<< "${list_json}")"
+              echo "Running xcodebuild test for ${pkg_dir} (scheme=${scheme})"
+              xcodebuild test \
+                -scheme "${scheme}" \
+                -destination "${DESTINATION}" \
+                -derivedDataPath "${derived_data}" \
+                -skipPackagePluginValidation
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Build and test Boveda Xcode project (shared DerivedData)
+        env:
+          DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          set -euo pipefail
+          derived_data="${GITHUB_WORKSPACE}/ios/.build/DerivedData"
+          mkdir -p "${derived_data}"
+
+          xcodebuild test \
+            -project ios/Boveda.xcodeproj \
+            -scheme Boveda \
+            -destination "${DESTINATION}" \
+            -derivedDataPath "${derived_data}" \
+            -skipPackagePluginValidation
