@@ -78,7 +78,12 @@ func TestEnvelopeSealOpenRoundTripAndSecurity(t *testing.T) {
 	require.Error(t, err, "expected wrong key to fail decryption")
 
 	tampered := envelope
-	tampered.Ciphertext = "AAAA" + tampered.Ciphertext[4:]
+	tamperedPrefix := "AAAA"
+	if strings.HasPrefix(tampered.Ciphertext, tamperedPrefix) {
+		tamperedPrefix = "BBBB"
+	}
+	tampered.Ciphertext = tamperedPrefix + tampered.Ciphertext[4:]
+	require.NotEqual(t, envelope.Ciphertext, tampered.Ciphertext)
 	tamperedBlob, err := json.Marshal(tampered)
 	require.NoError(t, err)
 	_, _, err = crypto.Open(key, aad, tamperedBlob)
