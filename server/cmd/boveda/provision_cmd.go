@@ -92,7 +92,12 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				secretRequest.ExpiresAt = &expiresAt
 			}
 
-			apiClient, connection, err := app.buildClient(true)
+			apiClient, _, err := app.buildClient(true)
+			if err != nil {
+				return err
+			}
+
+			resolvedURL, err := resolveEnrollmentURL(cmd, apiClient, publicURL)
 			if err != nil {
 				return err
 			}
@@ -120,7 +125,6 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return apiError(err)
 			}
 
-			resolvedURL := resolveEnrollmentURL(cmd, apiClient, connection.baseURL, publicURL)
 			payload := enrollmentPayload{
 				Version:      enrollmentPayloadVersion,
 				URL:          resolvedURL,
@@ -197,16 +201,19 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 func resolveEnrollmentURL(
 	cmd *cobra.Command,
 	apiClient *client.Client,
-	fallbackURL string,
 	explicit string,
-) string {
+) (string, error) {
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
-		return strings.TrimRight(trimmed, "/")
+		return strings.TrimRight(trimmed, "/"), nil
 	}
-	if status, err := apiClient.Status(cmd.Context()); err == nil && strings.TrimSpace(status.PublicURL) != "" {
-		return strings.TrimRight(strings.TrimSpace(status.PublicURL), "/")
+	status, err := apiClient.Status(cmd.Context())
+	if err != nil {
+		return "", apiError(err)
 	}
-	return strings.TrimRight(strings.TrimSpace(fallbackURL), "/")
+	if trimmed := strings.TrimSpace(status.PublicURL); trimmed != "" {
+		return strings.TrimRight(trimmed, "/"), nil
+	}
+	return "", usageError("enrollment URL could not be resolved: server public_url is not configured; pass --public-url <url>")
 }
 
 func encodeEnrollmentPayload(payload enrollmentPayload) ([]byte, error) {

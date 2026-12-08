@@ -4,7 +4,10 @@
 package main
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -15,6 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/config"
+	"github.com/cafecito-games/boveda/server/internal/crypto"
+	"github.com/cafecito-games/boveda/server/internal/server"
+	"github.com/cafecito-games/boveda/server/internal/storage"
+	"github.com/cafecito-games/boveda/server/internal/vault"
 )
 
 func TestIdentityProvisionJSONAndLogin(t *testing.T) {
@@ -254,5 +262,137 @@ func TestEnrollmentPayloadAndDescribeSchema(t *testing.T) {
 	require.NotNil(t, provisionCmd, "expected `identity provision` in describe schema")
 	for _, flag := range provisionCmd.Flags {
 		assert.NotContains(t, []string{"out", "out-file", "output-file"}, flag.Name, "provision must never expose a file output flag")
+	}
+}
+
+func TestIdentityProvisionEnrollmentURLResolution(t *testing.T) {
+	t.Run("fails fast without creating identity when both public-url flag and server public_url are empty", func(t *testing.T) {
+		harness := newTestHarnessWithoutPublicURL(t)
+
+		code, stdout, stderr := harness.runAdmin("", "identity", "provision", "boveda-ios-orphan", "--json")
+		assert.Equal(t, exitCodeUsage, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "--public-url")
+
+		// Verify no identity was created before URL resolution failed.
+		listOut := harness.mustAdmin("", "identity", "list", "--json")
+		var listed client.ListIdentitiesResponse
+		require.NoError(t, json.Unmarshal([]byte(listOut), &listed))
+		assert.Empty(t, listed.Identities, "failed URL resolution must not leave behind an identity")
+	})
+
+	t.Run("explicit --public-url succeeds when server public_url is empty", func(t *testing.T) {
+		harness := newTestHarnessWithoutPublicURL(t)
+
+		code, stdout, stderr := harness.runAdmin(
+			"",
+			"identity", "provision", "boveda-ios-explicit",
+			"--public-url", "https://override.example.ts.net/",
+			"--json",
+		)
+		require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		assert.Empty(t, stderr)
+
+		var payload enrollmentPayload
+		require.NoError(t, json.Unmarshal([]byte(stdout), &payload))
+		assert.Equal(t, "https://override.example.ts.net", payload.URL)
+		assert.Equal(t, "boveda-ios-explicit", payload.IdentityID)
+	})
+
+	t.Run("explicit --public-url overrides configured server public_url", func(t *testing.T) {
+		harness := newTestHarness(t)
+
+		code, stdout, stderr := harness.runAdmin(
+			"",
+			"identity", "provision", "boveda-ios-override",
+			"--public-url", "https://custom.example.ts.net/",
+			"--json",
+		)
+		require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		assert.Empty(t, stderr)
+
+		var payload enrollmentPayload
+		require.NoError(t, json.Unmarshal([]byte(stdout), &payload))
+		assert.Equal(t, "https://custom.example.ts.net", payload.URL)
+	})
+}
+
+func newTestHarnessWithoutPublicURL(t *testing.T) *testHarness {
+	t.Helper()
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, key := range []string{
+		envBovedaURL,
+		envBovedaToken,
+		envBovedaTokenFile,
+		envBovedaProfile,
+		envBovedaClientID,
+		envBovedaClientSecret,
+		envBovedaIdentityID,
+		envBovedaOIDCIdentityID,
+		envBovedaOIDCAudience,
+		envBovedaOIDCJWT,
+	} {
+		t.Setenv(key, "")
+	}
+
+	kekBytes, err := crypto.GenerateKey()
+	require.NoError(t, err, "generate test KEK")
+	bootstrapToken := "bvd_adm_test_bootstrap_token_no_public_url"
+
+	cfg := config.Config{
+		Server: config.ServerConfig{
+			WorkloadListen:       "127.0.0.1:0",
+			AdminListen:          "127.0.0.1:0",
+			PublicURL:            "",
+			AllowAdminOnWorkload: false,
+			RateLimitPerMin:      10000,
+			DefaultVersionLimit:  25,
+		},
+		Storage: config.StorageConfig{
+			Driver: "memory",
+			Prefix: "cli-test-no-public-url",
+			KEK:    hex.EncodeToString(kekBytes),
+			KEKID:  "kek-v1",
+		},
+		Auth: config.AuthConfig{
+			BootstrapAdminToken: bootstrapToken,
+			DefaultTokenTTL:     15 * time.Minute,
+			DefaultMaxTTL:       2 * time.Hour,
+		},
+		Audit: config.AuditConfig{
+			RingSize:       500,
+			FlushInterval:  time.Hour,
+			FlushBatchSize: 500,
+		},
+	}
+
+	store := storage.NewMemoryStore("cli-test-no-public-url")
+	vaultEngine, err := vault.Open(context.Background(), vault.Options{
+		Config:  cfg,
+		Store:   store,
+		Version: "test-v1",
+	})
+	require.NoError(t, err, "open vault")
+	t.Cleanup(func() {
+		_ = vaultEngine.Close(context.Background())
+	})
+
+	srv, err := server.New(vaultEngine, cfg, nil)
+	require.NoError(t, err, "create server")
+
+	adminServer := httptest.NewServer(srv.AdminHandler())
+	workloadServer := httptest.NewServer(srv.WorkloadHandler())
+	t.Cleanup(func() {
+		workloadServer.Close()
+		adminServer.Close()
+	})
+
+	return &testHarness{
+		t:              t,
+		adminURL:       adminServer.URL,
+		workloadURL:    workloadServer.URL,
+		bootstrapToken: bootstrapToken,
+		vaultEngine:    vaultEngine,
 	}
 }
