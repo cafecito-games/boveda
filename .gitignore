@@ -30,3 +30,15 @@ mem.out
 *.swo
 
 .worktrees/
+
+# iOS & Swift build artifacts and transient signing outputs
+sdk/swift/.build/
+ios/.build/
+ios/Packages/*/.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+ios/fastlane/report.xml
+ios/fastlane/api_key.json
+*.ipa
+*.dSYM.zip

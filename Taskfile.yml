@@ -2,6 +2,8 @@ version: '3'
 
 vars:
   GOHEADER_VERSION: v0.5.0
+  IOS_DIR: ios
+  IOS_DERIVED_DATA: .build/DerivedData
 
 tasks:
   default:
@@ -291,16 +293,138 @@ tasks:
       - GOWORK=off go build ./...
       - GOWORK=off go test -count=1 ./...
 
-  # --- iOS (ios/) placeholder tasks (macOS only) ---
+  # --- iOS (ios/) tasks (macOS only unless noted; excluded from task ci) ---
+
+  ios:project:
+    desc: Regenerate ios/Boveda.xcodeproj from ios/project.yml via XcodeGen
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - xcodegen generate
+
+  ios:sdk:test:
+    desc: Run Swift Testing suites for sdk/swift
+    dir: sdk/swift
+    platforms: [darwin]
+    cmds:
+      - xcrun swift test
 
   ios:build:
-    desc: Build the iOS app (macOS only; skipped on non-Darwin hosts)
+    desc: Build sdk/swift, iOS SwiftPM packages, and Boveda.xcodeproj for iOS Simulator
     platforms: [darwin]
     cmds:
-      - echo "iOS client not yet present in ios/"
+      - |
+        set -euo pipefail
+        ROOT="$(pwd)"
+        DERIVED_DATA="${ROOT}/{{.IOS_DIR}}/{{.IOS_DERIVED_DATA}}"
+        mkdir -p "${DERIVED_DATA}"
+        if [[ ! -d "${ROOT}/{{.IOS_DIR}}/Boveda.xcodeproj" ]]; then
+          (cd "${ROOT}/{{.IOS_DIR}}" && xcodegen generate)
+        fi
+        for pkg_dir in sdk/swift ios/Packages/BovedaDesign ios/Packages/BovedaFeatures; do
+          (
+            cd "${ROOT}/${pkg_dir}"
+            list_json="$(xcodebuild -list -json)"
+            scheme="$(ruby -r "${ROOT}/ios/fastlane/release_helpers" -e \
+              'schemes = BovedaFastlane.parse_xcodebuild_schemes(STDIN.read); print BovedaFastlane.select_xcodebuild_scheme(schemes: schemes, package_name: ARGV[0])' \
+              "$(basename "${pkg_dir}")" <<< "${list_json}")"
+            xcodebuild build-for-testing \
+              -scheme "${scheme}" \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "${DERIVED_DATA}" \
+              -skipPackagePluginValidation
+          )
+        done
+        xcodebuild build \
+          -project "${ROOT}/{{.IOS_DIR}}/Boveda.xcodeproj" \
+          -scheme Boveda \
+          -destination 'generic/platform=iOS Simulator' \
+          -derivedDataPath "${DERIVED_DATA}" \
+          -skipPackagePluginValidation
 
   ios:test:
-    desc: Run iOS unit tests (macOS only; skipped on non-Darwin hosts)
+    desc: Run Swift Testing suites across sdk/swift, iOS packages, and Boveda.xcodeproj on an iOS Simulator
     platforms: [darwin]
     cmds:
-      - echo "iOS client not yet present in ios/"
+      - |
+        set -euo pipefail
+        ROOT="$(pwd)"
+        DERIVED_DATA="${ROOT}/{{.IOS_DIR}}/{{.IOS_DERIVED_DATA}}"
+        DESTINATION="$("${ROOT}/{{.IOS_DIR}}/scripts/simulator-destination.sh")"
+        mkdir -p "${DERIVED_DATA}"
+        if [[ ! -d "${ROOT}/{{.IOS_DIR}}/Boveda.xcodeproj" ]]; then
+          (cd "${ROOT}/{{.IOS_DIR}}" && xcodegen generate)
+        fi
+        for pkg_dir in sdk/swift ios/Packages/BovedaDesign ios/Packages/BovedaFeatures; do
+          (
+            cd "${ROOT}/${pkg_dir}"
+            list_json="$(xcodebuild -list -json)"
+            scheme="$(ruby -r "${ROOT}/ios/fastlane/release_helpers" -e \
+              'schemes = BovedaFastlane.parse_xcodebuild_schemes(STDIN.read); print BovedaFastlane.select_xcodebuild_scheme(schemes: schemes, package_name: ARGV[0])' \
+              "$(basename "${pkg_dir}")" <<< "${list_json}")"
+            xcodebuild test \
+              -scheme "${scheme}" \
+              -destination "${DESTINATION}" \
+              -derivedDataPath "${DERIVED_DATA}" \
+              -skipPackagePluginValidation
+          )
+        done
+        xcodebuild test \
+          -project "${ROOT}/{{.IOS_DIR}}/Boveda.xcodeproj" \
+          -scheme Boveda \
+          -destination "${DESTINATION}" \
+          -derivedDataPath "${DERIVED_DATA}" \
+          -skipPackagePluginValidation
+
+  ios:lint:
+    desc: Lint Swift source files in sdk/swift and ios/ with SwiftLint
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - swiftlint lint --strict --config .swiftlint.yml
+
+  ios:fastlane:test:
+    desc: Validate Fastlane Ruby syntax and run Fastlane helper unit tests
+    dir: '{{.IOS_DIR}}'
+    cmds:
+      - ruby -c fastlane/Appfile
+      - ruby -c fastlane/Matchfile
+      - ruby -c fastlane/Fastfile
+      - ruby -c fastlane/release_helpers.rb
+      - ruby -c fastlane/release_helpers_test.rb
+      - ruby fastlane/release_helpers_test.rb
+
+  ios:fastlane:dry-run:
+    desc: Run Fastlane preflight checks (SDK floor, AppIcon, Ruby syntax, helper tests) without Apple credentials
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - fastlane ios dry_run
+
+  ios:match:setup:
+    desc: Provision or update the App Store certificate and provisioning profile in cafecito-games/ios-certificates via Infisical
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - ./scripts/with-ios-secrets.sh fastlane ios match_appstore readonly:false {{.CLI_ARGS}}
+
+  ios:match:readonly:
+    desc: Sync the existing App Store certificate and provisioning profile read-only via Infisical
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - ./scripts/with-ios-secrets.sh fastlane ios match_appstore readonly:true {{.CLI_ARGS}}
+
+  ios:match:refresh:
+    desc: Force-regenerate the App Store provisioning profile after an App ID capability change via Infisical
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - ./scripts/with-ios-secrets.sh fastlane ios refresh_profile
+
+  ios:testflight:
+    desc: Build a signed Release IPA and upload Boveda to internal TestFlight via Infisical
+    dir: '{{.IOS_DIR}}'
+    platforms: [darwin]
+    cmds:
+      - ./scripts/with-ios-secrets.sh fastlane ios beta {{.CLI_ARGS}}

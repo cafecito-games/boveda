@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component(s) to release (both releases sdk/go first, bumps server/go.mod, then releases server)"
+        description: "Component(s) to release (both releases sdk/go first, bumps server/go.mod, then releases server; ios uploads to TestFlight)"
         required: true
         default: "both"
         type: choice
@@ -12,6 +12,7 @@ on:
           - both
           - server
           - sdk/go
+          - ios
       increment:
         description: "Semantic version component to increment"
         required: true
@@ -29,6 +30,7 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write
 
 env:
   GOTOOLCHAIN: local
@@ -36,6 +38,7 @@ env:
 jobs:
   verify:
     name: Verify
+    if: !(github.event_name == 'workflow_dispatch' && inputs.component == 'ios')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -231,6 +234,9 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+    outputs:
+      clean_tag: ${{ steps.tag.outputs.clean_tag }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -269,6 +275,7 @@ jobs:
             clean_tag="${server_tag#server/}"
             echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
             echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
+            echo "commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
@@ -326,6 +333,7 @@ jobs:
 
           echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
           echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${head_sha}" >> "${GITHUB_OUTPUT}"
 
           {
             echo "### Releasing Server ${server_tag}"
@@ -355,3 +363,21 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.clean_tag }}
           GOWORK: "off"
+
+  publish-ios-testflight:
+    name: Publish iOS TestFlight
+    needs: [verify, release-server]
+    # Opt-in via repository variable on server releases so Linux Go/Docker
+    # releases stay unaffected until Apple/Infisical signing credentials are
+    # configured, or invoked directly via workflow_dispatch component=ios.
+    if: >-
+      always()
+      && ((github.event_name == 'workflow_dispatch' && inputs.component == 'ios')
+          || (vars.IOS_TESTFLIGHT_ENABLED == 'true'
+              && needs.verify.result == 'success'
+              && needs.release-server.result == 'success'))
+    uses: ./.github/workflows/ios-testflight.yml
+    with:
+      version: ${{ needs.release-server.outputs.clean_tag || '' }}
+      ref: ${{ needs.release-server.outputs.commit || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
+    secrets: inherit

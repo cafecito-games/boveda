@@ -1,0 +1,12 @@
+# frozen_string_literal: true
+
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+storage_mode("git")
+git_url(ENV.fetch("MATCH_GIT_URL", "git@github.com:cafecito-games/ios-certificates.git"))
+
+type("appstore")
+app_identifier(["games.cafecito.platform.boveda"])
+
+# Authentication is handled by the App Store Connect API key configured in the Fastfile lanes.

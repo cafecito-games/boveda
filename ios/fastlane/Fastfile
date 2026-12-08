@@ -1,0 +1,353 @@
+# frozen_string_literal: true
+
+# Copyright (c) 2026 Cafecito Games LLC
+# SPDX-License-Identifier: MIT
+
+require "fileutils"
+require_relative "release_helpers"
+
+default_platform(:ios)
+
+# Keep hand-written documentation in ios/README.md instead of letting Fastlane
+# generate fastlane/README.md on every invocation.
+skip_docs
+
+IOS_DIR = File.expand_path("..", __dir__)
+REPO_ROOT = File.expand_path("..", IOS_DIR)
+APP_DIR = File.join(IOS_DIR, "App")
+PROJECT_YML_PATH = File.join(IOS_DIR, "project.yml")
+PROJECT_PATH = File.join(IOS_DIR, "Boveda.xcodeproj")
+DERIVED_DATA_PATH = File.join(IOS_DIR, ".build", "DerivedData")
+BUILD_OUTPUT_DIR = File.join(IOS_DIR, ".build", "fastlane")
+ARCHIVE_PATH = File.join(BUILD_OUTPUT_DIR, "Boveda.xcarchive")
+IPA_NAME = "Boveda.ipa"
+IPA_PATH = File.join(BUILD_OUTPUT_DIR, IPA_NAME)
+SIMULATOR_SCRIPT_PATH = File.join(IOS_DIR, "scripts", "simulator-destination.sh")
+APP_ICON_PATH = File.join(
+  APP_DIR,
+  "Resources",
+  "Assets.xcassets",
+  "AppIcon.appiconset",
+  "AppIcon.png"
+)
+
+SWIFTPM_PACKAGE_DIRS = [
+  File.join(REPO_ROOT, "sdk", "swift"),
+  File.join(IOS_DIR, "Packages", "BovedaDesign"),
+  File.join(IOS_DIR, "Packages", "BovedaFeatures")
+].freeze
+
+BUNDLE_ID = "games.cafecito.platform.boveda"
+SCHEME = "Boveda"
+APP_TARGET = "Boveda"
+
+def setup_api_key
+  params = BovedaFastlane.resolve_api_key_params(env: ENV, ios_dir: IOS_DIR)
+  app_store_connect_api_key(**params)
+  # Spaceship tries to parse APP_STORE_CONNECT_API_KEY_PATH as JSON when set.
+  # The key is already registered in the lane context, so clear the env var
+  # whenever a raw .p8 key path was supplied.
+  ENV.delete("APP_STORE_CONNECT_API_KEY_PATH")
+rescue BovedaFastlane::ConfigurationError => e
+  UI.user_error!(e.message)
+end
+
+def preflight_ios_sdk
+  sdk_version = sh("xcrun", "--sdk", "iphoneos", "--show-sdk-version").strip
+  developer_dir = sh("xcode-select", "-p").strip
+
+  BovedaFastlane.validate_ios_sdk!(
+    sdk_version: sdk_version,
+    xcode_path: developer_dir
+  )
+  UI.message("Using iPhoneOS SDK #{sdk_version} from #{developer_dir}")
+rescue BovedaFastlane::UnsupportedIOSSDKError, ArgumentError => e
+  UI.user_error!(e.message)
+end
+
+def generate_xcode_project
+  Dir.chdir(IOS_DIR) do
+    sh("xcodegen", "generate")
+  end
+  UI.user_error!("XcodeGen did not create #{PROJECT_PATH}") unless File.exist?(PROJECT_PATH)
+end
+
+def resolve_simulator_destination(explicit: nil)
+  dest = explicit.to_s.strip
+  return dest unless dest.empty?
+
+  dest = ENV["IOS_DESTINATION"].to_s.strip
+  return dest unless dest.empty?
+
+  sh(SIMULATOR_SCRIPT_PATH).strip
+end
+
+def resolve_package_scheme(package_dir)
+  json_output = Dir.chdir(package_dir) do
+    sh("xcodebuild", "-list", "-json", log: false)
+  end
+  schemes = BovedaFastlane.parse_xcodebuild_schemes(json_output)
+  BovedaFastlane.select_xcodebuild_scheme(schemes: schemes, package_name: File.basename(package_dir))
+rescue BovedaFastlane::ConfigurationError => e
+  UI.user_error!("Failed to resolve Xcode scheme for #{package_dir}: #{e.message}")
+end
+
+def resolve_next_build_number(explicit:)
+  return BovedaFastlane.next_build_number(explicit: explicit, env: ENV) unless explicit.to_s.strip.empty? && ENV["BUILD_NUMBER"].to_s.strip.empty?
+
+  latest = latest_testflight_build_number(
+    app_identifier: BUNDLE_ID,
+    initial_build_number: 0
+  )
+  BovedaFastlane.next_build_number(latest_testflight_build: latest)
+rescue BovedaFastlane::ConfigurationError => e
+  UI.user_error!(e.message)
+end
+
+def parse_bool(value, default:)
+  return default if value.nil?
+  return value if value == true || value == false
+
+  normalized = value.to_s.strip.downcase
+  return true if %w[true 1 yes].include?(normalized)
+  return false if %w[false 0 no].include?(normalized)
+
+  UI.user_error!("Invalid boolean option #{value.inspect}: expected true or false")
+end
+
+def archive_ipa(version:, build_number:)
+  team_id = BovedaFastlane.resolve_team_id(bundle_id: BUNDLE_ID, env: ENV)
+  profile_name = BovedaFastlane.resolve_provisioning_profile(bundle_id: BUNDLE_ID, env: ENV)
+
+  FileUtils.mkdir_p(DERIVED_DATA_PATH)
+  FileUtils.mkdir_p(BUILD_OUTPUT_DIR)
+
+  begin
+    # Scope manual code signing strictly to the Boveda app target's Release
+    # configuration so local SwiftPM package targets do not receive a
+    # provisioning profile specifier via global xcargs.
+    update_code_signing_settings(
+      use_automatic_signing: false,
+      path: PROJECT_PATH,
+      targets: [APP_TARGET],
+      build_configurations: ["Release"],
+      team_id: team_id,
+      profile_name: profile_name,
+      code_sign_identity: "Apple Distribution"
+    )
+
+    build_app(
+      project: PROJECT_PATH,
+      scheme: SCHEME,
+      configuration: "Release",
+      export_method: "app-store",
+      derived_data_path: DERIVED_DATA_PATH,
+      archive_path: ARCHIVE_PATH,
+      output_directory: BUILD_OUTPUT_DIR,
+      output_name: IPA_NAME,
+      clean: true,
+      xcargs: [
+        "-skipPackagePluginValidation",
+        "MARKETING_VERSION=#{version}",
+        "CURRENT_PROJECT_VERSION=#{build_number}"
+      ].join(" "),
+      export_options: {
+        method: "app-store",
+        signingStyle: "manual",
+        teamID: team_id,
+        provisioningProfiles: {
+          BUNDLE_ID => profile_name
+        }
+      }
+    )
+  ensure
+    # Restore deterministic XcodeGen output so manual signing edits never dirty
+    # ios/Boveda.xcodeproj in git.
+    generate_xcode_project
+  end
+rescue BovedaFastlane::ConfigurationError => e
+  UI.user_error!(e.message)
+end
+
+platform :ios do
+  desc "Sync or provision development and App Store certificates and profiles via match"
+  lane :setup_signing do |options|
+    setup_ci if ENV["CI"]
+    setup_api_key
+    readonly = parse_bool(options[:readonly], default: !ENV["CI"].to_s.empty?)
+    force = parse_bool(options[:force], default: false)
+
+    %w[development appstore].each do |profile_type|
+      match(
+        type: profile_type,
+        app_identifier: [BUNDLE_ID],
+        readonly: readonly,
+        force: force
+      )
+    end
+  end
+
+  desc "Sync or provision the App Store certificate and provisioning profile via match"
+  lane :match_appstore do |options|
+    setup_ci if ENV["CI"]
+    setup_api_key
+    readonly = parse_bool(options[:readonly], default: !ENV["CI"].to_s.empty?)
+    force = parse_bool(options[:force], default: false)
+
+    match(
+      type: "appstore",
+      app_identifier: [BUNDLE_ID],
+      readonly: readonly,
+      force: force
+    )
+  end
+
+  desc "Regenerate the App Store provisioning profile after an App ID capability change"
+  lane :refresh_profile do
+    setup_ci if ENV["CI"]
+    setup_api_key
+    match(
+      type: "appstore",
+      app_identifier: [BUNDLE_ID],
+      readonly: false,
+      force: true
+    )
+  end
+
+  desc "Run SwiftPM and Xcode test suites for Boveda on an iOS Simulator"
+  lane :test do |options|
+    preflight_ios_sdk
+    destination = resolve_simulator_destination(explicit: options[:destination])
+    FileUtils.mkdir_p(DERIVED_DATA_PATH)
+
+    SWIFTPM_PACKAGE_DIRS.each do |package_dir|
+      next unless File.exist?(File.join(package_dir, "Package.swift"))
+
+      package_scheme = resolve_package_scheme(package_dir)
+      UI.message("Running SwiftPM tests in #{package_dir} (scheme #{package_scheme})")
+      Dir.chdir(package_dir) do
+        sh(
+          "xcodebuild",
+          "test",
+          "-scheme", package_scheme,
+          "-destination", destination,
+          "-derivedDataPath", DERIVED_DATA_PATH,
+          "-skipPackagePluginValidation"
+        )
+      end
+    end
+
+    generate_xcode_project unless File.exist?(PROJECT_PATH)
+    scan(
+      project: PROJECT_PATH,
+      scheme: SCHEME,
+      destination: destination,
+      derived_data_path: DERIVED_DATA_PATH,
+      xcargs: "-skipPackagePluginValidation",
+      clean: false
+    )
+  end
+
+  desc "Build a signed Release IPA for App Store / TestFlight without uploading"
+  lane :build do |options|
+    setup_ci if ENV["CI"]
+    preflight_ios_sdk
+    setup_api_key
+    version = BovedaFastlane.resolve_marketing_version(
+      explicit: options[:version],
+      env: ENV,
+      project_yml_path: PROJECT_YML_PATH
+    )
+    build_number = BovedaFastlane.next_build_number(
+      explicit: options[:build_number],
+      env: ENV,
+      latest_testflight_build: 0
+    )
+    readonly = parse_bool(options[:readonly], default: true)
+
+    generate_xcode_project
+    match(
+      type: "appstore",
+      app_identifier: [BUNDLE_ID],
+      readonly: readonly
+    )
+    archive_ipa(version: version, build_number: build_number)
+  rescue BovedaFastlane::ConfigurationError => e
+    UI.user_error!(e.message)
+  end
+
+  desc "Build a signed Release IPA and upload to internal TestFlight"
+  lane :beta do |options|
+    setup_ci if ENV["CI"]
+    preflight_ios_sdk
+    setup_api_key
+
+    version = BovedaFastlane.resolve_marketing_version(
+      explicit: options[:version],
+      env: ENV,
+      project_yml_path: PROJECT_YML_PATH
+    )
+    build_number = resolve_next_build_number(explicit: options[:build_number])
+    readonly = parse_bool(options[:readonly], default: true)
+
+    UI.message("Building Boveda (#{BUNDLE_ID}) v#{version} (#{build_number}) for internal TestFlight")
+
+    generate_xcode_project
+    match(
+      type: "appstore",
+      app_identifier: [BUNDLE_ID],
+      readonly: readonly
+    )
+    archive_ipa(version: version, build_number: build_number)
+
+    upload_to_testflight(
+      **BovedaFastlane.upload_to_testflight_options(
+        ipa_path: IPA_PATH,
+        app_identifier: BUNDLE_ID
+      )
+    )
+  rescue BovedaFastlane::ConfigurationError => e
+    UI.user_error!(e.message)
+  end
+
+  desc "Bump MARKETING_VERSION in ios/project.yml (part: patch|minor|major or version: X.Y.Z) and regenerate Boveda.xcodeproj"
+  lane :bump do |options|
+    UI.user_error!("Missing XcodeGen manifest at #{PROJECT_YML_PATH}") unless File.exist?(PROJECT_YML_PATH)
+
+    current = BovedaFastlane.resolve_marketing_version(env: {}, project_yml_path: PROJECT_YML_PATH)
+    new_version =
+      if !options[:version].to_s.strip.empty?
+        BovedaFastlane.resolve_marketing_version(explicit: options[:version], env: {})
+      else
+        part = options[:part] || "patch"
+        BovedaFastlane.bump_marketing_version(current: current, part: part)
+      end
+
+    updated = BovedaFastlane.replace_marketing_version_in_text(
+      content: File.read(PROJECT_YML_PATH),
+      new_version: new_version
+    )
+    File.write(PROJECT_YML_PATH, updated)
+    generate_xcode_project
+
+    UI.success("Bumped MARKETING_VERSION in #{PROJECT_YML_PATH}: #{current} -> #{new_version}")
+  rescue BovedaFastlane::ConfigurationError => e
+    UI.user_error!(e.message)
+  end
+
+  desc "Validate SDK floor, AppIcon, Fastlane syntax, and helper unit tests without credentials"
+  lane :dry_run do
+    preflight_ios_sdk
+    version = BovedaFastlane.resolve_marketing_version(env: ENV, project_yml_path: PROJECT_YML_PATH)
+    UI.user_error!("Missing AppIcon PNG at #{APP_ICON_PATH}") unless File.exist?(APP_ICON_PATH)
+
+    %w[Appfile Matchfile Fastfile release_helpers.rb release_helpers_test.rb].each do |filename|
+      sh("ruby", "-c", File.join(__dir__, filename))
+    end
+    sh("ruby", File.join(__dir__, "release_helpers_test.rb"))
+
+    UI.success("Fastlane dry run passed for #{BUNDLE_ID} (MARKETING_VERSION=#{version})")
+  rescue BovedaFastlane::ConfigurationError => e
+    UI.user_error!(e.message)
+  end
+end
