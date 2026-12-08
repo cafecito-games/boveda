@@ -4,10 +4,13 @@
 
 FROM golang:1.26-alpine AS builder
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/boveda ./cmd/boveda
+COPY go.work ./
+COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
+COPY server/go.mod server/go.sum ./server/
+RUN (cd sdk/go && go mod download) && (cd server && go mod download)
+COPY sdk/go ./sdk/go
+COPY server ./server
+RUN cd server && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/boveda ./cmd/boveda
 # A data directory owned by the nonroot uid, so a fresh named volume mounted at
 # /var/lib/boveda inherits writable ownership from the image.
 RUN install -d -m 0755 -o 65532 -g 65532 /out/data
