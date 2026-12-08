@@ -167,7 +167,7 @@ Alongside them, hand-written code that the generator does not provide:
 - **Mapping functions** converting generated types to `BovedaCore` domain types,
   and generated error payloads to `BovedaError`.
 
-Operation IDs chosen in sub-project 1 become the generated method names, so the
+Operation IDs chosen in sub-project 2 become the generated method names, so the
 mapping layer reads as `getSecret`, `putSecret`, `rollbackSecret`.
 
 ### Concurrency
@@ -393,7 +393,7 @@ protocol. Tests use those fakes rather than mocking frameworks.
 
 The contract test is the important one. Code generation guarantees the client
 matches the description; it cannot guarantee the description matches what the
-server emits. The fixtures produced in sub-project 1 close that gap.
+server emits. The fixtures produced in sub-project 2 close that gap.
 
 ## Build, signing and distribution
 
@@ -402,7 +402,7 @@ server emits. The fixtures produced in sub-project 1 close that gap.
 Per-target `openapi-generator-config.yaml` files configure the SwiftPM plugin
 against the symlinked documents. Generation is a build step, so a stale client
 is not representable. CI additionally asserts the documents are unchanged
-relative to `task openapi` output, which is the same gate sub-project 1
+relative to `task openapi` output, which is the same gate sub-project 2
 installs.
 
 ### Fastlane
