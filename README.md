@@ -300,6 +300,21 @@ docker build -t boveda .
 ([`Dockerfile.goreleaser`](Dockerfile.goreleaser) is the runtime-only variant GoReleaser uses for
 releases; it copies the already cross-compiled binaries and is not meant for `docker build`.)
 
+### Full-stack Local Demo (LocalStack S3 + Caddy + Token Broker)
+
+To see every moving part working together locally with zero cloud credentials — LocalStack S3
+(with Bucket Versioning), split-listener `boveda`, Caddy fronting only the Workload Listener,
+a seeded vault, `boveda agent` rotating tokens to a shared sink, and an unprivileged workload
+consuming secrets via `BOVEDA_TOKEN_FILE`:
+
+```sh
+docker compose -f docker-compose.demo.yaml up --build
+```
+
+See [`demo/compose/README.md`](demo/compose/README.md) for commands to launch `boveda tui`,
+inspect encrypted S3 envelopes and `.jsonl.zst` audit archives directly in LocalStack, and test
+cold-restart durability.
+
 ## CLI Reference
 
 | Command | Purpose |
@@ -428,11 +443,14 @@ ready.
 Requires Go 1.26+, [Task](https://taskfile.dev), and golangci-lint v2.
 
 ```sh
-task ci          # format check, tidy, license headers, vet, lint, race tests, CGO_ENABLED=0 build
-task build       # static CGO_ENABLED=0 build
-task test        # full test suite, uncached
-task test:race   # race detector
-task format      # gofmt + go mod tidy
+task ci               # format check, tidy, license headers, vet, lint, race tests, CGO_ENABLED=0 build
+task build            # static CGO_ENABLED=0 build
+task test             # full unit test suite, uncached
+task test:race        # unit tests with race detector
+task test:integration # LocalStack S3 integration tests (requires Docker or BOVEDA_TEST_S3_ENDPOINT)
+task demo:up          # start the integrated LocalStack S3 + Boveda + Caddy + Agent demo stack
+task demo:down        # stop the demo stack and remove volumes
+task format           # gofmt + go mod tidy
 ```
 
 Contributions follow [AGENTS.md](AGENTS.md): tabs, MixedCaps, no uncommon abbreviations, documented

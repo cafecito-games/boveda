@@ -1,0 +1,14 @@
+# Demo `boveda agent` token-broker configuration.
+# Authenticates through Caddy to the Workload Listener and writes a rotating
+# short-lived bearer token atomically to /run/boveda/demo-token.
+
+url: "http://caddy:8080"
+client_id_file: "/creds/demo-agent.client-id"
+client_secret_file: "/creds/demo-agent.client-secret"
+sink_path: "/run/boveda/demo-token"
+sink_mode: 0640
+renew_ratio: 0.7
+retry_interval: 2s
+request_timeout: 10s
+log_level: "info"
+log_format: "text"
