@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option B — Context switcher</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 18px 18px 10px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; gap: 8px; align-items: center">
+      <button type="button" style="display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 11px; border: 1px solid rgba(255,255,255,0.10); border-radius: 999px; background: rgba(255,255,255,0.07); color: #f8fafc; font: 600 13px -apple-system, system-ui, sans-serif">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: #34d399"></span>
+        boveda-prod
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <button type="button" style="display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 11px; border: 1px solid rgba(56,189,248,0.35); border-radius: 999px; background: rgba(56,189,248,0.14); color: {{accent}}; font: 600 13px -apple-system, system-ui, sans-serif">
+        production
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <div style="flex-grow: 1"></div>
+      <button type="button" aria-label="Add secret" style="width: 34px; height: 34px; border: none; border-radius: 50%; background: rgba(56,189,248,0.16); color: #38bdf8; font: 400 22px -apple-system, system-ui, sans-serif; line-height: 1">+</button>
+    </div>
+
+    <h1 style="margin: 0; font-size: 32px; letter-spacing: -0.6px; font-weight: 700">Secrets</h1>
+
+    <label style="display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: 11px; background: rgba(255,255,255,0.07)">
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="#94a3b8" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span style="color: #94a3b8; font-size: 15px">Search this environment</span>
+    </label>
+
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #94a3b8">
+      <span>/</span>
+      <span style="color: #e2e8f0; font-weight: 600">database</span>
+      <div style="flex-grow: 1"></div>
+      <span>4 secrets &middot; 1 folder</span>
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 0 18px">
+    <div style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b; padding: 6px 2px 8px">FOLDERS</div>
+    <div style="display: flex; align-items: center; gap: 11px; min-height: 48px; padding: 0 12px; border-radius: 12px; background: rgba(255,255,255,0.05)">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3l1.5 2h6a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5Z" fill="none" stroke="#38bdf8" stroke-width="1.5"/></svg>
+      <span style="font-size: 15px; font-weight: 600">replicas</span>
+      <div style="flex-grow: 1"></div>
+      <span style="font-size: 13px; color: #64748b">3</span>
+      <svg width="8" height="13" viewBox="0 0 8 13" aria-hidden="true"><path d="M1.5 1.5 6 6.5 1.5 11.5" fill="none" stroke="#475569" stroke-width="1.7" stroke-linecap="round"/></svg>
+    </div>
+
+    <div style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b; padding: 16px 2px 8px">SECRETS</div>
+    <div style="display: flex; flex-direction: column; gap: 6px">
+
+      <sc-for list="{{secrets}}" as="row" hint-placeholder-count="4">
+        <div style="display: flex; align-items: center; gap: 11px; min-height: 60px; padding: 0 12px; border-radius: 12px; background: rgba(255,255,255,0.05)">
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2" fill="none" stroke="#94a3b8" stroke-width="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9" fill="none" stroke="#94a3b8" stroke-width="1.5"/></svg>
+          <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0">
+            <span style="font-size: 15px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace">{{row.name}}</span>
+            <span style="font-size: 12px; color: #94a3b8">{{row.meta}}</span>
+          </div>
+          <div style="flex-grow: 1"></div>
+          <span style="font-size: 13px; color: #64748b; letter-spacing: 1.5px">&bull;&bull;&bull;&bull;&bull;&bull;</span>
+          <button type="button" aria-label="Copy value" style="width: 30px; height: 30px; border: none; border-radius: 8px; background: rgba(255,255,255,0.07); display: flex; align-items: center; justify-content: center">
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1.6" fill="none" stroke="#38bdf8" stroke-width="1.5"/><path d="M11 5V3.6A1.6 1.6 0 0 0 9.4 2H4.6A1.6 1.6 0 0 0 3 3.6v6" fill="none" stroke="#38bdf8" stroke-width="1.5"/></svg>
+          </button>
+        </div>
+      </sc-for>
+
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: flex-start; border-top: 1px solid rgba(255,255,255,0.09); background: rgba(22,32,47,0.92); padding: 9px 4px 24px">
+    <sc-for list="{{tabs}}" as="tab" hint-placeholder-count="4">
+      <div style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; gap: 4px">
+        <div style="width: 22px; height: 22px; border-radius: 6px; border: 1.7px solid {{tab.tint}}"></div>
+        <span style="font-size: 10px; font-weight: 600; color: {{tab.tint}}">{{tab.label}}</span>
+      </div>
+    </sc-for>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#38bdf8';
+    return {
+      accent,
+      secrets: [
+        { name: 'DATABASE_URL', meta: 'v3 · utf8 · updated 2d ago' },
+        { name: 'DB_PASSWORD', meta: 'v7 · utf8 · updated 6h ago' },
+        { name: 'PGBOUNCER_AUTH', meta: 'v1 · utf8 · updated 3w ago' },
+        { name: 'READ_REPLICA_CA', meta: 'v2 · base64 · updated 1mo ago' }
+      ],
+      tabs: [
+        { label: 'Browse', tint: accent },
+        { label: 'Admin', tint: '#64748b' },
+        { label: 'Activity', tint: '#64748b' },
+        { label: 'Settings', tint: '#64748b' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

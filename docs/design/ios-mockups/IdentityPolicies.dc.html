@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>This device</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 10px">
+    <a href="SettingsHome.dc.html" style="display: flex; align-items: center; gap: 4px; font: 600 15px -apple-system, system-ui, sans-serif; color: {{accent}}; text-decoration: none">
+      <svg width="9" height="15" viewBox="0 0 9 15" aria-hidden="true"><path d="M7 1.5 2 7.5 7 13.5" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"/></svg>
+      Settings
+    </a>
+    <h1 style="margin: 0; font-size: 28px; letter-spacing: -0.5px; font-weight: 700">This device</h1>
+    <span style="font-size: 12px; color: #64748b">Live from <span style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace">/v1/auth/whoami</span></span>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 4px 18px 0; display: flex; flex-direction: column; gap: 13px">
+
+    <div style="border-radius: 13px; background: rgba(255,255,255,0.04); overflow: hidden">
+      <sc-for list="{{identity}}" as="row" hint-placeholder-count="5">
+        <div style="display: flex; align-items: baseline; gap: 10px; padding: 10px 13px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+          <span style="font-size: 12px; color: #94a3b8; width: 88px; flex-shrink: 0">{{row.label}}</span>
+          <span style="font-size: 12px; font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; overflow-wrap: anywhere">{{row.value}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="padding: 13px 14px; border-radius: 13px; background: rgba(56,189,248,0.07); border: 1px solid rgba(56,189,248,0.24); display: flex; flex-direction: column; gap: 9px">
+      <div style="display: flex; align-items: center">
+        <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: {{accent}}">ACCESS TOKEN</span>
+        <div style="flex-grow: 1"></div>
+        <span style="font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1">expires in 12m</span>
+      </div>
+      <div style="height: 6px; border-radius: 3px; background: rgba(255,255,255,0.1); overflow: hidden">
+        <div style="width: 78%; height: 6px; border-radius: 3px; background: {{accent}}"></div>
+      </div>
+      <span style="font-size: 11px; line-height: 16px; color: #94a3b8">Renewed automatically until the 8-hour ceiling, then re-issued from the Keychain credential.</span>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <span style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b">EFFECTIVE POLICIES</span>
+      <sc-for list="{{policies}}" as="rule" hint-placeholder-count="3">
+        <div style="padding: 11px 13px; border-radius: 12px; background: rgba(255,255,255,0.04); border-left: 2px solid {{rule.tint}}; display: flex; flex-direction: column; gap: 5px">
+          <div style="display: flex; align-items: center; gap: 7px">
+            <span style="font: 700 10px -apple-system, system-ui, sans-serif; letter-spacing: 0.6px; padding: 2px 6px; border-radius: 5px; background: {{rule.chipBackground}}; color: {{rule.tint}}">{{rule.effect}}</span>
+            <span style="font-size: 12px; color: #cbd5e1">{{rule.actions}}</span>
+          </div>
+          <span style="font-size: 11px; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{rule.scope}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+  </div>
+
+  <div style="padding: 12px 18px 30px">
+    <a href="DangerConfirm.dc.html" style="display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 13px; background: rgba(251,113,133,0.12); border: 1px solid rgba(251,113,133,0.26); color: #fb7185; font: 600 15px -apple-system, system-ui, sans-serif; text-decoration: none">Revoke this device</a>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      accent: this.props.accent ?? '#38bdf8',
+      identity: [
+        { label: 'Identity', value: 'boveda-ios-christians-iphone' },
+        { label: 'Auth type', value: 'universal' },
+        { label: 'Admin', value: 'false' },
+        { label: 'Network scope', value: 'any' },
+        { label: 'Listener', value: 'workload' }
+      ],
+      policies: [
+        {
+          effect: 'ALLOW',
+          tint: '#34d399',
+          chipBackground: 'rgba(52,211,153,0.16)',
+          actions: 'list, read, write, delete',
+          scope: 'boveda-prod, cafecito-web / * / **'
+        },
+        {
+          effect: 'ALLOW',
+          tint: '#34d399',
+          chipBackground: 'rgba(52,211,153,0.16)',
+          actions: 'admin',
+          scope: '* / * / **'
+        },
+        {
+          effect: 'DENY',
+          tint: '#fb7185',
+          chipBackground: 'rgba(251,113,133,0.16)',
+          actions: 'write, delete',
+          scope: '* / production / /billing/**'
+        }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

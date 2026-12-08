@@ -16,6 +16,13 @@ projects, environments, identities and audit.
 Minimum deployment target iOS 27. Swift 6.2 with strict concurrency. Swift
 Testing for unit tests. Distribution through TestFlight via Fastlane.
 
+## Mockups
+
+Every screen in this document is mocked up in `docs/design/ios-mockups/`, one
+artboard per screen, with a README mapping files to screens and listing the
+design tokens. Those files are the design's source of truth; this document
+describes behaviour and architecture.
+
 ## Decisions
 
 Each of these was settled during design; the rationale is recorded because the

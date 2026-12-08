@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Activity</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1220; color: #f8fafc; font-family: -apple-system, system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="padding: 18px 18px 10px; display: flex; flex-direction: column; gap: 11px">
+    <div style="display: flex; align-items: center">
+      <h1 style="margin: 0; font-size: 32px; letter-spacing: -0.6px; font-weight: 700">Activity</h1>
+      <div style="flex-grow: 1"></div>
+      <button type="button" aria-label="Filter events" style="display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 11px; border: 1px solid rgba(56,189,248,0.35); border-radius: 999px; background: rgba(56,189,248,0.13); color: {{accent}}; font: 600 12px -apple-system, system-ui, sans-serif">
+        <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 3h11M3.5 7h7M5.5 11h3" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/></svg>
+        2 filters
+      </button>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 6px">
+      <sc-for list="{{filters}}" as="filter" hint-placeholder-count="2">
+        <span style="display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,0.07); font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1">
+          {{filter}}
+          <span aria-hidden="true" style="color: #64748b">&times;</span>
+        </span>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 2px 18px 0">
+    <sc-for list="{{days}}" as="day" hint-placeholder-count="2">
+      <div style="margin-bottom: 12px">
+        <div style="font: 600 11px -apple-system, system-ui, sans-serif; letter-spacing: 0.8px; color: #64748b; padding: 6px 2px 8px">{{day.label}}</div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <sc-for list="{{day.events}}" as="event" hint-placeholder-count="4">
+            <a href="AuditDetail.dc.html" style="display: flex; align-items: center; gap: 11px; min-height: 58px; padding: 0 12px; border-radius: 12px; background: rgba(255,255,255,0.05); text-decoration: none; color: inherit">
+              <span style="font: 700 9px -apple-system, system-ui, sans-serif; letter-spacing: 0.5px; padding: 3px 7px; border-radius: 6px; background: {{event.chipBackground}}; color: {{event.chipTint}}; flex-shrink: 0; width: 46px; text-align: center">{{event.action}}</span>
+              <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0">
+                <span style="font-size: 13px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere">{{event.resource}}</span>
+                <span style="font-size: 11px; color: #94a3b8">{{event.actor}}</span>
+              </div>
+              <div style="flex-grow: 1"></div>
+              <span style="font-size: 11px; color: #64748b; flex-shrink: 0">{{event.time}}</span>
+            </a>
+          </sc-for>
+        </div>
+      </div>
+    </sc-for>
+
+    <div style="padding: 11px 13px; border-radius: 12px; background: rgba(255,255,255,0.03); display: flex; gap: 9px; align-items: flex-start">
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style="flex-shrink: 0; margin-top: 1px"><circle cx="8" cy="8" r="6.2" fill="none" stroke="#64748b" stroke-width="1.4"/><path d="M8 7.2v4" stroke="#64748b" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="5" r="0.8" fill="#64748b"/></svg>
+      <span style="font-size: 11px; line-height: 16px; color: #64748b">Events are sanitized server-side. No secret value ever appears in the audit log.</span>
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: flex-start; border-top: 1px solid rgba(255,255,255,0.09); background: rgba(22,32,47,0.92); padding: 9px 4px 24px">
+    <sc-for list="{{tabs}}" as="tab" hint-placeholder-count="4">
+      <div style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; gap: 4px">
+        <div style="width: 22px; height: 22px; border-radius: 6px; border: 1.7px solid {{tab.tint}}"></div>
+        <span style="font-size: 10px; font-weight: 600; color: {{tab.tint}}">{{tab.label}}</span>
+      </div>
+    </sc-for>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#a78bfa","#fbbf24"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#38bdf8';
+    const read = { chipBackground: 'rgba(56,189,248,0.15)', chipTint: '#38bdf8' };
+    const write = { chipBackground: 'rgba(52,211,153,0.16)', chipTint: '#34d399' };
+    const remove = { chipBackground: 'rgba(251,113,133,0.16)', chipTint: '#fb7185' };
+    const auth = { chipBackground: 'rgba(167,139,250,0.16)', chipTint: '#a78bfa' };
+    return {
+      accent,
+      filters: ['project: boveda-prod', 'env: production'],
+      days: [
+        {
+          label: 'TODAY',
+          events: [
+            { action: 'READ', resource: '/database/DATABASE_URL', actor: 'boveda-ios-christians-iphone', time: '2m', ...read },
+            { action: 'WRITE', resource: '/database/DB_PASSWORD', actor: 'ci-deploy', time: '6h', ...write },
+            { action: 'LOGIN', resource: 'universal', actor: 'christian-laptop', time: '7h', ...auth }
+          ]
+        },
+        {
+          label: 'YESTERDAY',
+          events: [
+            { action: 'DELETE', resource: '/legacy/OLD_API_KEY', actor: 'christian-laptop', time: '14:22', ...remove },
+            { action: 'WRITE', resource: '/billing/STRIPE_WEBHOOK_SECRET', actor: 'ci-deploy', time: '09:41', ...write },
+            { action: 'READ', resource: '/database/PGBOUNCER_AUTH', actor: 'uzir-game-server', time: '04:03', ...read }
+          ]
+        }
+      ],
+      tabs: [
+        { label: 'Browse', tint: '#64748b' },
+        { label: 'Admin', tint: '#64748b' },
+        { label: 'Activity', tint: accent },
+        { label: 'Settings', tint: '#64748b' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

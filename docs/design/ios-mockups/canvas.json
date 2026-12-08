@@ -1,0 +1,113 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-08T00:00:00Z" },
+  "title": "Boveda iOS — Navigation Mockups",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Welcome.dc.html": { "x": 0, "y": 0, "w": 390, "h": 844, "title": "Welcome" },
+    "ScanCode.dc.html": { "x": 470, "y": 0, "w": 390, "h": 844, "title": "Scan enrollment code" },
+    "ConfirmEnroll.dc.html": { "x": 940, "y": 0, "w": 390, "h": 844, "title": "Confirm enrollment" },
+
+    "Main.dc.html": { "x": 0, "y": 1200, "w": 390, "h": 844, "title": "Browse" },
+    "ContextSwitcher.dc.html": { "x": 470, "y": 1200, "w": 390, "h": 844, "title": "Context switcher" },
+    "SearchResults.dc.html": { "x": 940, "y": 1200, "w": 390, "h": 844, "title": "Search" },
+    "SecretMasked.dc.html": { "x": 1410, "y": 1200, "w": 390, "h": 844, "title": "Secret detail — masked" },
+    "SecretRevealed.dc.html": { "x": 1880, "y": 1200, "w": 390, "h": 844, "title": "Secret detail — revealed" },
+    "SecretEditor.dc.html": { "x": 2350, "y": 1200, "w": 390, "h": 844, "title": "Secret editor" },
+    "VersionHistory.dc.html": { "x": 2820, "y": 1200, "w": 390, "h": 844, "title": "Version history" },
+
+    "WriteConflict.dc.html": { "x": 0, "y": 2400, "w": 390, "h": 844, "title": "Write conflict (409)" },
+    "PolicyDenied.dc.html": { "x": 470, "y": 2400, "w": 390, "h": 844, "title": "Policy denied (403)" },
+    "OfflineReadOnly.dc.html": { "x": 940, "y": 2400, "w": 390, "h": 844, "title": "Offline — read only" },
+    "DangerConfirm.dc.html": { "x": 1410, "y": 2400, "w": 390, "h": 844, "title": "Destructive confirm" },
+
+    "AdminHome.dc.html": { "x": 0, "y": 3600, "w": 390, "h": 844, "title": "Admin" },
+    "ProjectsList.dc.html": { "x": 470, "y": 3600, "w": 390, "h": 844, "title": "Projects" },
+    "ProjectDetail.dc.html": { "x": 940, "y": 3600, "w": 390, "h": 844, "title": "Project detail" },
+    "IdentitiesList.dc.html": { "x": 1410, "y": 3600, "w": 390, "h": 844, "title": "Identities" },
+    "IdentityDetail.dc.html": { "x": 1880, "y": 3600, "w": 390, "h": 844, "title": "Identity detail" },
+    "ClientSecretReveal.dc.html": { "x": 2350, "y": 3600, "w": 390, "h": 844, "title": "Client secret — shown once" },
+    "PolicyCheck.dc.html": { "x": 2820, "y": 3600, "w": 390, "h": 844, "title": "Policy check" },
+
+    "ActivityList.dc.html": { "x": 0, "y": 4800, "w": 390, "h": 844, "title": "Activity" },
+    "AuditDetail.dc.html": { "x": 470, "y": 4800, "w": 390, "h": 844, "title": "Audit event" },
+    "SettingsHome.dc.html": { "x": 940, "y": 4800, "w": 390, "h": 844, "title": "Settings" },
+    "IdentityPolicies.dc.html": { "x": 1410, "y": 4800, "w": 390, "h": 844, "title": "This device" },
+
+    "IPadBrowse.dc.html": { "x": 0, "y": 6000, "w": 1194, "h": 834, "title": "iPad — split view" }
+  },
+  "order": [
+    "Welcome.dc.html",
+    "ScanCode.dc.html",
+    "ConfirmEnroll.dc.html",
+    "Main.dc.html",
+    "ContextSwitcher.dc.html",
+    "SearchResults.dc.html",
+    "SecretMasked.dc.html",
+    "SecretRevealed.dc.html",
+    "SecretEditor.dc.html",
+    "VersionHistory.dc.html",
+    "WriteConflict.dc.html",
+    "PolicyDenied.dc.html",
+    "OfflineReadOnly.dc.html",
+    "DangerConfirm.dc.html",
+    "AdminHome.dc.html",
+    "ProjectsList.dc.html",
+    "ProjectDetail.dc.html",
+    "IdentitiesList.dc.html",
+    "IdentityDetail.dc.html",
+    "ClientSecretReveal.dc.html",
+    "PolicyCheck.dc.html",
+    "ActivityList.dc.html",
+    "AuditDetail.dc.html",
+    "SettingsHome.dc.html",
+    "IdentityPolicies.dc.html",
+    "IPadBrowse.dc.html"
+  ],
+  "notes": {
+    "row1": {
+      "x": 0,
+      "y": -300,
+      "text": "1 · Enrollment — QR provisioning, one time",
+      "kind": "title1",
+      "maxW": 1330
+    },
+    "row2": {
+      "x": 0,
+      "y": 900,
+      "text": "2 · Browse & secrets — the everyday path",
+      "kind": "title1",
+      "maxW": 3210
+    },
+    "row3": {
+      "x": 0,
+      "y": 2100,
+      "text": "3 · Edge states — the cases that decide the data layer",
+      "kind": "title1",
+      "maxW": 1800
+    },
+    "row4": {
+      "x": 0,
+      "y": 3300,
+      "text": "4 · Admin — full parity minus rekey and restore",
+      "kind": "title1",
+      "maxW": 3210
+    },
+    "row5": {
+      "x": 0,
+      "y": 4500,
+      "text": "5 · Activity & settings",
+      "kind": "title1",
+      "maxW": 1800
+    },
+    "row6": {
+      "x": 0,
+      "y": 5700,
+      "text": "6 · iPad adaptation",
+      "kind": "title1",
+      "maxW": 1194
+    }
+  },
+  "designSystems": []
+}
