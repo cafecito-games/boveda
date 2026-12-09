@@ -54,19 +54,19 @@ type profileStore struct {
 	Profiles       map[string]clientProfile `json:"profiles"`
 }
 
-func profileStorePath() (string, error) {
+func userConfigPath(filename string) (string, error) {
 	if xdgConfigHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgConfigHome != "" {
-		return filepath.Join(xdgConfigHome, "boveda", "profiles.json"), nil
+		return filepath.Join(xdgConfigHome, "boveda", filename), nil
 	}
 	homeDirectory, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user home directory: %w", err)
 	}
-	return filepath.Join(homeDirectory, ".config", "boveda", "profiles.json"), nil
+	return filepath.Join(homeDirectory, ".config", "boveda", filename), nil
 }
 
 func loadProfileStore() (profileStore, error) {
-	storePath, err := profileStorePath()
+	storePath, err := userConfigPath("profiles.json")
 	if err != nil {
 		return profileStore{Profiles: make(map[string]clientProfile)}, err
 	}
@@ -89,7 +89,7 @@ func loadProfileStore() (profileStore, error) {
 }
 
 func saveProfileStore(store profileStore) error {
-	storePath, err := profileStorePath()
+	storePath, err := userConfigPath("profiles.json")
 	if err != nil {
 		return err
 	}

@@ -192,8 +192,7 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.BoolVar(&recursive, "recursive", false, "Include secrets from nested subfolders")
 	flags.StringVar(&format, "format", "dotenv", "Export format (dotenv, json, ini, shell)")

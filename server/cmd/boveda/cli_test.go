@@ -780,3 +780,58 @@ func TestExitCodes(t *testing.T) {
 	code, _, _ = harness.run("", "--url", harness.workloadURL, "--token", harness.bootstrapToken, "admin", "status")
 	assert.Equal(t, exitCodeNotFound, code)
 }
+
+func TestCLIProfileScopeDefaults(t *testing.T) {
+	harness := newTestHarness(t)
+	harness.mustAdmin("", "project", "create", "example", "--env", "dev,staging")
+	for _, profile := range []string{"work", "other"} {
+		code, _, stderr := harness.run("", "auth", "profile", "set", profile,
+			"--url", harness.adminURL, "--token", harness.bootstrapToken)
+		require.Equal(t, exitCodeOK, code, "%s", stderr)
+	}
+	code, _, stderr := harness.run("", "auth", "profile", "use", "work")
+	require.Equal(t, exitCodeOK, code, "%s", stderr)
+
+	configPath, err := userConfigPath("config.yaml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, []byte("profiles:\n  work:\n    project: example\n    env: dev\n  other:\n    project: example\n    env: staging\n"), 0o600))
+
+	for _, test := range []struct {
+		name       string
+		envProfile string
+		flags      []string
+		want       string
+	}{
+		{name: "saved default", want: "dev"},
+		{name: "environment-selected profile", envProfile: "other", want: "staging"},
+		{name: "explicit profile wins", envProfile: "other", flags: []string{"--profile", "work"}, want: "dev"},
+		{name: "explicit environment wins", flags: []string{"--env", "staging"}, want: "staging"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(envBovedaProfile, test.envProfile)
+			args := append([]string{"secret", "set", "FROM_CONFIG", "--stdin", "--json"}, test.flags...)
+			code, stdout, stderr := harness.run("value", args...)
+			require.Equal(t, exitCodeOK, code, "%s", stderr)
+			var result struct {
+				Project     string `json:"project"`
+				Environment string `json:"environment"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			assert.Equal(t, "example", result.Project)
+			assert.Equal(t, test.want, result.Environment)
+		})
+	}
+
+	code, _, stderr = harness.run("", "secret", "list", "--env=")
+	require.Equal(t, exitCodeUsage, code)
+	assert.Contains(t, stderr, "--project and --env are required")
+
+	require.NoError(t, os.WriteFile(configPath, []byte("profiles:\n  work:\n    environment: dev\n"), 0o600))
+	code, _, stderr = harness.run("", "secret", "list")
+	require.Equal(t, exitCodeUsage, code)
+	assert.Contains(t, stderr, "config.yaml")
+	assert.Contains(t, stderr, "field environment not found")
+
+	code, _, stderr = harness.run("", "secret", "list", "--project", "example", "--env", "dev")
+	require.Equal(t, exitCodeOK, code, "%s", stderr)
+}
