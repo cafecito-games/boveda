@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  issues: write
 
 concurrency:
   group: ios-signing-canary
@@ -22,8 +20,16 @@ jobs:
     name: Verify iOS signing and Release archive
     runs-on: macos-26
     timeout-minutes: 25
+    permissions:
+      contents: read
+      # Minting an Apple App Store Connect token and filing a canary failure issue
+      # are this job's work, so the scopes stay on the job rather than the workflow.
+      id-token: write
+      issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Select Xcode for App Store SDK floor
         run: |

@@ -34,7 +34,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: ios-testflight
@@ -45,9 +44,14 @@ jobs:
     name: Build and upload to internal TestFlight
     runs-on: macos-26
     timeout-minutes: 25
+    permissions:
+      contents: read
+      # Needed only to mint the App Store Connect upload token.
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref || github.ref }}
 
       - name: Resolve version metadata
@@ -398,7 +402,7 @@ jobs:
 
       - name: Upload dSYMs artifact
         if: success()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: boveda-ios-dsyms-${{ steps.version.outputs.version }}-${{ steps.version.outputs.commit_sha }}
           path: ios/.build/fastlane/*.dSYM.zip

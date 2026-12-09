@@ -570,9 +570,9 @@ func TestUnsafeSecretNamesAreNotInjectedAsEnvironmentKeys(t *testing.T) {
 
 	harness.mustAdmin("", "project", "create", "envsafety", "--env", "dev", "--json")
 	for name, value := range map[string]string{
-		"LD_PRELOAD":   "/tmp/evil.so",
-		"SAFE_TOKEN":   "ok",
-		"SPLIT=SECOND": "injected",
+		"LD_PRELOAD":     "/tmp/evil.so",
+		"SAFE_TOKEN":     "ok",
+		"SPLIT=SECOND":   "injected",
 		"BAD;echo pwned": "injected",
 	} {
 		harness.mustAdmin("", "secret", "set",

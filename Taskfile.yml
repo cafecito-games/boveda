@@ -95,6 +95,12 @@ tasks:
     cmds:
       - task: server:check:release-order
 
+  workflows:check:
+    desc: Verify GitHub Actions workflows pin actions by SHA and scope write permissions per job
+    dir: server
+    cmds:
+      - go run ./cmd/workflowcheck -dir ../.github/workflows
+
   vulncheck:
     desc: Scan all Go modules for known vulnerabilities, including the standard library
     cmds:
@@ -122,6 +128,7 @@ tasks:
       - task: vet
       - task: lint
       - task: openapi:check
+      - task: workflows:check
       - task: vulncheck
       - task: test:race
       - task: build
