@@ -352,7 +352,7 @@ cold-restart durability.
 | `serve` | Run the split Workload (`:8443`) and Admin (`:8444`) HTTP servers |
 | `tui` | Launch the 4-view interactive Bubble Tea TUI |
 | `agent` | Run the local rotating token-broker daemon writing atomic tmpfs sinks |
-| `auth` | `login`, `whoami`, `revoke`, and `profile set\|list\|use\|remove` |
+| `auth` | `login`, `enroll`, `whoami`, `revoke`, and `profile set\|list\|use\|remove` |
 | `project`, `env`, `folder` | Manage projects, environments, and nested folders |
 | `secret` | `list` (metadata-only by default), `get`, `set`, `delete`, `versions`, `rollback` |
 | `identity` | CRUD, `apply -f`, `create-github-oidc`, `secret`, `oidc set\|test`, `policy set\|check`, `snippet`, `revoke-tokens` |
@@ -446,6 +446,66 @@ npx skills add cafecito-games/boveda --skill setup-boveda    # just the server i
 | --- | --- |
 | [`boveda`](skills/boveda) | Manage secrets, folders, projects, and machine identities safely, interactively guide GitHub OIDC and policy setup, inject secrets via `boveda run`, and migrate from Infisical. |
 | [`setup-boveda`](skills/setup-boveda) | Install and stand up a Boveda server: pick an install route, generate the Master Key (KEK) and bootstrap token, configure S3/local storage + Caddy TLS + Tailscale Admin Listener, run under `systemd`/`launchd`/Docker, and verify split-listener isolation end to end. |
+
+### Connect a machine to an existing server
+
+#### Admin provisioning
+
+Use an authenticated admin profile on a machine that can reach the private Admin Listener.
+Choose a unique identity ID per machine and identify the project, environment, path, and
+actions it needs. The example grants only listing and reading under `/deploy` in
+`app/dev`. Each `--allow` takes `<project>:<env>:<path>=<actions>` and can be repeated.
+
+Set `ADMIN_URL` to the private Admin Listener URL used by the operator. Set
+`ENROLLMENT_URL` to the private Admin Listener URL as reachable from the target machine.
+Use the same URL when both machines reach the server the same way. For a machine
+that can only reach the public Workload Listener, use that HTTPS URL for enrollment
+and explicitly set `--network any` when issuing its scoped identity.
+
+```sh
+(umask 077; set -C
+ boveda --profile operator --url "$ADMIN_URL" identity provision workstation \
+   --id workstation --network private_only --public-url "$ENROLLMENT_URL" \
+   --allow 'app:dev:/deploy/**=list,read' --secret-ttl 30d --json > workstation.enrollment.json)
+```
+
+Replace `operator` with your admin profile name. Provisioning creates a Universal Auth
+identity and its client credential in one command. Choose `--secret-ttl` for how long
+the machine should be able to authenticate before credential rotation. This expiration
+applies to the installed credential as well as the copy in the enrollment file.
+
+Before distributing the file, check the policy with a representative path and listener.
+Expect the read to be allowed and the write to be denied.
+
+```sh
+boveda --profile operator --url "$ADMIN_URL" identity policy check workstation \
+  --project app --env dev --path /deploy/config --action read --listener admin --json
+boveda --profile operator --url "$ADMIN_URL" identity policy check workstation \
+  --project app --env dev --path /deploy/config --action write --listener admin --json
+```
+
+Transfer the enrollment file through a secure channel. It contains the client secret.
+Remove your transfer copy after the target machine verifies enrollment.
+
+#### Target machine enrollment
+
+Give your coding agent this prompt, substituting the local file path and, if you
+changed it, the enrolled identity ID:
+
+> Connect this machine to our existing Boveda server. If Boveda is missing or its CLI lacks
+> `auth enroll`, install a release for this OS and architecture using the installation
+> instructions in the Boveda README. Use the enrollment file at
+> `/path/to/workstation.enrollment.json` without displaying its contents. Run
+> `boveda auth enroll --from-file /path/to/workstation.enrollment.json --default --json`
+> and verify the connection with `boveda --profile workstation auth whoami --json`.
+> Report the connected identity and listener. If the private endpoint is unreachable,
+> report the network error so I can restore access.
+
+Run the commands with any conflicting `BOVEDA_*` connection overrides unset.
+Enrollment uses the identity ID as the profile name unless you pass `--name`.
+It verifies the identity before saving a mode-`0600` profile with the client credential.
+The first profile becomes the default automatically. Use `--default` to switch an
+existing default. After verification, remove the transferred enrollment file.
 
 ### Let an agent set it up for you
 

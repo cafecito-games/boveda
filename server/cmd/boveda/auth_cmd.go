@@ -28,6 +28,7 @@ func (app *cliApp) newAuthCommand() *cobra.Command {
 
 	authCmd.AddCommand(
 		app.newAuthLoginCommand(),
+		app.newAuthEnrollCommand(),
 		app.newAuthWhoAmICommand(),
 		app.newAuthRevokeCommand(),
 		app.newAuthProfileCommand(),

@@ -7,6 +7,27 @@ description: Manage secrets, folders, projects, environments, machine identities
 
 Use `boveda` to manage encrypted secrets, projects, folders, machine identities, OIDC trust policies, and audit logs on a self-hosted Boveda server without exposing raw secret values in chat, terminal logs, or committed files.
 
+## Connect a new machine to an existing server
+
+If a user asks to connect this machine and supplies an enrollment file, install the CLI
+for the host OS and architecture using the repository README if needed. The file is
+issued by an authenticated operator using `boveda identity provision --json` and contains
+a client secret. Pass its path directly to the CLI without opening it in chat or printing
+it in the terminal.
+
+```sh
+boveda auth enroll --from-file "$ENROLLMENT_FILE" --json
+boveda --profile "$ENROLLED_PROFILE" auth whoami --json
+```
+
+Use the profile name returned by enrollment for `ENROLLED_PROFILE`. Clear conflicting
+`BOVEDA_*` connection overrides for the verification command. Pass `--default` to enroll
+when the user wants this profile to become the default. Report the verified identity
+and listener. If no enrollment file is available, ask the operator for one using a secure
+transfer. A `private_only` enrollment needs the reachable private Admin Listener URL in
+the file. For the operator workflow, follow the repository README’s **Admin provisioning**
+section to choose the policy scope, verify it, and deliver the enrollment file.
+
 ## Orient first
 
 Inspect the installed binary and active caller identity before mutating anything:
