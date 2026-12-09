@@ -27,7 +27,7 @@ Exit codes: `0` success, `1` runtime/API failure, `2` usage/flag error, `3` auth
 | `boveda init` | local | Generate 256-bit Master Key (KEK), starter `boveda.yaml`, and initial bootstrap admin token |
 | `boveda serve --config <yaml>` | local | Start split Workload (`:8443`) + Admin (`:8444`) server with graceful drain and audit flush |
 | `boveda tui` | Admin / Workload | Interactive 4-view Bubble Tea TUI (Explorer, Identities & Policies, Audit Log, Status & S3) — interactive human terminals only |
-| `boveda agent --config <yaml>` | Workload / Admin | Local token-broker daemon renewing short-lived tokens into an atomic tmpfs sink file |
+| `boveda agent --config <yaml>` | Workload / Admin | Local token-broker daemon renewing short-lived tokens into an atomic sink file (tmpfs on Linux; persistent disk or optional `hdiutil` RAM disk on macOS) |
 | `boveda auth login\|enroll\|whoami\|revoke` | Workload / Admin | Universal Auth / OIDC login, enrollment (`--session-only`), inspect caller identity/policies, revoke active token |
 | `boveda auth profile set\|list\|use\|remove` | local | Manage named client profiles (`--session-only`, broker sink, or credential-vault-backed secrets) |
 | `boveda auth vault [status\|set\|migrate]` | local | Inspect/configure local credential vault (`auto`, `keyring`, `file`) and migrate legacy plaintext credentials |

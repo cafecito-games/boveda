@@ -284,11 +284,21 @@ Store the returned `client_id` and `client_secret` in your password manager or l
 verify admin access with them (`BOVEDA_CLIENT_ID=... BOVEDA_CLIENT_SECRET=... boveda admin status --json`),
 then remove `BOVEDA_BOOTSTRAP_ADMIN_TOKEN` from `/etc/boveda/boveda.env` and restart Boveda.
 
-## 7. Optional: Local token broker (`boveda agent`) on Linux hosts
+## 7. Optional: Local token broker (`boveda agent`) on Linux and macOS hosts
 
-On shared or unattended Linux hosts, run `boveda agent` under a dedicated service user
-(`boveda-agent`) that owns the `0400` Universal Auth credentials and writes a rotating short-lived
-token atomically (`0640`) to a tmpfs sink readable by the consumer group.
+Run `boveda agent` to keep long-lived Universal Auth credentials isolated from operator and workload
+processes while writing a rotating short-lived token atomically (`0640`) to a local sink readable by
+the consumer group:
+
+- **Linux (`systemd`):** run under the dedicated `boveda-agent` system user (`boveda-agent@.service`)
+  with a tmpfs sink under `/run/boveda/` (`RuntimeDirectory=boveda`). Startup warns if `sink_path`
+  is outside `tmpfs`/`ramfs`.
+- **macOS (`launchd`):** install [`server/configs/launchd/games.cafecito.boveda-agent.plist`][launchd-agent]
+  under `/Library/LaunchDaemons/` (never `~/Library/LaunchAgents`) with `0400 root:wheel`
+  credentials under `0700 /etc/boveda/` and a dedicated reader group (`boveda-readers`) on
+  `/var/run/boveda/`. Because macOS has no `tmpfs`, `/var/run/boveda/` sits on persistent disk
+  unless backed by an optional `hdiutil` RAM disk; `boveda agent` reports the backing filesystem at
+  startup. See [`server/configs/launchd/README.md`][launchd-readme].
 
 Start from [`server/configs/agent.example.yaml`][agent]:
 
@@ -296,27 +306,31 @@ Start from [`server/configs/agent.example.yaml`][agent]:
 url: "https://boveda-admin.tailnet.ts.net"    # or https://boveda.example.com for network_scope: any
 client_id_file: "/etc/boveda/app.client-id"
 client_secret_file: "/etc/boveda/app.client-secret"
-sink_path: "/run/boveda/app-token"
+sink_path: "/run/boveda/app-token"            # macOS: "/var/run/boveda/app-token"
 sink_mode: 0640
 renew_ratio: 0.7
 retry_interval: 5s
 request_timeout: 15s
 ```
 
-Verify the broker configuration once before enabling the systemd unit:
+Verify the broker configuration once before enabling the service (inspect `sink_filesystem` and
+`sink_storage_class` in the JSON output):
 
 ```sh
 boveda agent --config /etc/boveda/agent-app.yaml --once --json
 ```
 
-Consumers then set `BOVEDA_TOKEN_FILE=/run/boveda/app-token` — or repoint an existing CLI profile
-with `boveda auth profile set <name> --token-file /run/boveda/app-token --json`, which clears any
-stored `client_id`/`client_secret` on that profile while preserving its `url` and default status —
-so they never see the long-lived client secret. Verify with `boveda auth profile list --json` that
+Consumers then set `BOVEDA_TOKEN_FILE=/run/boveda/app-token` (or `/var/run/boveda/app-token` on
+macOS) — or repoint an existing CLI profile with
+`boveda auth profile set <name> --token-file /run/boveda/app-token --json`, which clears any stored
+`client_id`/`client_secret` on that profile while preserving its `url` and default status — so they
+never see the long-lived client secret. Verify with `boveda auth profile list --json` that
 `has_client_secret` and `warnings` are absent. See [service.md](service.md) for the
-`boveda-agent@.service` systemd unit.
+`boveda-agent@.service` systemd unit and macOS `launchd` LaunchDaemon setup.
 
 [example]: https://github.com/cafecito-games/boveda/blob/main/server/configs/example.yaml
 [container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml
 [caddy]: https://github.com/cafecito-games/boveda/blob/main/server/configs/Caddyfile.example
 [agent]: https://github.com/cafecito-games/boveda/blob/main/server/configs/agent.example.yaml
+[launchd-agent]: https://github.com/cafecito-games/boveda/blob/main/server/configs/launchd/games.cafecito.boveda-agent.plist
+[launchd-readme]: https://github.com/cafecito-games/boveda/blob/main/server/configs/launchd/README.md

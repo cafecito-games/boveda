@@ -18,11 +18,15 @@ import (
 )
 
 type agentOnceResult struct {
-	SinkPath     string    `json:"sink_path"`
-	IdentityID   string    `json:"identity_id"`
-	IdentityName string    `json:"identity_name"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	MaxExpiresAt time.Time `json:"max_expires_at"`
+	SinkPath         string                  `json:"sink_path"`
+	SinkFilesystem   string                  `json:"sink_filesystem"`
+	SinkStorageClass broker.SinkStorageClass `json:"sink_storage_class"`
+	SinkVolatile     bool                    `json:"sink_volatile"`
+	SinkWarning      string                  `json:"sink_warning,omitempty"`
+	IdentityID       string                  `json:"identity_id"`
+	IdentityName     string                  `json:"identity_name"`
+	ExpiresAt        time.Time               `json:"expires_at"`
+	MaxExpiresAt     time.Time               `json:"max_expires_at"`
 }
 
 func (app *cliApp) newAgentCommand() *cobra.Command {
@@ -33,8 +37,24 @@ func (app *cliApp) newAgentCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Run the local rotating token-broker daemon writing short-lived tokens to a tmpfs sink",
-		Args:  cobra.NoArgs,
+		Short: "Run the local rotating token-broker daemon writing short-lived tokens to a local sink file",
+		Long: `Run the local rotating token-broker daemon writing continuously renewed,
+short-lived bearer tokens atomically to sink_path for local consumers
+(BOVEDA_TOKEN_FILE or profile --token-file).
+
+Sink backing storage differs by platform and is inspected and reported at startup:
+  - Linux: place sink_path on a tmpfs mount (such as /run/boveda/ via systemd
+    RuntimeDirectory=boveda) so tokens stay in volatile memory and do not survive
+    reboots. Startup warns if sink_path is not backed by tmpfs or ramfs.
+  - macOS: macOS has no tmpfs; ordinary paths (such as /var/run/boveda/) are
+    backed by persistent disk (tokens can survive crashes, Time Machine backups,
+    and Spotlight indexing) unless mounted on a RAM disk created with
+    "hdiutil attach -nomount ram://<blocks>". Run under /Library/LaunchDaemons
+    (not ~/Library/LaunchAgents) so long-lived credentials stay isolated from
+    the operator user. See server/configs/launchd/README.md.
+  - Other platforms: writes atomically to sink_path and reports backing
+    filesystem status without failing startup.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(configPath) == "" {
 				return usageError("--config is required")
@@ -96,26 +116,33 @@ func (app *cliApp) newAgentCommand() *cobra.Command {
 			}
 
 			if once {
+				sinkInfo := tokenBroker.LogSinkFilesystem(cmd.Context())
 				token, err := tokenBroker.RunOnce(cmd.Context())
 				if err != nil {
 					return apiError(err)
 				}
 				result := agentOnceResult{
-					SinkPath:     agentConfig.SinkPath,
-					IdentityID:   token.IdentityID,
-					IdentityName: token.IdentityName,
-					ExpiresAt:    token.ExpiresAt,
-					MaxExpiresAt: token.MaxExpiresAt,
+					SinkPath:         agentConfig.SinkPath,
+					SinkFilesystem:   sinkInfo.Filesystem,
+					SinkStorageClass: sinkInfo.StorageClass,
+					SinkVolatile:     sinkInfo.Volatile,
+					SinkWarning:      sinkInfo.Warning,
+					IdentityID:       token.IdentityID,
+					IdentityName:     token.IdentityName,
+					ExpiresAt:        token.ExpiresAt,
+					MaxExpiresAt:     token.MaxExpiresAt,
 				}
 				if app.jsonOutput {
 					return app.writeJSON(cmd, result)
 				}
 				_, _ = fmt.Fprintf(
 					cmd.OutOrStdout(),
-					"Wrote token for %s (%s) to %s (expires %s)\n",
+					"Wrote token for %s (%s) to %s (backing: %s, %s; expires %s)\n",
 					result.IdentityName,
 					result.IdentityID,
 					result.SinkPath,
+					result.SinkFilesystem,
+					result.SinkStorageClass,
 					result.ExpiresAt.UTC().Format(time.RFC3339),
 				)
 				return nil

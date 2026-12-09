@@ -36,6 +36,16 @@ var ErrResponseTooLarge = errors.New("boveda client: response body exceeds the c
 // Option configures a Boveda API Client.
 type Option func(*Client)
 
+// WithBaseURL overrides the Boveda server base URL.
+// Empty or whitespace-only values are ignored.
+func WithBaseURL(baseURL string) Option {
+	return func(client *Client) {
+		if seeded := normalizeBaseURLSeed(baseURL); seeded != "" {
+			client.baseURL = seeded
+		}
+	}
+}
+
 // WithHTTPClient overrides the underlying net/http client used for API and OIDC requests.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(client *Client) {
@@ -105,21 +115,29 @@ type Client struct {
 	folderCacheEnabled bool
 	maxResponseBytes   int64
 
+	profileName     string
+	profileExplicit bool
+	profileFile     string
+
 	mu          sync.Mutex
 	accessToken string
 	folderCache map[string]cachedFolder
 }
 
-// New constructs a Boveda API client targeting baseURL.
-func New(baseURL string, options ...Option) (*Client, error) {
-	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, fmt.Errorf("boveda client: invalid base URL %q (must be http or https)", baseURL)
+func normalizeBaseURLSeed(baseURL string) string {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return ""
 	}
+	if normalized := strings.TrimRight(trimmed, "/"); normalized != "" {
+		return normalized
+	}
+	return trimmed
+}
 
-	client := &Client{
-		baseURL:          trimmed,
+func newDefaultClient(baseURL string) *Client {
+	return &Client{
+		baseURL:          normalizeBaseURLSeed(baseURL),
 		httpClient:       &http.Client{},
 		requestTimeout:   defaultRequestTimeout,
 		maxAttempts:      defaultMaxAttempts,
@@ -127,12 +145,58 @@ func New(baseURL string, options ...Option) (*Client, error) {
 		maxResponseBytes: defaultMaxResponseBytes,
 		folderCache:      make(map[string]cachedFolder),
 	}
+}
+
+func (c *Client) applyOptions(options []Option) {
 	for _, option := range options {
 		if option != nil {
-			option(client)
+			option(c)
 		}
 	}
-	return client, nil
+}
+
+func validateBaseURL(baseURL string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("boveda client: invalid base URL %q (must be http or https)", baseURL)
+	}
+	return trimmed, nil
+}
+
+// New constructs a Boveda API client targeting baseURL.
+func New(baseURL string, options ...Option) (*Client, error) {
+	apiClient := newDefaultClient(baseURL)
+	apiClient.applyOptions(options)
+
+	if apiClient.profileExplicit {
+		loaded, err := loadSelectedProfile(apiClient.profileFile, apiClient.profileName, true)
+		if err != nil {
+			return nil, err
+		}
+		if loaded.profile != nil {
+			if apiClient.baseURL == "" {
+				apiClient.baseURL = strings.TrimSpace(loaded.profile.URL)
+			}
+			if apiClient.authenticator == nil {
+				authenticator, err := resolveProfileAuthenticator(loaded.profileName, *loaded.profile, false)
+				if err != nil {
+					return nil, err
+				}
+				if authenticator == nil {
+					return nil, fmt.Errorf("boveda client: profile %q has no credentials configured", loaded.profileName)
+				}
+				apiClient.authenticator = authenticator
+			}
+		}
+	}
+
+	normalized, err := validateBaseURL(apiClient.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	apiClient.baseURL = normalized
+	return apiClient, nil
 }
 
 // BaseURL returns the normalized Boveda server base URL without a trailing slash.
