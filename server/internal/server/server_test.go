@@ -596,6 +596,58 @@ func TestHTTPRestartTokenRenewalRevocationRekeyAndBackupRestore(t *testing.T) {
 	assert.Equal(t, "persisted-secret-value", decodeResponse[model.SecretItem](t, body).Value)
 }
 
+func TestAuthenticationRoutesRateLimitedOnBothListeners(t *testing.T) {
+	t.Parallel()
+
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.RateLimitPerMin = 1000
+		cfg.Server.AuthRateLimitPerMin = 2
+	})
+
+	for _, listener := range []struct {
+		name    string
+		baseURL string
+	}{
+		{name: "workload", baseURL: harness.workloadServer.URL},
+		{name: "admin", baseURL: harness.adminServer.URL},
+	} {
+		t.Run(listener.name, func(t *testing.T) {
+			client := harness.workloadServer.Client()
+			limited := false
+			for attempt := 1; attempt <= 6; attempt++ {
+				response, _ := doJSONRequest(t, client, http.MethodPost, listener.baseURL+"/v1/auth/universal/login", "", model.LoginUniversalRequest{
+					ClientID:     "bvd_cid_missing",
+					ClientSecret: "bvd_sec_wrong",
+				})
+				if response.StatusCode == http.StatusTooManyRequests {
+					limited = true
+					break
+				}
+			}
+			assert.True(t, limited, "repeated invalid Universal Auth attempts must be rate limited on the %s listener", listener.name)
+		})
+	}
+}
+
+func TestNonAuthenticationRoutesRateLimitedOnAdminListener(t *testing.T) {
+	t.Parallel()
+
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.RateLimitPerMin = 3
+	})
+	client := harness.adminServer.Client()
+
+	limited := false
+	for attempt := 1; attempt <= 8; attempt++ {
+		response, _ := doJSONRequest(t, client, http.MethodGet, harness.adminServer.URL+"/v1/admin/status", testBootstrapToken, nil)
+		if response.StatusCode == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+	}
+	assert.True(t, limited, "the admin listener must enforce the general per-source rate limit")
+}
+
 func TestTailscaleProxyHeadersRejectedFromUntrustedPeer(t *testing.T) {
 	t.Parallel()
 

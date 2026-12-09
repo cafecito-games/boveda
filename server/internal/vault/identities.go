@@ -332,7 +332,7 @@ func (v *Vault) CreateClientSecret(
 	if err != nil {
 		return model.CreateClientSecretResponse{}, err
 	}
-	hash, err := crypto.HashSecret(plaintextSecret)
+	hash, err := crypto.HashSecretContext(ctx, plaintextSecret)
 	if err != nil {
 		return model.CreateClientSecretResponse{}, fmt.Errorf("hash client secret: %w", err)
 	}

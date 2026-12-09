@@ -12,6 +12,7 @@ server:
     - "10.0.0.0/8"
   allow_admin_on_workload: false
   rate_limit_per_min: 600
+  auth_rate_limit_per_min: 60
   max_body_bytes: 4194304
   default_version_limit: 25
   shutdown_timeout: 15s

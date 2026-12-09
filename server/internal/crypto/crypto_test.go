@@ -5,11 +5,13 @@ package crypto_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -255,10 +257,54 @@ func TestPasswordHashAndVerify(t *testing.T) {
 		"$argon2id$v=19$m=65536,t=1,p=300$c2FsdA$aGFzaA",
 		"$argon2id$v=19$m=65536,t=1,p=4$!!!$aGFzaA",
 		"$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$!!!",
+		// An encoded memory cost beyond the allocation ceiling must be refused rather
+		// than honored, so one verification cannot request gigabytes of memory.
+		"$argon2id$v=19$m=4194304,t=1,p=4$c2FsdA$aGFzaA",
 	}
 	for _, bad := range malformedHashes {
 		ok, verifyErr := crypto.VerifySecret("anything", bad)
 		assert.False(t, ok, "malformed hash %q should not match", bad)
 		assert.Error(t, verifyErr, "malformed hash %q should fail with error", bad)
 	}
+}
+
+func TestPasswordVerificationConcurrencyIsBounded(t *testing.T) {
+	hash, err := crypto.HashSecret("bvd_sec_bounded")
+	require.NoError(t, err)
+
+	concurrencyLimit := crypto.Argon2Concurrency()
+	require.Positive(t, concurrencyLimit, "a concurrency ceiling must exist")
+	require.LessOrEqual(t, concurrencyLimit, 8, "the ceiling must stay small enough to bound memory")
+
+	// Hold every slot, so any further derivation has to wait for one to free up.
+	for slot := range concurrencyLimit {
+		require.NoError(t, crypto.AcquireArgon2SlotForTest(context.Background()), "acquire slot %d", slot)
+	}
+	defer func() {
+		for range concurrencyLimit {
+			crypto.ReleaseArgon2SlotForTest()
+		}
+	}()
+
+	// With the ceiling reached, verification waits instead of allocating another
+	// Argon2id block, and gives up with the caller's context.
+	timedCtx, cancelTimed := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelTimed()
+	_, err = crypto.VerifySecretContext(timedCtx, "bvd_sec_bounded", hash)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = crypto.VerifySecretContext(cancelledCtx, "bvd_sec_bounded", hash)
+	require.ErrorIs(t, err, context.Canceled)
+
+	_, err = crypto.HashSecretContext(cancelledCtx, "bvd_sec_bounded")
+	require.ErrorIs(t, err, context.Canceled)
+
+	// Releasing one slot lets a waiting verification through again.
+	crypto.ReleaseArgon2SlotForTest()
+	matched, err := crypto.VerifySecretContext(context.Background(), "bvd_sec_bounded", hash)
+	require.NoError(t, err)
+	assert.True(t, matched)
+	require.NoError(t, crypto.AcquireArgon2SlotForTest(context.Background()))
 }

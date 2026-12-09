@@ -183,8 +183,13 @@ func (s *Server) wrapHandler(listener model.ListenerKind, next http.Handler) htt
 	if s.config.Server.MaxBodyBytes > 0 {
 		handler = maxBodyMiddleware(s.config.Server.MaxBodyBytes, handler)
 	}
-	if listener == model.ListenerWorkload && s.workloadLimiter != nil {
-		handler = s.rateLimitMiddleware(listener, s.workloadLimiter, handler)
+	// Authentication routes are public on both listeners and each attempt costs an
+	// Argon2id derivation, so they carry a tighter limit layered over the general one.
+	if s.authLimiter != nil {
+		handler = s.rateLimitMiddleware(listener, s.authLimiter, isAuthRoute, handler)
+	}
+	if listenerLimiter := s.limiterFor(listener); listenerLimiter != nil {
+		handler = s.rateLimitMiddleware(listener, listenerLimiter, nil, handler)
 	}
 	handler = recoveryMiddlewareWithTelemetry(listener, s.logger, s.telemetry, handler)
 	handler = s.observabilityMiddleware(listener, handler)
@@ -435,9 +440,39 @@ func maxBodyMiddleware(maxBodyBytes int64, next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) rateLimitMiddleware(listener model.ListenerKind, limiter *ipRateLimiter, next http.Handler) http.Handler {
+func (s *Server) limiterFor(listener model.ListenerKind) *ipRateLimiter {
+	if listener == model.ListenerAdmin {
+		return s.adminLimiter
+	}
+	return s.workloadLimiter
+}
+
+// authRoutePaths are the unauthenticated credential-verification routes, which are
+// registered on both listeners.
+var authRoutePaths = map[string]struct{}{
+	"/v1/auth/universal/login": {},
+	"/v1/auth/oidc/login":      {},
+}
+
+func isAuthRoute(request *http.Request) bool {
+	_, matched := authRoutePaths[request.URL.Path]
+	return matched
+}
+
+// rateLimitMiddleware applies limiter to every request, or only to those matching
+// applies when it is non-nil.
+func (s *Server) rateLimitMiddleware(
+	listener model.ListenerKind,
+	limiter *ipRateLimiter,
+	applies func(*http.Request) bool,
+	next http.Handler,
+) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/v1/healthz" || request.URL.Path == "/v1/readyz" {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		if applies != nil && !applies(request) {
 			next.ServeHTTP(writer, request)
 			return
 		}

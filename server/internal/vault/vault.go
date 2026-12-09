@@ -534,7 +534,7 @@ func (v *Vault) LoginUniversal(
 		if secretRecord.ExpiresAt != nil && !now.Before(*secretRecord.ExpiresAt) {
 			continue
 		}
-		matched, verifyErr := crypto.VerifySecret(request.ClientSecret, secretRecord.Hash)
+		matched, verifyErr := crypto.VerifySecretContext(spanCtx, request.ClientSecret, secretRecord.Hash)
 		if verifyErr == nil && matched {
 			secretMatched = true
 			break

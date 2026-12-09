@@ -40,8 +40,12 @@ server:
   # Keep false in production so admin routes stay strictly isolated to admin_listen.
   allow_admin_on_workload: false
 
-  # Per-client-IP request budget per minute on the workload listener.
+  # Per-client-IP request budget per minute, enforced on both listeners.
   rate_limit_per_min: 120
+
+  # Tighter per-client-IP budget for the public credential-verification routes,
+  # which each cost an Argon2id derivation.
+  auth_rate_limit_per_min: 10
 
   # Maximum HTTP request body size in bytes (default 4 MiB).
   max_body_bytes: 4194304
