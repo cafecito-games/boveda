@@ -161,6 +161,21 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		}
 	}
 
+	// Audit archives are encrypted under a dedicated DEK that DEK rotation leaves
+	// alone, because archives are immutable and are never re-encrypted. Generate it on
+	// first use and persist the keyring so the key survives a restart.
+	if _, created, auditKeyErr := keyring.EnsureAuditDEK(); auditKeyErr != nil {
+		return nil, fmt.Errorf("initialize audit archive key: %w", auditKeyErr)
+	} else if created {
+		encodedKeyring, marshalErr := keyring.Marshal()
+		if marshalErr != nil {
+			return nil, fmt.Errorf("marshal keyring with audit key: %w", marshalErr)
+		}
+		if putErr := store.Put(ctx, model.KeyringObjectKey, encodedKeyring, jsonContentType); putErr != nil {
+			return nil, fmt.Errorf("persist audit archive key: %w", putErr)
+		}
+	}
+
 	privateKey, publicKey, _ := keyring.SigningKeys()
 	tokenSigner := auth.NewTokenSigner(privateKey, publicKey)
 
@@ -186,6 +201,7 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		cfg.Audit.RingSize,
 		cfg.Audit.FlushInterval,
 		cfg.Audit.FlushBatchSize,
+		audit.WithArchiveSealer(keyring),
 	)
 	auditCtx, auditCancel := context.WithCancel(context.Background())
 

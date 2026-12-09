@@ -20,7 +20,12 @@ const (
 	KeyringAAD     = "keyring:v1"
 	defaultKEKID   = "kek-v1"
 	vaultDEKKeyID  = "vault-dek"
+	auditDEKKeyID  = "audit-dek"
 	signingIDBytes = 8
+
+	// auditArchiveAADVersion is bound into every sealed audit archive so a future
+	// format change cannot be passed off as this one.
+	auditArchiveAADVersion = "audit-archive:v1"
 
 	// maxRetainedDEKGenerations bounds how many superseded DEK generations the keyring
 	// keeps so objects not yet re-encrypted stay readable. Retention is what makes
@@ -36,6 +41,7 @@ var ErrProjectDEKNotFound = errors.New("project DEK not found")
 type KeyringData struct {
 	ActiveKEKID       string            `json:"active_kek_id"`
 	VaultDEK          []byte            `json:"vault_dek"`
+	AuditDEK          []byte            `json:"audit_dek,omitempty"`
 	ProjectDEKs       map[string][]byte `json:"project_deks"`
 	SigningPrivateKey []byte            `json:"signing_private_key"`
 	SigningPublicKey  []byte            `json:"signing_public_key"`
@@ -126,6 +132,9 @@ func UnmarshalKeyring(kek []byte, blob []byte) (*Keyring, error) {
 func validateKeyringData(data *KeyringData, envelopeKeyID string) error {
 	if len(data.VaultDEK) != KeySize {
 		return fmt.Errorf("invalid vault DEK length %d: expected %d bytes", len(data.VaultDEK), KeySize)
+	}
+	if len(data.AuditDEK) != 0 && len(data.AuditDEK) != KeySize {
+		return fmt.Errorf("invalid audit DEK length %d: expected %d bytes", len(data.AuditDEK), KeySize)
 	}
 	if len(data.SigningPrivateKey) != ed25519.PrivateKeySize {
 		return fmt.Errorf("invalid signing private key length %d: expected %d bytes", len(data.SigningPrivateKey), ed25519.PrivateKeySize)
@@ -246,6 +255,60 @@ func (k *Keyring) DeleteProjectDEK(project string) bool {
 	delete(k.data.ProjectDEKs, project)
 	delete(k.data.RetiredProjectDEKs, project)
 	return true
+}
+
+// EnsureAuditDEK returns the audit archive Data Encryption Key, generating it on first
+// use, and reports whether it was created. The audit key is deliberately excluded from
+// DEK rotation: archives are immutable and are never re-encrypted, so rotating this key
+// would make existing audit history unreadable.
+func (k *Keyring) EnsureAuditDEK() ([]byte, bool, error) {
+	k.mu.RLock()
+	if len(k.data.AuditDEK) == KeySize {
+		existing := bytes.Clone(k.data.AuditDEK)
+		k.mu.RUnlock()
+		return existing, false, nil
+	}
+	k.mu.RUnlock()
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.data.AuditDEK) == KeySize {
+		return bytes.Clone(k.data.AuditDEK), false, nil
+	}
+	dek, err := GenerateKey()
+	if err != nil {
+		return nil, false, fmt.Errorf("generate audit DEK: %w", err)
+	}
+	k.data.AuditDEK = dek
+	return bytes.Clone(dek), true, nil
+}
+
+// SealArchive encrypts an audit archive under the audit DEK, binding the archive's
+// object key and format version as additional authenticated data. Rewriting an archive
+// under a different object key, or under a different date prefix, therefore fails
+// authentication rather than being accepted as that archive.
+func (k *Keyring) SealArchive(objectKey string, plaintext []byte) ([]byte, error) {
+	dek, _, err := k.EnsureAuditDEK()
+	if err != nil {
+		return nil, err
+	}
+	return Seal(dek, auditDEKKeyID, []byte(auditArchiveAAD(objectKey)), plaintext)
+}
+
+// OpenArchive decrypts and authenticates an audit archive sealed by SealArchive.
+func (k *Keyring) OpenArchive(objectKey string, blob []byte) ([]byte, error) {
+	k.mu.RLock()
+	dek := bytes.Clone(k.data.AuditDEK)
+	k.mu.RUnlock()
+	if len(dek) != KeySize {
+		return nil, errors.New("audit DEK is not initialized")
+	}
+	plaintext, _, err := Open(dek, []byte(auditArchiveAAD(objectKey)), blob)
+	return plaintext, err
+}
+
+func auditArchiveAAD(objectKey string) string {
+	return auditArchiveAADVersion + "|" + objectKey
 }
 
 // VaultDEK returns a defensive copy of the vault-wide Data Encryption Key.
@@ -476,6 +539,7 @@ type KeyringState struct {
 func cloneKeyringData(data KeyringData) KeyringData {
 	cloned := data
 	cloned.VaultDEK = bytes.Clone(data.VaultDEK)
+	cloned.AuditDEK = bytes.Clone(data.AuditDEK)
 	cloned.SigningPrivateKey = bytes.Clone(data.SigningPrivateKey)
 	cloned.SigningPublicKey = bytes.Clone(data.SigningPublicKey)
 	cloned.ProjectDEKs = make(map[string][]byte, len(data.ProjectDEKs))
