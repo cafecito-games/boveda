@@ -4,12 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component(s) to release (both releases sdk/go first, bumps server/go.mod, then releases server; action releases the GitHub Action; ios uploads to TestFlight)"
+        description: "Component to release (release sdk/go and merge its server dependency bump before releasing server when needed)"
         required: true
-        default: "both"
+        default: "server"
         type: choice
         options:
-          - both
           - server
           - sdk/go
           - action
@@ -94,16 +93,12 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/sdk/go/v')
       || (github.event_name == 'workflow_dispatch'
-          && (inputs.component == 'sdk/go' || inputs.component == 'both'))
+          && inputs.component == 'sdk/go')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
       group: release
       cancel-in-progress: false
-    outputs:
-      sdk_tag: ${{ steps.tag.outputs.sdk_tag }}
-      sdk_version: ${{ steps.tag.outputs.sdk_version }}
-      server_ref: ${{ steps.bump.outputs.server_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -133,7 +128,6 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             sdk_tag="${GITHUB_REF_NAME}"
             sdk_version="${sdk_tag#sdk/go/}"
-            echo "sdk_tag=${sdk_tag}" >> "${GITHUB_OUTPUT}"
             echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -179,7 +173,6 @@ jobs:
           git tag --annotate "${sdk_tag}" --message "boveda sdk/go ${sdk_version}"
           git push origin "refs/tags/${sdk_tag}"
 
-          echo "sdk_tag=${sdk_tag}" >> "${GITHUB_OUTPUT}"
           echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
 
           {
@@ -205,42 +198,15 @@ jobs:
           done
           echo "::warning::proxy.golang.org did not index ${SDK_VERSION} within 60s; continuing"
 
-      - name: Bump server/go.mod to new sdk/go version
-        id: bump
-        if: github.event_name == 'workflow_dispatch' && inputs.component == 'both'
-        env:
-          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          (
-            cd server
-            GOWORK=off go get "github.com/cafecito-games/boveda/sdk/go@${SDK_VERSION}"
-            GOWORK=off go mod tidy
-          )
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add server/go.mod server/go.sum
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(server): bump sdk/go to ${SDK_VERSION}"
-            git push origin "HEAD:${DEFAULT_BRANCH}"
-          fi
-          echo "server_ref=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-
   release-server:
     name: Release Server (GoReleaser)
-    needs: [verify, release-sdk-go]
+    needs: verify
     permissions:
       contents: write
       packages: write
     if: >-
-      always()
-      && needs.verify.result == 'success'
-      && (needs.release-sdk-go.result == 'success' || needs.release-sdk-go.result == 'skipped')
-      && (startsWith(github.ref, 'refs/tags/server/v')
-          || (github.event_name == 'workflow_dispatch'
-              && (inputs.component == 'server' || inputs.component == 'both')))
+      startsWith(github.ref, 'refs/tags/server/v')
+      || (github.event_name == 'workflow_dispatch' && inputs.component == 'server')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -253,10 +219,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: >-
-            ${{ needs.release-sdk-go.outputs.server_ref
-                || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch)
-                || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:

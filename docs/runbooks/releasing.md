@@ -16,44 +16,34 @@ changes that `server` depends on.
 | GitHub Action (`action`) | `action/vX.Y.Z` (+ floating `action/vX`) | Releases `cafecito-games/boveda/action` independently of Go modules and iOS. |
 | iOS app (`ios`) | `ios-X.Y.Z` | Deliberately omits a leading `v` so the Go toolchain never treats `ios/` as a Go module. |
 
-## Two-Step Release Order
+## SDK and Server Release Order
 
-### Automated (Recommended)
+1. Run **Release** from `main` with `component: sdk/go` and the desired increment.
+   This verifies and tags the SDK, then waits for the Go module proxy. If the
+   desired SDK tag already exists, use that version and skip this dispatch.
+2. Update the server's SDK dependency on a branch and merge the change through
+   a pull request. Replace `vX.Y.Z` with the published SDK version.
 
-Run the **Release** GitHub Actions workflow (`workflow_dispatch`) from `main`:
+   ```bash
+   git switch -c chore/bump-go-sdk
+   (
+     cd server
+     GOWORK=off go get github.com/cafecito-games/boveda/sdk/go@vX.Y.Z
+     GOWORK=off go mod tidy
+   )
+   task check:release-order
+   git add server/go.mod server/go.sum
+   git commit -m "chore(server): bump sdk/go to vX.Y.Z"
+   git push -u origin chore/bump-go-sdk
+   gh pr create
+   ```
+3. After the pull request merges, run **Release** from `main` with
+   `component: server` and the desired increment. The workflow runs the
+   standalone Go module checks, tags the server, and publishes via GoReleaser.
 
-- **`component: both`** (use whenever `sdk/go` changed alongside `server`):
-  1. Verifies `sdk/go` independently (`GOWORK=off go test -race ./...`).
-  2. Computes, tags, and pushes `sdk/go/vX.Y.Z`.
-  3. Warms `proxy.golang.org` for `github.com/cafecito-games/boveda/sdk/go@vX.Y.Z`.
-  4. Bumps `server/go.mod` to require `github.com/cafecito-games/boveda/sdk/go vX.Y.Z`, runs `GOWORK=off go mod tidy`, and pushes the bump commit to `main`.
-  5. Runs `task server:check:release-order` (`GOWORK=off`), tags `server/vA.B.C`, and runs GoReleaser (`server/.goreleaser.yaml`) to publish binaries, GHCR container images, and the Homebrew cask.
-- **`component: sdk/go`**: tags and publishes `sdk/go/vX.Y.Z` only.
-- **`component: server`**: verifies `GOWORK=off`, tags `server/vA.B.C`, and runs GoReleaser.
-
-### Manual
-
-If tagging manually from a clean `main` checkout:
-
-```bash
-# 1. Tag and push the Go SDK first
-git tag --annotate sdk/go/v0.1.0 --message "boveda sdk/go v0.1.0"
-git push origin refs/tags/sdk/go/v0.1.0
-
-# 2. Wait for proxy.golang.org to index the new SDK version, then bump server/go.mod
-cd server
-GOWORK=off go get github.com/cafecito-games/boveda/sdk/go@v0.1.0
-GOWORK=off go mod tidy
-cd ..
-git add server/go.mod server/go.sum
-git commit -m "chore(server): bump sdk/go to v0.1.0"
-git push origin main
-
-# 3. Verify the GOWORK=off gate locally, then tag and push the server release
-task check:release-order
-git tag --annotate server/v0.1.0 --message "boveda server v0.1.0"
-git push origin refs/tags/server/v0.1.0
-```
+For a server-only release with no SDK dependency update, run step 3 directly.
+You can also trigger either release by pushing the corresponding component tag
+from the intended commit on `main`.
 
 > **GoReleaser OSS note:** `server/.goreleaser.yaml` runs on GoReleaser OSS,
 > which expects a plain SemVer tag in `GORELEASER_CURRENT_TAG`. The `release.yml`
