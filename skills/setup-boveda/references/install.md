@@ -5,7 +5,7 @@
 | Route | Works on | Needs | Use it when |
 |---|---|---|---|
 | **Docker image** | any Linux/macOS/Windows host with a container runtime | Docker | The host already runs containers, or nothing should touch the host toolchain. |
-| **Homebrew cask** | **macOS only** | Homebrew | Running a local server on a Mac, or installing the `boveda` CLI/TUI on a Mac workstation. |
+| **Homebrew** | macOS, Linux (Linuxbrew) | Homebrew | Mac workstations/servers, or Linux hosts already managing CLI tools with Linuxbrew (on Linux with `systemd`, requires the shipped Linuxbrew drop-in or a copy outside `/home` — see [service.md](service.md)). |
 | **Release archive** | Linux, macOS, Windows · `amd64` / `arm64` | `curl`, `tar` | Any Linux VM without Docker. The standard choice for a `systemd` server + `boveda agent` host. |
 | **`go install`** | anywhere with a Go toolchain | Go 1.26+ | Contributing, or testing an unreleased commit. Not for production. |
 
@@ -57,18 +57,25 @@ docker run --rm --network container:boveda ghcr.io/cafecito-games/boveda:latest 
 
 Note the argument order: `docker run <image> admin status …`, not `docker run <image> boveda admin status …`.
 
-## Homebrew cask (macOS only)
+## Homebrew
 
 ```sh
 brew install cafecito-games/tap/boveda
 ```
 
-This is a **cask**, and Homebrew casks are **macOS-only** — it fails on Linuxbrew. Use the release
-archive on Linux. The cask's postflight automatically removes macOS's `com.apple.quarantine`
-extended attribute so the binary runs without a Gatekeeper prompt.
+Works on macOS and Linux (Linuxbrew):
+
+- **On macOS**, the cask postflight automatically removes `com.apple.quarantine` so the binary runs
+  without a Gatekeeper prompt.
+- **On Linux (Linuxbrew)**, Homebrew installs `/home/linuxbrew/.linuxbrew/bin/boveda` (a symlink
+  into `/home/linuxbrew/.linuxbrew/Caskroom/...`). Because the shipped `systemd` units set
+  `ProtectHome=yes`, you must either apply the shipped Linuxbrew drop-in (`ProtectHome=tmpfs` +
+  `BindReadOnlyPaths=/home/linuxbrew/.linuxbrew`) or copy the binary outside `/home` — see
+  [service.md](service.md). For a plain Linux server without Linuxbrew, prefer the release archive
+  at `/usr/local/bin/boveda`.
 
 `brew upgrade` handles updates; `brew services` is *not* wired up, so see [service.md](service.md)
-for `launchd`.
+for `systemd`/`launchd`.
 
 ## Release archive
 
@@ -109,7 +116,9 @@ xattr -dr com.apple.quarantine /usr/local/bin/boveda
 go install github.com/cafecito-games/boveda/server/cmd/boveda@latest
 ```
 
-Requires Go 1.26 or later and installs into `$(go env GOPATH)/bin`, which may not be on `PATH`.
+Requires Go 1.26 or later and installs into `$(go env GOPATH)/bin`, which may not be on `PATH`
+and typically lives under `/home/<user>/go/bin` (masked by `ProtectHome=yes` under `systemd` unless
+copied to `/usr/local/bin/boveda` — see [service.md](service.md)).
 This route does **not** stamp release ldflags, so `boveda version --json` reports `version: "dev"`,
 `commit: "none"`, `date: "unknown"` — expected, not a broken build. Prefer a tagged release or
 pinned container image for anything long-lived.

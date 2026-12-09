@@ -1,6 +1,6 @@
 ---
 name: setup-boveda
-description: Install, configure, deploy, and verify a self-hosted Boveda secret manager server (github.com/cafecito-games/boveda) — pick an install route (Docker GHCR image, Homebrew macOS cask, release archive, or go install), generate a 256-bit Master Key (KEK) and bootstrap admin token, configure S3 or local storage with Caddy direct TLS 1.3 and a private Tailscale/SSH Admin Listener, run persistently under systemd/launchd/Docker, optionally set up the boveda agent token broker, and verify split-listener isolation and secret persistence end to end. Use when asked to install, set up, deploy, self-host, or stand up a new Boveda server.
+description: Install, configure, deploy, and verify a self-hosted Boveda secret manager server (github.com/cafecito-games/boveda) — pick an install route (Docker GHCR image, Homebrew, release archive, or go install), generate a 256-bit Master Key (KEK) and bootstrap admin token, configure S3 or local storage with Caddy direct TLS 1.3 and a private Tailscale/SSH Admin Listener, run persistently under systemd/launchd/Docker, optionally set up the boveda agent token broker, and verify split-listener isolation and secret persistence end to end. Use when asked to install, set up, deploy, self-host, or stand up a new Boveda server.
 ---
 
 # Set up Boveda
@@ -33,8 +33,9 @@ in one concise message, before installing anything:
    boundary.
 2. **Which install route?** Recommend **Docker** (`ghcr.io/cafecito-games/boveda:latest`) when the
    host already runs containers or nothing should touch the host toolchain, and the **release
-   archive** (Linux) or **Homebrew cask** (**macOS only**) when running as a plain host service
-   under `systemd`/`launchd`. See [references/install.md](references/install.md) for tradeoffs.
+   archive** (Linux) or **Homebrew** (macOS, or Linuxbrew with the Linuxbrew `systemd` drop-in)
+   when running as a plain host service under `systemd`/`launchd`. See
+   [references/install.md](references/install.md) for tradeoffs.
 3. **Which backing store?** S3-compatible object storage (**Linode Object Storage**, AWS S3,
    Cloudflare R2, or MinIO) for production durability, or the local `file` driver for trials?
 4. **What network exposure?** The standard **split-listener** layout (Caddy direct TLS 1.3 on
@@ -84,6 +85,15 @@ newest audit records. Always set `--stop-timeout 30` / `stop_grace_period: 30s` 
 **6. S3 Bucket Versioning disabled.** Boveda tracks per-secret version history while a secret
 exists, but without Bucket Versioning enabled on the S3 bucket, deleting a secret or project has
 no storage-layer undo. Enable Bucket Versioning before writing production secrets.
+
+**7. `ProtectHome=yes` masks binaries under `/home` (including Linuxbrew).** Both shipped systemd
+units (`boveda.service` and `boveda-agent@.service`) set `ProtectHome=yes`, which masks `/home`,
+`/root`, and `/run/user`. Pointing `ExecStart` at `/home/linuxbrew/.linuxbrew/bin/boveda` — or
+symlinking `/usr/local/bin/boveda` to it — fails with systemd `203/EXEC` (`No such file or
+directory`). Always check `readlink -f "$(command -v boveda)"` before enabling a systemd unit;
+for Linuxbrew installs, apply the shipped `linuxbrew.conf` drop-in (`ProtectHome=tmpfs` +
+`BindReadOnlyPaths=/home/linuxbrew/.linuxbrew`) or install a root-owned copy outside `/home` (and
+warn about `brew upgrade` drift). See [references/service.md](references/service.md).
 
 ## Secret hygiene
 

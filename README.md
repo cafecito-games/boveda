@@ -130,9 +130,12 @@ are always loaded from environment variables (never inlined in YAML).
 boveda serve --config /etc/boveda/boveda.yaml
 ```
 
-Production deployments pair `server/configs/systemd/boveda.service` with [`server/configs/Caddyfile.example`](server/configs/Caddyfile.example)
+Production deployments pair [`server/configs/systemd/boveda.service`](server/configs/systemd/boveda.service) with [`server/configs/Caddyfile.example`](server/configs/Caddyfile.example)
 for the public Workload Listener (`127.0.0.1:8443`) and `tailscale serve --https=443 http://127.0.0.1:8444`
-for the private Admin Listener.
+for the private Admin Listener. Both shipped systemd units enforce `ProtectHome=yes`; if `boveda` was
+installed via Homebrew on Linux (`/home/linuxbrew/.linuxbrew/bin/boveda`), apply the matching Linuxbrew
+drop-in override under [`server/configs/systemd/`](server/configs/systemd/README.md) or install a
+root-owned copy outside `/home`.
 
 The provider-free [`linux-host` OpenTofu module](deploy/tofu/modules/linux-host) renders the hardened
 Bóveda cloud-init bootstrap. The opinionated [`Linode deployment`](deploy/tofu/linode) reuses it and
@@ -211,7 +214,10 @@ boveda export --project app --env dev --path /client --format ini --merge-file .
 **6. Run the local token broker on Linux hosts (`boveda agent`).**
 
 Configure `/etc/boveda/agent-app.yaml` from [`server/configs/agent.example.yaml`](server/configs/agent.example.yaml)
-and run [`server/configs/systemd/boveda-agent@.service`](server/configs/systemd/boveda-agent@.service):
+and run [`server/configs/systemd/boveda-agent@.service`](server/configs/systemd/boveda-agent@.service)
+(if installed via Homebrew on Linux, also install
+[`server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf`](server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf)
+or copy the binary outside `/home` — see [`server/configs/systemd/README.md`](server/configs/systemd/README.md)):
 
 ```sh
 boveda agent --config /etc/boveda/agent-app.yaml
