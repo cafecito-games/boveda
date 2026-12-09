@@ -34,6 +34,7 @@ type clientProfile struct {
 	Token               string     `json:"token,omitempty"`
 	TokenBackend        string     `json:"token_backend,omitempty"`
 	SessionOnly         bool       `json:"session_only,omitempty"`
+	SessionIdentityID   string     `json:"session_identity_id,omitempty"`
 	TokenExpiresAt      *time.Time `json:"token_expires_at,omitempty"`
 }
 
@@ -49,6 +50,7 @@ type sanitizedProfile struct {
 	HasToken            bool       `json:"has_token,omitempty"`
 	TokenBackend        string     `json:"token_backend,omitempty"`
 	SessionOnly         bool       `json:"session_only,omitempty"`
+	SessionIdentityID   string     `json:"session_identity_id,omitempty"`
 	TokenExpiresAt      *time.Time `json:"token_expires_at,omitempty"`
 	Default             bool       `json:"default,omitempty"`
 	Warnings            []string   `json:"warnings,omitempty"`
@@ -88,6 +90,7 @@ func (profile clientProfile) sanitized(isDefault bool) sanitizedProfile {
 		HasToken:            profile.hasToken(),
 		TokenBackend:        strings.TrimSpace(profile.TokenBackend),
 		SessionOnly:         profile.SessionOnly,
+		SessionIdentityID:   strings.TrimSpace(profile.SessionIdentityID),
 		TokenExpiresAt:      expiresCopy,
 		Default:             isDefault,
 	}
@@ -140,6 +143,7 @@ func (profile *clientProfile) clearAuth() {
 	profile.Token = ""
 	profile.TokenBackend = ""
 	profile.SessionOnly = false
+	profile.SessionIdentityID = ""
 	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.ClientID = ""
@@ -153,6 +157,7 @@ func (profile *clientProfile) clearNonUniversalAuth() {
 	profile.Token = ""
 	profile.TokenBackend = ""
 	profile.SessionOnly = false
+	profile.SessionIdentityID = ""
 	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.IdentityID = ""
@@ -163,6 +168,7 @@ func (profile *clientProfile) clearNonOIDCAuth() {
 	profile.Token = ""
 	profile.TokenBackend = ""
 	profile.SessionOnly = false
+	profile.SessionIdentityID = ""
 	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.ClientID = ""
@@ -181,7 +187,8 @@ func profilesEqual(left, right clientProfile) bool {
 		left.Audience != right.Audience ||
 		left.Token != right.Token ||
 		left.TokenBackend != right.TokenBackend ||
-		left.SessionOnly != right.SessionOnly {
+		left.SessionOnly != right.SessionOnly ||
+		left.SessionIdentityID != right.SessionIdentityID {
 		return false
 	}
 	if left.TokenExpiresAt == nil && right.TokenExpiresAt == nil {

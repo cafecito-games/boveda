@@ -695,3 +695,92 @@ func TestAuthProfileSetSessionOnlySameBackendRollbackOnSaveFailure(t *testing.T)
 	assert.Contains(t, whoamiOut, `"session-user-a"`)
 	assert.NotContains(t, whoamiOut, `"session-user-b"`)
 }
+
+func TestAuthEnrollSessionOnlyRejectsDifferentIdentityAndRollsBackOnSaveFailure(t *testing.T) {
+	harness := newTestHarness(t)
+
+	enrollAJSON := harness.mustAdmin("", "identity", "provision", "enroll-session-a",
+		"--public-url", harness.adminURL, "--json")
+	enrollBJSON := harness.mustAdmin("", "identity", "provision", "enroll-session-b",
+		"--public-url", harness.adminURL, "--json")
+
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "enroll-a.json")
+	fileB := filepath.Join(dir, "enroll-b.json")
+	require.NoError(t, os.WriteFile(fileA, []byte(enrollAJSON), 0o600))
+	require.NoError(t, os.WriteFile(fileB, []byte(enrollBJSON), 0o600))
+
+	mockKeychain := newMemoryKeyringBackend(credstore.BackendKeychain, true, "unlocked mock keychain")
+	manager, err := credstore.NewManager(credstore.Options{
+		Mode:       credstore.ModeAuto,
+		OSBackends: []credstore.Backend{mockKeychain},
+	})
+	require.NoError(t, err)
+
+	// Enroll identity A as named --session-only profile "work".
+	code, stdout, stderr := runCLIWithManager(
+		t,
+		manager,
+		"auth", "enroll", "--from-file", fileA, "--name", "work", "--session-only", "--default", "--json",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	var enrolled sanitizedProfile
+	require.NoError(t, json.Unmarshal([]byte(stdout), &enrolled))
+	assert.Equal(t, "enroll-session-a", enrolled.SessionIdentityID)
+
+	originalToken := mockKeychain.items[credstore.ProfileTokenAccount("work")]
+	require.NotEmpty(t, originalToken)
+
+	// Enrolling a DIFFERENT identity B under the same profile name "work" must be rejected.
+	code, stdout, stderr = runCLIWithManager(
+		t,
+		manager,
+		"auth", "enroll", "--from-file", fileB, "--name", "work", "--session-only", "--json",
+	)
+	assert.Equal(t, exitCodeUsage, code, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "already exists with different settings")
+	assert.Equal(t, originalToken, mockKeychain.items[credstore.ProfileTokenAccount("work")])
+
+	code, whoamiOut, stderr := runCLIWithManager(t, manager, "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, whoamiOut, `"enroll-session-a"`)
+
+	// Re-enrolling the SAME identity A under "work" refreshes the session token cleanly.
+	code, _, stderr = runCLIWithManager(
+		t,
+		manager,
+		"auth", "enroll", "--from-file", fileA, "--name", "work", "--session-only", "--json",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	refreshedToken := mockKeychain.items[credstore.ProfileTokenAccount("work")]
+	require.NotEmpty(t, refreshedToken)
+
+	// Failed saveProfileStore during session-only re-enrollment must roll back the overwritten token.
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	profilesPath, err := userConfigPath("profiles.json")
+	require.NoError(t, err)
+	profilesDir := filepath.Dir(profilesPath)
+	require.NoError(t, os.Chmod(profilesDir, 0o500))
+	t.Cleanup(func() {
+		_ = os.Chmod(profilesDir, 0o700)
+	})
+
+	code, stdout, stderr = runCLIWithManager(
+		t,
+		manager,
+		"auth", "enroll", "--from-file", fileA, "--name", "work", "--session-only", "--json",
+	)
+	assert.Equal(t, exitCodeFailure, code, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Empty(t, stdout)
+
+	require.NoError(t, os.Chmod(profilesDir, 0o700))
+	assert.Equal(t, refreshedToken, mockKeychain.items[credstore.ProfileTokenAccount("work")],
+		"failed session-only re-enrollment must restore the previous active token")
+
+	code, whoamiOut, stderr = runCLIWithManager(t, manager, "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, whoamiOut, `"enroll-session-a"`)
+}

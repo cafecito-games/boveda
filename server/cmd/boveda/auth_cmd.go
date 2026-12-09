@@ -619,6 +619,7 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				entry.Token = ""
 				entry.TokenBackend = string(backendName)
 				entry.SessionOnly = true
+				entry.SessionIdentityID = strings.TrimSpace(tokenResponse.IdentityID)
 				entry.TokenExpiresAt = resolveTokenResponseExpiry(tokenResponse)
 				wroteSecret = true
 

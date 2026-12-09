@@ -101,6 +101,7 @@ func (app *cliApp) enrollUniversalSecret(
 	}
 
 	var previousBackend string
+	_, existed := store.Profiles[name]
 	if existing, exists := store.Profiles[name]; exists {
 		matches, matchErr := app.enrolledUniversalProfileMatches(*store, name, existing, payload)
 		if matchErr != nil {
@@ -128,6 +129,9 @@ func (app *cliApp) enrollUniversalSecret(
 		store.DefaultProfile = name
 	}
 	if err := saveProfileStore(*store); err != nil {
+		if !existed || strings.TrimSpace(previousBackend) != string(backendName) {
+			app.deleteProfileSecretBestEffort(cmd.Context(), manager, string(backendName), credstore.ProfileClientSecretAccount(name))
+		}
 		return runtimeError(err)
 	}
 	if previousBackend != "" && previousBackend != string(backendName) {
@@ -180,6 +184,8 @@ func (app *cliApp) enrollSessionOnly(
 	if existing, exists := store.Profiles[name]; exists {
 		compatible := existing.SessionOnly &&
 			existing.URL == payload.URL &&
+			strings.TrimSpace(existing.SessionIdentityID) != "" &&
+			existing.SessionIdentityID == payload.IdentityID &&
 			strings.TrimSpace(existing.TokenFile) == "" &&
 			strings.TrimSpace(existing.ClientID) == "" &&
 			!existing.hasClientSecret() &&
@@ -191,23 +197,59 @@ func (app *cliApp) enrollSessionOnly(
 		previousTokenBackend = existing.TokenBackend
 	}
 
-	backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken)
+	activeBackend, err := manager.ResolveWriteBackend(cmd.Context())
 	if err != nil {
+		return vaultActionError(err)
+	}
+	backendName := activeBackend.Name()
+
+	var (
+		hadPreviousSameBackendToken bool
+		previousTokenSnapshot       string
+	)
+	if strings.TrimSpace(previousTokenBackend) == string(backendName) {
+		snap, readErr := activeBackend.Get(cmd.Context(), credstore.ProfileTokenAccount(name))
+		if readErr != nil && !errors.Is(readErr, credstore.ErrNotFound) {
+			return vaultActionError(fmt.Errorf(
+				"snapshot existing token for profile %q in %s vault before session re-enrollment: %w",
+				name,
+				backendName,
+				readErr,
+			))
+		}
+		if readErr == nil {
+			hadPreviousSameBackendToken = true
+			previousTokenSnapshot = snap
+		}
+	}
+
+	if err := activeBackend.Set(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken); err != nil {
 		return vaultActionError(err)
 	}
 
 	entry := clientProfile{
-		Name:           name,
-		URL:            payload.URL,
-		TokenBackend:   string(backendName),
-		SessionOnly:    true,
-		TokenExpiresAt: resolveTokenResponseExpiry(tokenResponse),
+		Name:              name,
+		URL:               payload.URL,
+		TokenBackend:      string(backendName),
+		SessionOnly:       true,
+		SessionIdentityID: payload.IdentityID,
+		TokenExpiresAt:    resolveTokenResponseExpiry(tokenResponse),
 	}
 	store.Profiles[name] = entry
 	if setDefault || store.DefaultProfile == "" {
 		store.DefaultProfile = name
 	}
 	if err := saveProfileStore(*store); err != nil {
+		if rollbackErr := app.rollbackWrittenSessionToken(
+			cmd.Context(),
+			manager,
+			backendName,
+			credstore.ProfileTokenAccount(name),
+			hadPreviousSameBackendToken,
+			previousTokenSnapshot,
+		); rollbackErr != nil {
+			return runtimeError(fmt.Errorf("%w (and failed to roll back session token in %s vault: %v)", err, backendName, rollbackErr))
+		}
 		return runtimeError(err)
 	}
 	if previousTokenBackend != "" && previousTokenBackend != string(backendName) {
