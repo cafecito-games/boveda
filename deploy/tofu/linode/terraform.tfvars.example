@@ -1,0 +1,34 @@
+# Required: a globally unique, private bucket label.
+object_storage_bucket = "example-boveda-production"
+
+# Required: Caddy obtains a public TLS certificate for this hostname.
+public_hostname = "boveda.example.com"
+
+# Required: OpenSSH public keys only. Never put private keys here.
+ssh_public_keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourPublicKey operator@example.com",
+]
+
+# Required: restrict SSH to operator networks. Resolve your current public IP
+# and use /32; never use 0.0.0.0/0 for production SSH.
+ssh_ipv4_cidrs = ["203.0.113.10/32"]
+
+# Defaults shown for clarity.
+region          = "us-east"
+instance_type   = "g6-standard-1"
+backups_enabled = true
+
+# Object Storage uses its own region identifiers; legacy us-east is us-east-1.
+object_storage_region = "us-east-1"
+
+# Optional: let this module manage records in an existing Linode DNS zone.
+# dns_zone_id     = 123456
+# dns_record_name = "boveda"
+
+# Optional Observe integration. The project key is intentionally not a Tofu
+# variable; scripts/configure.sh sends it directly to the host over SSH.
+# enable_observe        = true
+# observe_endpoint      = "https://observe.example.com"
+# observe_project_id    = "boveda"
+# observe_environment   = "production"
+# observe_scout_version = "0.4.0"

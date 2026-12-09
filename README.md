@@ -134,6 +134,11 @@ Production deployments pair `server/configs/systemd/boveda.service` with [`serve
 for the public Workload Listener (`127.0.0.1:8443`) and `tailscale serve --https=443 http://127.0.0.1:8444`
 for the private Admin Listener.
 
+The provider-free [`linux-host` OpenTofu module](deploy/tofu/modules/linux-host) renders the hardened
+Boveda cloud-init bootstrap. The opinionated [`Linode deployment`](deploy/tofu/linode) reuses it and
+adds compute, a default-deny Cloud Firewall, DNS, and a versioned Object Storage bucket. Runtime
+credentials and the host-generated KEK stay out of OpenTofu state and cloud-init metadata.
+
 **3. Explore interactively with the TUI.**
 
 ```sh

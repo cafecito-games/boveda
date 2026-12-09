@@ -1,0 +1,233 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - caddy
+  - curl
+  - openssl
+  - rsyslog
+
+write_files:
+  - path: /etc/boveda/boveda.yaml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      server:
+        workload_listen: "127.0.0.1:8443"
+        admin_listen: "127.0.0.1:8444"
+        public_url: "https://${public_hostname}"
+        trusted_proxies: ["127.0.0.1/32", "::1/128"]
+        allow_admin_on_workload: false
+        rate_limit_per_min: 120
+        admin_rate_limit_per_min: 600
+        auth_rate_limit_per_min: 10
+        max_body_bytes: 4194304
+        default_version_limit: 25
+        shutdown_timeout: 15s
+      storage:
+        driver: "s3"
+        endpoint: "${object_storage_endpoint}"
+        region: "${object_storage_region}"
+        bucket: "${object_storage_bucket}"
+        prefix: "boveda"
+        access_key_env: "BOVEDA_S3_ACCESS_KEY"
+        secret_key_env: "BOVEDA_S3_SECRET_KEY"
+        max_object_bytes: 67108864
+        virtual_host_style: false
+        kek_file: "/run/credentials/boveda.service/master.kek"
+        kek_id: "kek-v1"
+      auth:
+        bootstrap_admin_token_env: "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+        default_token_ttl: 15m
+        default_max_ttl: 2h
+        oidc:
+          allow_insecure_issuers: false
+        tailscale_whois:
+          enabled: false
+      audit:
+        ring_size: 2000
+        flush_interval: 30s
+        flush_batch_size: 500
+      observe:
+        enabled: ${enable_observe}
+%{ if enable_observe ~}
+        endpoint: "${observe_endpoint}"
+        project_id: "${observe_project_id}"
+        project_key_env: "OBSERVE_PROJECT_KEY"
+        service: "boveda"
+        environment: "${observe_environment}"
+        metrics_interval: 30s
+%{ endif ~}
+      log_level: "info"
+      log_format: "json"
+
+  - path: /etc/systemd/system/boveda.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Boveda Secret Manager Server
+      Documentation=https://github.com/cafecito-games/boveda
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=boveda
+      Group=boveda
+      EnvironmentFile=/etc/boveda/boveda.env
+      LoadCredential=master.kek:/etc/boveda/master.kek
+      ExecStart=/usr/local/bin/boveda serve --config /etc/boveda/boveda.yaml
+      Restart=on-failure
+      RestartSec=5
+      TimeoutStopSec=20
+      NoNewPrivileges=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectControlGroups=yes
+      RestrictNamespaces=yes
+      RestrictRealtime=yes
+      RestrictSUIDSGID=yes
+      LockPersonality=yes
+      MemoryDenyWriteExecute=yes
+      CapabilityBoundingSet=
+      AmbientCapabilities=
+      UMask=0077
+      ReadOnlyPaths=/etc/boveda
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # Stage package-owned configuration outside /etc. runcmd installs it only
+  # after apt has finished, so package defaults cannot overwrite our files.
+  - path: /usr/local/share/boveda/Caddyfile
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ${public_hostname} {
+        tls {
+          protocols tls1.3
+        }
+
+        request_body {
+          max_size 4MB
+        }
+
+        header {
+          Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+          X-Content-Type-Options "nosniff"
+          X-Frame-Options "DENY"
+          Referrer-Policy "no-referrer"
+          Cache-Control "no-store"
+          -Server
+        }
+
+        reverse_proxy 127.0.0.1:8443 {
+          header_up X-Forwarded-For {remote_host}
+          header_up X-Real-IP {remote_host}
+          header_up X-Forwarded-Proto {scheme}
+        }
+
+        log {
+          output file /var/log/caddy/boveda-access.log {
+            roll_size 50MiB
+            roll_keep 5
+          }
+          format json
+        }
+      }
+
+  - path: /usr/local/sbin/install-boveda-release
+    owner: root:root
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      version="${boveda_version}"
+      arch=$(dpkg --print-architecture)
+      asset="boveda_$version_linux_$arch.tar.gz"
+      base="https://github.com/cafecito-games/boveda/releases/download/v$version"
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+      curl --fail --show-error --silent --location --output "$asset" "$base/$asset"
+      curl --fail --show-error --silent --location --output checksums.txt "$base/checksums.txt"
+      grep "  $asset$" checksums.txt | sha256sum --check --strict -
+      tar -xzf "$asset" boveda
+      install -o root -g root -m 0755 boveda /usr/local/bin/boveda
+
+%{ if enable_observe ~}
+  - path: /usr/local/share/boveda/observe-scout.yaml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      observe:
+        endpoint: "${observe_endpoint}"
+        project_id: "${observe_project_id}"
+        project_key_env: OBSERVE_SCOUT_PROJECT_KEY
+        environment: "${observe_environment}"
+        service: host
+      metrics:
+        interval: 10s
+        collectors: [cpu, memory, load, disk, network, host]
+        disk:
+          ignore_fs_types: [tmpfs, devtmpfs, overlay, squashfs]
+        network:
+          ignore_interfaces: [lo, "veth*", "docker*"]
+      logs:
+        checkpoint_path: /var/lib/observe-scout/offsets.json
+        fingerprint_bytes: 1024
+        sources:
+          - name: auth
+            paths: [/var/log/auth.log]
+            service: ssh
+            format: plain
+            default_severity: info
+
+  - path: /usr/local/sbin/install-observe-scout-release
+    owner: root:root
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      version="${observe_scout_version}"
+      arch=$(dpkg --print-architecture)
+      asset="observe-scout_$version_linux_$arch.deb"
+      base="https://github.com/cafecito-games/observe/releases/download/v$version"
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+      curl --fail --show-error --silent --location --output "$asset" "$base/$asset"
+      curl --fail --show-error --silent --location --output checksums.txt "$base/checksums.txt"
+      grep "  $asset$" checksums.txt | sha256sum --check --strict -
+      apt-get install -y "./$asset"
+%{ endif ~}
+
+runcmd:
+  - [sh, -c, "groupadd --system boveda || true"]
+  - [sh, -c, "id -u boveda >/dev/null 2>&1 || useradd --system --gid boveda --home-dir /var/lib/boveda --no-create-home --shell /usr/sbin/nologin --comment 'Boveda server' boveda"]
+  - [install, -d, -o, root, -g, boveda, -m, "0750", /etc/boveda]
+  - [install, -o, root, -g, boveda, -m, "0640", /dev/null, /etc/boveda/boveda.env]
+  - [sh, -c, "umask 077; openssl rand -hex 32 > /etc/boveda/master.kek; chown root:root /etc/boveda/master.kek; chmod 0400 /etc/boveda/master.kek"]
+  - [/usr/local/sbin/install-boveda-release]
+  - [rm, -f, /usr/local/sbin/install-boveda-release]
+  - [sh, -c, "id -u ${admin_user} >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --groups sudo ${admin_user}"]
+  - [sh, -c, "install -d -o ${admin_user} -g ${admin_user} -m 0700 /home/${admin_user}/.ssh; install -o ${admin_user} -g ${admin_user} -m 0600 /root/.ssh/authorized_keys /home/${admin_user}/.ssh/authorized_keys"]
+  - [sh, -c, "printf '%s\\n' '${admin_user} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-boveda-admin; chmod 0440 /etc/sudoers.d/90-boveda-admin"]
+  - [sh, -c, "printf '%s\\n' 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' > /etc/ssh/sshd_config.d/90-boveda-hardening.conf; systemctl reload ssh"]
+  - [install, -o, root, -g, root, -m, "0644", /usr/local/share/boveda/Caddyfile, /etc/caddy/Caddyfile]
+%{ if enable_observe ~}
+  - [/usr/local/sbin/install-observe-scout-release]
+  - [rm, -f, /usr/local/sbin/install-observe-scout-release]
+  - [install, -o, root, -g, root, -m, "0644", /usr/local/share/boveda/observe-scout.yaml, /etc/observe-scout/observe-scout.yaml]
+%{ endif ~}
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, caddy]
+  - [systemctl, restart, caddy]
+
+final_message: "Boveda infrastructure bootstrap completed. Inject credentials with scripts/configure.sh."

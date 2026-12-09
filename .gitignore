@@ -45,3 +45,13 @@ ios/fastlane/api_key.json
 
 # GitHub Action dependencies
 action/node_modules/
+
+# OpenTofu / Terraform local state and operator-only values
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+*.tfplan
+crash.log
+crash.*.log
