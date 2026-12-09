@@ -366,6 +366,28 @@ cold-restart durability.
 Global flags: `--url` (`BOVEDA_URL`), `--token` (`BOVEDA_TOKEN`), `--token-file` (`BOVEDA_TOKEN_FILE`),
 `--profile` (`BOVEDA_PROFILE`), `--json`, `--log-level`, `--log-format`.
 
+### Saved CLI defaults
+
+Save the project and environment you use with each auth profile in
+`~/.config/boveda/config.yaml` (or `$XDG_CONFIG_HOME/boveda/config.yaml`):
+
+```yaml
+profiles:
+  work:
+    project: oakhaven
+    env: development
+```
+
+With an existing profile named `work`, run `boveda auth profile use work` once.
+Then `boveda secret list` uses `oakhaven/development`. Add `--env staging` to
+target staging for a single call.
+
+Profile selection follows `--profile`, `BOVEDA_PROFILE`, then the saved default
+profile. For commands with both project and environment flags, each explicit
+flag overrides its configured default independently. You can configure either
+field on its own. Continue managing connection settings and credentials with
+`boveda auth profile`.
+
 ## Go SDK (`github.com/cafecito-games/boveda/sdk/go`)
 
 Install the standalone Go SDK module:

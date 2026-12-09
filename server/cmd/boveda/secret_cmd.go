@@ -159,8 +159,7 @@ func (app *cliApp) newSecretListCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.BoolVar(&recursive, "recursive", false, "Include secrets from nested subfolders")
 	flags.BoolVar(&reveal, "reveal", false, "Fetch and include secret values (requires read permission)")
@@ -289,8 +288,7 @@ func (app *cliApp) newSecretGetCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.IntVar(&secretVer, "version", 0, "Specific version number to fetch (0 = latest)")
 	flags.BoolVar(&rawOutput, "raw", false, "Write exact raw secret bytes to stdout")
@@ -415,8 +413,7 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.StringVar(&fromFile, "from-file", "", "Read exact secret bytes from a file")
 	flags.BoolVar(&fromStdin, "stdin", false, "Read exact secret bytes from stdin")
@@ -478,8 +475,7 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	return cmd
 }
@@ -568,8 +564,7 @@ func (app *cliApp) newSecretVersionsCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.BoolVar(&reveal, "reveal", false, "Include secret values for each version")
 	flags.BoolVar(&includeValues, "include-values", false, "Alias for --reveal")
@@ -636,8 +631,7 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.IntVar(&targetVersion, "to", 0, "Historical version number to restore")
 	flags.IntVar(&targetVerLegacy, "to-version", 0, "Alias for --to")

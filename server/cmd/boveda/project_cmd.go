@@ -397,8 +397,7 @@ func (app *cliApp) newFolderListCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Base folder path")
 	flags.BoolVar(&recursive, "recursive", false, "List nested subfolders recursively")
 	return cmd
@@ -434,9 +433,7 @@ func (app *cliApp) newFolderCreateCommand(use, short string) *cobra.Command {
 		},
 	}
 
-	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	return cmd
 }
 
@@ -477,8 +474,7 @@ func (app *cliApp) newFolderDeleteCommand() *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&project, "project", "", "Project slug")
-	flags.StringVar(&env, "env", "", "Environment slug")
+	registerScopeFlags(cmd, &project, &env)
 	flags.BoolVar(&recursive, "recursive", false, "Delete non-empty folders and nested secrets recursively")
 	return cmd
 }

@@ -132,6 +132,7 @@ type cliApp struct {
 	tokenChanged     bool
 	tokenFileChanged bool
 	profileChanged   bool
+	scopeProfile     *profileSelection
 
 	logger     *slog.Logger
 	httpClient *http.Client
@@ -196,7 +197,11 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 			app.tokenChanged = cmd.Flags().Changed("token")
 			app.tokenFileChanged = cmd.Flags().Changed("token-file")
 			app.profileChanged = cmd.Flags().Changed("profile")
-			return app.initLogger(cmd)
+			app.scopeProfile = nil
+			if err := app.initLogger(cmd); err != nil {
+				return err
+			}
+			return app.applyScopeDefaults(cmd)
 		},
 	}
 
@@ -284,7 +289,16 @@ type resolvedConnection struct {
 	profileName  string
 }
 
-func (app *cliApp) resolveConnection() (resolvedConnection, error) {
+type profileSelection struct {
+	name    string
+	profile *clientProfile
+}
+
+func (app *cliApp) selectedProfile() (string, *clientProfile, error) {
+	if app.scopeProfile != nil {
+		return app.scopeProfile.name, app.scopeProfile.profile, nil
+	}
+
 	profileName := strings.TrimSpace(app.profile)
 	explicitProfile := app.profileChanged
 	if !explicitProfile {
@@ -298,7 +312,7 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 	store, err := loadProfileStore()
 	if err != nil {
 		if explicitProfile {
-			return resolvedConnection{}, runtimeError(err)
+			return "", nil, runtimeError(err)
 		}
 	} else {
 		if profileName == "" {
@@ -308,7 +322,7 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 			found, exists := store.Profiles[profileName]
 			if !exists {
 				if explicitProfile {
-					return resolvedConnection{}, usageError("profile %q not found", profileName)
+					return "", nil, usageError("profile %q not found", profileName)
 				}
 			} else {
 				copied := found
@@ -317,6 +331,14 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 		}
 	}
 
+	return profileName, activeProfile, nil
+}
+
+func (app *cliApp) resolveConnection() (resolvedConnection, error) {
+	profileName, activeProfile, err := app.selectedProfile()
+	if err != nil {
+		return resolvedConnection{}, err
+	}
 	connection := resolvedConnection{
 		baseURL:     defaultServerURL,
 		profileName: profileName,
