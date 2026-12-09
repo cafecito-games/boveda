@@ -72,7 +72,14 @@ On shared or unattended Linux agent hosts, run `boveda agent` under a dedicated 
 - `RuntimeDirectory=boveda`, `RuntimeDirectoryMode=0750`, `RuntimeDirectoryPreserve=no`, `UMask=0027`
 - `sink_path: /run/boveda/<profile>-token`, `sink_mode: 0640`
 
-Consumers export `BOVEDA_TOKEN_FILE=/run/boveda/<profile>-token` (a path, not a token value) or repoint an existing CLI profile with `boveda auth profile set <name> --token-file /run/boveda/<profile>-token --json` (which clears any previously stored `client_id`/`client_secret` while preserving the profile's URL and default status). Verify with `boveda auth profile list --json` that `has_client_secret` and `warnings` are absent. Processes running as the agent user can read only a short-lived rotating token on tmpfs — never the long-lived client secret — and deleting any legacy secret-manager credential files completes the boundary.
+On macOS workstations and hosts, install the shipped system LaunchDaemon (`server/configs/launchd/games.cafecito.boveda-agent.plist`) under `/Library/LaunchDaemons/` (never `~/Library/LaunchAgents/`, which runs as the operator and provides no credential isolation) with:
+
+- `0700 root:wheel` `/etc/boveda/` holding `0400 root:wheel` `client_id_file`, `client_secret_file`, and `agent-<profile>.yaml`
+- Root-owned `/usr/local/bin/boveda` (`0755 root:wheel`, not user-writable `/opt/homebrew/bin/boveda`)
+- `GroupName=boveda-readers` and `Umask=23` (`0027`), exposing `/var/run/boveda/<profile>-token` (`0640 root:boveda-readers`) to members of the reader group
+- Note that macOS has no `tmpfs`: `boveda agent` inspects and logs the sink backing filesystem at startup (warning when on persistent APFS/HFS+, or reporting volatile storage when backed by an optional `hdiutil` RAM disk; see `server/configs/launchd/README.md`)
+
+Consumers export `BOVEDA_TOKEN_FILE=/run/boveda/<profile>-token` (or `/var/run/boveda/<profile>-token` on macOS — a path, not a token value) or repoint an existing CLI profile with `boveda auth profile set <name> --token-file <sink-path> --json` (which clears any previously stored `client_id`/`client_secret` while preserving the profile's URL and default status). Verify with `boveda auth profile list --json` that `has_client_secret` and `warnings` are absent. Processes running as the operator/agent user can read only a short-lived rotating token — never the long-lived client secret — and deleting any legacy secret-manager credential files completes the boundary.
 
 Because `boveda-agent@.service` enforces `ProtectHome=yes`, the `ExecStart` binary (and any symlink target) must live outside `/home`, `/root`, and `/run/user`. On hosts where `boveda` is installed via Linuxbrew (`/home/linuxbrew/.linuxbrew/bin/boveda`), install the shipped drop-in at `server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf` (`ProtectHome=tmpfs` + `BindReadOnlyPaths=/home/linuxbrew/.linuxbrew`) or copy a root-owned binary outside `/home` (see `server/configs/systemd/README.md`).
 

@@ -77,7 +77,7 @@ See [demo/README.md](demo/README.md) for the seed script, storyboard, and record
 | **Fine-grained policies for free** | Unlimited Universal Auth and GitHub/generic OIDC machine identities, per-identity allow/deny path globs, CIDR allowlists, and `private_only` vs `any` network scoping. |
 | **Split-listener boundary** | Public Workload Listener (`:8443` behind Caddy TLS 1.3) lets ephemeral CI runners fetch scoped secrets without Tailscale, while `/v1/admin/*` and `private_only` identities live exclusively on the private Admin Listener (`:8444` via `tailscale serve` or SSH). |
 | **Exact-byte secret fidelity** | Preserves trailing spaces, trailing newlines, multiline PEM blocks, and raw binary files verbatim — with monotonic version history and one-command rollback. |
-| **Local token broker included** | `boveda agent` holds long-lived Universal Auth credentials under a dedicated system user and writes rotating short-lived tokens atomically to a tmpfs sink (`BOVEDA_TOKEN_FILE`). |
+| **Local token broker included** | `boveda agent` holds long-lived Universal Auth credentials under a dedicated service user (Linux `systemd`) or root LaunchDaemon (macOS `launchd`), reports sink backing storage at startup, and writes rotating short-lived tokens atomically to a local sink (`BOVEDA_TOKEN_FILE`). |
 | **CLI, TUI, SDK & agent-native** | Universal `--json`, strict stdout/stderr separation, `boveda describe --json`, a 4-view Bubble Tea TUI (`boveda tui`), a public Go SDK (`sdk/go`), and an installable `npx skills` package. |
 
 ## Install
@@ -211,20 +211,26 @@ boveda run --project app --env prod --path /db -- ./bin/migrate
 boveda export --project app --env dev --path /client --format ini --merge-file ./local.cfg --out-file ./local.cfg --mode 0600
 ```
 
-**6. Run the local token broker on Linux hosts (`boveda agent`).**
+**6. Run the local token broker (`boveda agent`) on Linux or macOS.**
 
-Configure `/etc/boveda/agent-app.yaml` from [`server/configs/agent.example.yaml`](server/configs/agent.example.yaml)
-and run [`server/configs/systemd/boveda-agent@.service`](server/configs/systemd/boveda-agent@.service)
-(if installed via Homebrew on Linux, also install
-[`server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf`](server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf)
-or copy the binary outside `/home` — see [`server/configs/systemd/README.md`](server/configs/systemd/README.md)):
+Configure `/etc/boveda/agent-app.yaml` from [`server/configs/agent.example.yaml`](server/configs/agent.example.yaml):
+
+- **Linux (`systemd`):** install [`server/configs/systemd/boveda-agent@.service`](server/configs/systemd/boveda-agent@.service)
+  with a tmpfs sink under `/run/boveda/` (if installed via Homebrew on Linux, also install
+  [`server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf`](server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf)
+  or copy the binary outside `/home` — see [`server/configs/systemd/README.md`](server/configs/systemd/README.md)).
+- **macOS (`launchd`):** install [`server/configs/launchd/games.cafecito.boveda-agent.plist`](server/configs/launchd/games.cafecito.boveda-agent.plist)
+  under `/Library/LaunchDaemons/` (not `~/Library/LaunchAgents`) so `0400 root:wheel` credentials stay
+  isolated from the operator user. Because macOS has no `tmpfs`, `/var/run/boveda/` sits on persistent
+  disk unless mounted on an optional `hdiutil` RAM disk — `boveda agent` inspects and reports the
+  sink's backing filesystem at startup (see [`server/configs/launchd/README.md`](server/configs/launchd/README.md)).
 
 ```sh
 boveda agent --config /etc/boveda/agent-app.yaml
 ```
 
-Consumers point `BOVEDA_TOKEN_FILE=/run/boveda/app-token` at the tmpfs sink and never hold the
-long-lived Universal Auth client secret.
+Consumers point `BOVEDA_TOKEN_FILE` at the rotating sink (`/run/boveda/app-token` on Linux or
+`/var/run/boveda/app-token` on macOS) and never hold the long-lived Universal Auth client secret.
 
 ## GitHub Actions (`cafecito-games/boveda/action`)
 
@@ -357,7 +363,7 @@ cold-restart durability.
 | `init` | Generate a 256-bit KEK, starter `boveda.yaml`, and initial bootstrap admin token |
 | `serve` | Run the split Workload (`:8443`) and Admin (`:8444`) HTTP servers |
 | `tui` | Launch the 4-view interactive Bubble Tea TUI |
-| `agent` | Run the local rotating token-broker daemon writing atomic tmpfs sinks |
+| `agent` | Run the local rotating token-broker daemon writing atomic token sinks (tmpfs on Linux; persistent disk or optional `hdiutil` RAM disk on macOS) |
 | `auth` | `login`, `enroll`, `whoami`, `revoke`, and `profile set\|list\|use\|remove` |
 | `project`, `env`, `folder` | Manage projects, environments, and nested folders |
 | `secret` | `list` (metadata-only by default), `get`, `set`, `delete`, `versions`, `rollback` |
@@ -588,7 +594,7 @@ exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runti
 
 - [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
 - [docs/infisical-migration.md](docs/infisical-migration.md) — generic operator and agent runbook for migrating projects from Infisical to Bóveda.
-- [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
+- [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, hardened `systemd` units, and macOS `launchd` LaunchDaemon plist.
 - [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, and `GOWORK=off` gate.
 
 ## License

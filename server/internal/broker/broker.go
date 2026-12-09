@@ -73,6 +73,15 @@ func WithTelemetry(tel *telemetry.Telemetry) Option {
 	}
 }
 
+// WithSinkInspector overrides the function used to inspect the sink's backing filesystem.
+func WithSinkInspector(inspector func(string) (SinkFilesystemInfo, error)) Option {
+	return func(broker *Broker) {
+		if inspector != nil {
+			broker.sinkInspector = inspector
+		}
+	}
+}
+
 // Broker implements the local rotating token-broker daemon for `boveda agent`.
 type Broker struct {
 	config             config.AgentConfig
@@ -81,8 +90,10 @@ type Broker struct {
 	client             *client.Client
 	httpClient         *http.Client
 	clock              func() time.Time
+	sinkInspector      func(string) (SinkFilesystemInfo, error)
 	minRefreshInterval time.Duration
 	removeSinkOnExit   bool
+	warnedSinkDirGroup bool
 }
 
 // New validates agentConfig and constructs a ready-to-run Broker.
@@ -150,6 +161,8 @@ func (b *Broker) RunOnce(ctx context.Context) (client.TokenResponse, error) {
 // It returns nil after graceful shutdown when ctx is canceled.
 func (b *Broker) Run(ctx context.Context) error {
 	defer b.cleanupOnExit()
+
+	b.LogSinkFilesystem(ctx)
 
 	var current client.TokenResponse
 	hasToken := false
@@ -383,8 +396,20 @@ func (b *Broker) writeSinkAtomic(ctx context.Context, token string) error {
 
 func (b *Broker) writeSinkAtomicFile(token string) error {
 	sinkDirectory := filepath.Dir(b.config.SinkPath)
-	if err := os.MkdirAll(sinkDirectory, 0o750); err != nil {
+	createdDirs, err := prepareSinkDirectoryOS(sinkDirectory)
+	if err != nil {
 		return fmt.Errorf("create sink directory %q: %w", sinkDirectory, err)
+	}
+	dirGroupWarning, err := alignSinkDirectoryGroupOS(sinkDirectory, createdDirs)
+	if err != nil {
+		return err
+	}
+	if dirGroupWarning != "" && !b.warnedSinkDirGroup {
+		b.warnedSinkDirGroup = true
+		b.logger.Warn(dirGroupWarning,
+			"sink_path", b.config.SinkPath,
+			"sink_directory", sinkDirectory,
+		)
 	}
 
 	tempFile, err := os.CreateTemp(sinkDirectory, ".boveda-token-*")
@@ -402,6 +427,10 @@ func (b *Broker) writeSinkAtomicFile(token string) error {
 	if _, err := tempFile.WriteString(token); err != nil {
 		_ = tempFile.Close()
 		return fmt.Errorf("write temp sink file: %w", err)
+	}
+	if err := alignTempSinkFileGroupOS(tempFile); err != nil {
+		_ = tempFile.Close()
+		return err
 	}
 	if err := tempFile.Chmod(os.FileMode(b.config.SinkMode)); err != nil {
 		_ = tempFile.Close()

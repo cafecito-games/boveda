@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Boveda Token Broker Agent — macOS System LaunchDaemon
+
+  Install to /Library/LaunchDaemons/games.cafecito.boveda-agent.plist
+  (owner root:wheel, mode 0644).
+
+  Do NOT install under ~/Library/LaunchAgents: a LaunchAgent runs as the
+  operator's own user, which requires client_secret_file to be readable by
+  every process the operator runs and provides zero credential isolation.
+
+  Privilege separation model (mirrors Linux boveda-agent@.service):
+    - /etc/boveda/                  0700 root:wheel   (operator cannot list)
+    - /etc/boveda/app.client-id     0400 root:wheel
+    - /etc/boveda/app.client-secret 0400 root:wheel
+    - /etc/boveda/agent-app.yaml    0400 root:wheel
+    - /var/run/boveda/              0750 root:boveda-readers
+    - /var/run/boveda/app-token     0640 root:boveda-readers
+
+  Trust boundary: /usr/local/bin/boveda MUST be owned by root:wheel (0755).
+  Never point a root LaunchDaemon at a user-writable Homebrew binary under
+  /opt/homebrew/bin/boveda. See server/configs/launchd/README.md for full
+  setup instructions and optional hdiutil RAM disk configuration.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>games.cafecito.boveda-agent</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/boveda</string>
+		<string>agent</string>
+		<string>--config</string>
+		<string>/etc/boveda/agent-app.yaml</string>
+	</array>
+
+	<!-- Run as root so only root can read 0400 root:wheel Universal Auth credentials. -->
+	<key>UserName</key>
+	<string>root</string>
+
+	<!-- Dedicated consumer reader group (create via `dseditgroup -o create boveda-readers`). -->
+	<key>GroupName</key>
+	<string>boveda-readers</string>
+
+	<!-- Octal 0027 (23 decimal): prevents group-write and world-access on sink dir/files. -->
+	<key>Umask</key>
+	<integer>23</integer>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>KeepAlive</key>
+	<true/>
+
+	<key>ProcessType</key>
+	<string>Background</string>
+
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<key>ExitTimeOut</key>
+	<integer>15</integer>
+
+	<!-- /var/empty always exists across reboots (unlike /var/run/boveda, which macOS clears on boot). -->
+	<key>WorkingDirectory</key>
+	<string>/var/empty</string>
+
+	<key>StandardOutPath</key>
+	<string>/var/log/boveda-agent.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/var/log/boveda-agent.log</string>
+</dict>
+</plist>
