@@ -521,6 +521,27 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				if err != nil {
 					return vaultActionError(err)
 				}
+				// When converting an existing profile with a vaulted long-lived client secret
+				// into --session-only mode, require deletion of that client secret to succeed
+				// BEFORE clearing ClientSecretBackend in profiles.json.
+				if strings.TrimSpace(previousEntry.ClientSecretBackend) != "" {
+					if delErr := app.deleteProfileSecretStrict(
+						cmd.Context(),
+						manager,
+						previousEntry.ClientSecretBackend,
+						credstore.ProfileClientSecretAccount(name),
+					); delErr != nil {
+						if strings.TrimSpace(previousEntry.TokenBackend) != string(backendName) {
+							app.deleteProfileSecretBestEffort(cmd.Context(), manager, string(backendName), credstore.ProfileTokenAccount(name))
+						}
+						return vaultActionError(fmt.Errorf(
+							"cannot convert profile %q to --session-only because previous client secret in %s vault could not be deleted: %w",
+							name,
+							strings.TrimSpace(previousEntry.ClientSecretBackend),
+							delErr,
+						))
+					}
+				}
 				entry.Token = ""
 				entry.TokenBackend = string(backendName)
 				entry.SessionOnly = true

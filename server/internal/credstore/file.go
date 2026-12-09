@@ -164,6 +164,16 @@ func (f *FileBackend) Set(_ context.Context, account, secret string) error {
 	if trimmedAccount == "" {
 		return errors.New("vault account name cannot be empty")
 	}
+	path := f.Path()
+	if path == "" {
+		return fmt.Errorf("%w: encrypted file vault path is empty", ErrUnavailable)
+	}
+
+	unlock, err := lockVaultFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	vaultFile, exists, err := f.loadVaultFile()
 	if err != nil {
@@ -219,6 +229,16 @@ func (f *FileBackend) Delete(_ context.Context, account string) error {
 	if trimmedAccount == "" {
 		return errors.New("vault account name cannot be empty")
 	}
+	path := f.Path()
+	if path == "" {
+		return fmt.Errorf("%w: encrypted file vault path is empty", ErrUnavailable)
+	}
+
+	unlock, err := lockVaultFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	vaultFile, exists, err := f.loadVaultFile()
 	if err != nil {

@@ -488,6 +488,24 @@ func vaultActionError(err error) error {
 	return runtimeError(err)
 }
 
+func (app *cliApp) deleteProfileSecretStrict(ctx context.Context, manager *credstore.Manager, backendRaw, account string) error {
+	trimmedBackend := strings.TrimSpace(backendRaw)
+	if trimmedBackend == "" {
+		return nil
+	}
+	if manager == nil {
+		return fmt.Errorf("credential manager unavailable to delete secret from %q", trimmedBackend)
+	}
+	backendName, err := credstore.ParseBackendName(trimmedBackend)
+	if err != nil {
+		return fmt.Errorf("unknown credential backend %q", trimmedBackend)
+	}
+	if err := manager.DeleteFrom(ctx, backendName, account); err != nil && !errors.Is(err, credstore.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
 func (app *cliApp) deleteProfileSecretBestEffort(ctx context.Context, manager *credstore.Manager, backendRaw, account string) {
 	trimmedBackend := strings.TrimSpace(backendRaw)
 	if trimmedBackend == "" || manager == nil {

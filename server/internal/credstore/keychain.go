@@ -17,6 +17,7 @@ import (
 const (
 	keychainExitInteractionNotAllowed = 36
 	keychainExitItemNotFound          = 44
+	keychainExitDuplicateItem         = 45
 	keychainExitAuthFailed            = 51
 	keychainProbeTimeout              = 3 * time.Second
 )
@@ -149,29 +150,75 @@ func (k *KeychainBackend) Set(ctx context.Context, account, secret string) error
 		return err
 	}
 
-	// Delete any pre-existing entry first so macOS creates a fresh item with the
-	// strict -T <boveda-executable> ACL instead of retaining an older ACL.
+	// Attempt non-destructive add first so brand-new items and lock/validation
+	// failures never touch any pre-existing Keychain item.
+	encodedNew := encodeStoredSecret(secret)
+	addResult, err := k.addToKeychain(ctx, keychainPath, trimmedAccount, exePath, encodedNew)
+	if err != nil {
+		return err
+	}
+	if addErr := classifyKeychainWriteResult(addResult); addErr == nil {
+		return nil
+	} else if !isKeychainDuplicateItem(addResult) {
+		return addErr
+	}
+
+	// Item already exists: snapshot the previous credential BEFORE deleting so we
+	// can restore it if the replacement add fails (and abort without deleting if
+	// reading the existing item fails).
+	previousRaw, readErr := k.readRawFromKeychain(ctx, keychainPath, trimmedAccount)
+	if readErr != nil {
+		return fmt.Errorf("snapshot existing macOS Keychain item before update: %w", readErr)
+	}
+	previousSecret, decodeErr := decodeStoredSecret(previousRaw)
+	if decodeErr != nil {
+		return fmt.Errorf("decode existing macOS Keychain item before update: %w", decodeErr)
+	}
+	previousEncoded := encodeStoredSecret(previousSecret)
+
+	// Delete the existing item so macOS creates the replacement fresh with the
+	// strict -T <boveda-executable> ACL instead of retaining a stale ACL.
 	if err := k.deleteFromKeychain(ctx, keychainPath, trimmedAccount); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 
-	// Pass add-generic-password over stdin to `security -i` so the secret never
-	// appears in process arguments (ps). Encode the secret as URL-safe base64 with
-	// a prefix so arbitrary characters round-trip without quoting ambiguity.
-	stdinCommand, err := buildKeychainAddCommand(k.service(), trimmedAccount, exePath, encodeStoredSecret(secret), keychainPath)
+	retryResult, err := k.addToKeychain(ctx, keychainPath, trimmedAccount, exePath, encodedNew)
 	if err != nil {
-		return err
+		return k.rollbackKeychainItem(ctx, keychainPath, trimmedAccount, exePath, previousEncoded, err)
 	}
+	if retryErr := classifyKeychainWriteResult(retryResult); retryErr != nil {
+		return k.rollbackKeychainItem(ctx, keychainPath, trimmedAccount, exePath, previousEncoded, retryErr)
+	}
+	return nil
+}
 
-	result := k.runner().Run(ctx, commandSpec{
+func (k *KeychainBackend) addToKeychain(ctx context.Context, keychainPath, account, exePath, encodedSecret string) (commandResult, error) {
+	// Pass add-generic-password over stdin to `security -i` so the secret never
+	// appears in process arguments (ps).
+	stdinCommand, err := buildKeychainAddCommand(k.service(), account, exePath, encodedSecret, keychainPath)
+	if err != nil {
+		return commandResult{}, err
+	}
+	return k.runner().Run(ctx, commandSpec{
 		Name:  "security",
 		Args:  []string{"-i"},
 		Stdin: stdinCommand,
-	})
-	if err := classifyKeychainWriteResult(result); err != nil {
-		return err
+	}), nil
+}
+
+func (k *KeychainBackend) rollbackKeychainItem(
+	ctx context.Context,
+	keychainPath, account, exePath, previousEncoded string,
+	updateErr error,
+) error {
+	restoreResult, buildErr := k.addToKeychain(ctx, keychainPath, account, exePath, previousEncoded)
+	if buildErr != nil {
+		return fmt.Errorf("%w (failed to restore previous macOS Keychain item: %v)", updateErr, buildErr)
 	}
-	return nil
+	if restoreErr := classifyKeychainWriteResult(restoreResult); restoreErr != nil {
+		return fmt.Errorf("%w (failed to restore previous macOS Keychain item: %v)", updateErr, restoreErr)
+	}
+	return fmt.Errorf("%w (previous macOS Keychain item was restored)", updateErr)
 }
 
 // Get retrieves a secret from the default macOS user keychain.
@@ -189,10 +236,18 @@ func (k *KeychainBackend) Get(ctx context.Context, account string) (string, erro
 		return "", err
 	}
 
+	raw, err := k.readRawFromKeychain(ctx, keychainPath, trimmedAccount)
+	if err != nil {
+		return "", err
+	}
+	return decodeStoredSecret(raw)
+}
+
+func (k *KeychainBackend) readRawFromKeychain(ctx context.Context, keychainPath, account string) (string, error) {
 	args := []string{
 		"find-generic-password",
 		"-s", k.service(),
-		"-a", trimmedAccount,
+		"-a", account,
 		"-w",
 	}
 	if keychainPath != "" {
@@ -206,7 +261,7 @@ func (k *KeychainBackend) Get(ctx context.Context, account string) (string, erro
 	if result.Err != nil {
 		return "", classifyKeychainError("read macOS Keychain item", result)
 	}
-	return decodeStoredSecret(result.Stdout)
+	return result.Stdout, nil
 }
 
 // Delete removes a secret from the default macOS user keychain.
@@ -334,6 +389,14 @@ func classifyKeychainError(action string, result commandResult) error {
 		return fmt.Errorf("%w: macOS Keychain is locked or denied access; unlock it with 'security unlock-keychain' and retry", ErrLocked)
 	}
 	return fmt.Errorf("%s: %s", action, sanitizeCommandStderr(result))
+}
+
+func isKeychainDuplicateItem(result commandResult) bool {
+	if result.ExitCode == keychainExitDuplicateItem {
+		return true
+	}
+	lower := strings.ToLower(result.Stderr)
+	return strings.Contains(lower, "already exists")
 }
 
 func isKeychainLocked(result commandResult) bool {

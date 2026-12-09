@@ -9,10 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -194,6 +196,13 @@ func TestKeychainBackendACLAndRoundTrip(t *testing.T) {
 
 			account := extractQuotedFlag(t, spec.Stdin, "-a")
 			encodedSecret := extractQuotedFlag(t, spec.Stdin, "-w")
+			if _, exists := stored[account]; exists {
+				return commandResult{
+					ExitCode: keychainExitDuplicateItem,
+					Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): The specified item already exists in the keychain.\n",
+					Err:      errors.New("exit status 45"),
+				}
+			}
 			stored[account] = encodedSecret
 			return commandResult{}
 		case "find-generic-password":
@@ -235,6 +244,199 @@ func TestKeychainBackendACLAndRoundTrip(t *testing.T) {
 	require.NoError(t, backend.Delete(ctx, account))
 	_, err = backend.Get(ctx, account)
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestKeychainBackendUpdateAndRollbackPreservesExistingCredential(t *testing.T) {
+	ctx := context.Background()
+	const resolvedBinary = `/opt/homebrew/Cellar/boveda/1.0.0/bin/boveda`
+	const loginKeychain = `/Users/operator/Library/Keychains/login.keychain-db`
+	account := ProfileClientSecretAccount("workstation")
+
+	t.Run("updating existing item replaces with ACL cleanly", func(t *testing.T) {
+		stored := map[string]string{
+			account: encodeStoredSecret("bvd_sec_original"),
+		}
+		runner := &recordedCommandRunner{}
+		runner.handler = func(spec commandSpec) commandResult {
+			switch spec.Args[0] {
+			case "default-keychain":
+				return commandResult{Stdout: `"` + loginKeychain + `"`}
+			case "show-keychain-info":
+				return commandResult{Stderr: `Keychain "` + loginKeychain + `" no-timeout`}
+			case "find-generic-password":
+				acct := flagValue(spec.Args, "-a")
+				val, ok := stored[acct]
+				if !ok {
+					return commandResult{ExitCode: keychainExitItemNotFound, Err: errors.New("exit status 44")}
+				}
+				return commandResult{Stdout: val + "\n"}
+			case "delete-generic-password":
+				delete(stored, flagValue(spec.Args, "-a"))
+				return commandResult{}
+			case "-i":
+				assert.Contains(t, spec.Stdin, `-T "`+resolvedBinary+`"`)
+				assert.NotContains(t, spec.Stdin, " -A")
+				acct := extractQuotedFlag(t, spec.Stdin, "-a")
+				if _, exists := stored[acct]; exists {
+					return commandResult{
+						ExitCode: 0,
+						Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): The specified item already exists in the keychain.\n",
+					}
+				}
+				stored[acct] = extractQuotedFlag(t, spec.Stdin, "-w")
+				return commandResult{}
+			default:
+				t.Fatalf("unexpected command: %v", spec.Args)
+				return commandResult{}
+			}
+		}
+		backend := &KeychainBackend{
+			Runner:            runner,
+			LookPath:          func(string) (string, error) { return "/usr/bin/security", nil },
+			ResolveExecutable: func() (string, error) { return resolvedBinary, nil },
+		}
+
+		require.NoError(t, backend.Set(ctx, account, "bvd_sec_rotated"))
+		got, err := backend.Get(ctx, account)
+		require.NoError(t, err)
+		assert.Equal(t, "bvd_sec_rotated", got)
+	})
+
+	t.Run("failed replacement add restores previous credential", func(t *testing.T) {
+		stored := map[string]string{
+			account: encodeStoredSecret("bvd_sec_original"),
+		}
+		addAttempts := 0
+		runner := &recordedCommandRunner{}
+		runner.handler = func(spec commandSpec) commandResult {
+			switch spec.Args[0] {
+			case "default-keychain":
+				return commandResult{Stdout: `"` + loginKeychain + `"`}
+			case "show-keychain-info":
+				return commandResult{Stderr: `Keychain "` + loginKeychain + `" no-timeout`}
+			case "find-generic-password":
+				acct := flagValue(spec.Args, "-a")
+				val, ok := stored[acct]
+				if !ok {
+					return commandResult{ExitCode: keychainExitItemNotFound, Err: errors.New("exit status 44")}
+				}
+				return commandResult{Stdout: val + "\n"}
+			case "delete-generic-password":
+				delete(stored, flagValue(spec.Args, "-a"))
+				return commandResult{}
+			case "-i":
+				addAttempts++
+				acct := extractQuotedFlag(t, spec.Stdin, "-a")
+				switch addAttempts {
+				case 1:
+					return commandResult{
+						ExitCode: 0,
+						Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): The specified item already exists in the keychain.\n",
+					}
+				case 2:
+					// Simulate replacement write failing after delete.
+					return commandResult{
+						ExitCode: 0,
+						Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): transient write failure\n",
+					}
+				default:
+					// Rollback add restores the snapshotted original secret.
+					assert.Contains(t, spec.Stdin, `-T "`+resolvedBinary+`"`)
+					assert.NotContains(t, spec.Stdin, " -A")
+					stored[acct] = extractQuotedFlag(t, spec.Stdin, "-w")
+					return commandResult{}
+				}
+			default:
+				t.Fatalf("unexpected command: %v", spec.Args)
+				return commandResult{}
+			}
+		}
+		backend := &KeychainBackend{
+			Runner:            runner,
+			LookPath:          func(string) (string, error) { return "/usr/bin/security", nil },
+			ResolveExecutable: func() (string, error) { return resolvedBinary, nil },
+		}
+
+		err := backend.Set(ctx, account, "bvd_sec_failed_new")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "restored")
+		assert.NotContains(t, err.Error(), "bvd_sec_failed_new")
+		assert.NotContains(t, err.Error(), "bvd_sec_original")
+
+		got, err := backend.Get(ctx, account)
+		require.NoError(t, err)
+		assert.Equal(t, "bvd_sec_original", got, "failed update must preserve the previous credential")
+	})
+
+	t.Run("failed snapshot read aborts before deleting existing item", func(t *testing.T) {
+		deleteCalled := false
+		runner := &recordedCommandRunner{}
+		runner.handler = func(spec commandSpec) commandResult {
+			switch spec.Args[0] {
+			case "default-keychain":
+				return commandResult{Stdout: `"` + loginKeychain + `"`}
+			case "show-keychain-info":
+				return commandResult{Stderr: `Keychain "` + loginKeychain + `" no-timeout`}
+			case "-i":
+				return commandResult{
+					ExitCode: 0,
+					Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): The specified item already exists in the keychain.\n",
+				}
+			case "find-generic-password":
+				return commandResult{
+					ExitCode: keychainExitInteractionNotAllowed,
+					Stderr:   "security: SecKeychainSearchCopyNext: User interaction is not allowed.",
+					Err:      errors.New("exit status 36"),
+				}
+			case "delete-generic-password":
+				deleteCalled = true
+				return commandResult{}
+			default:
+				return commandResult{}
+			}
+		}
+		backend := &KeychainBackend{
+			Runner:            runner,
+			LookPath:          func(string) (string, error) { return "/usr/bin/security", nil },
+			ResolveExecutable: func() (string, error) { return resolvedBinary, nil },
+		}
+
+		err := backend.Set(ctx, account, "bvd_sec_new")
+		require.ErrorIs(t, err, ErrLocked)
+		assert.False(t, deleteCalled, "delete must never run when snapshot read fails")
+	})
+
+	t.Run("non-duplicate add error never deletes existing item", func(t *testing.T) {
+		deleteCalled := false
+		runner := &recordedCommandRunner{}
+		runner.handler = func(spec commandSpec) commandResult {
+			switch spec.Args[0] {
+			case "default-keychain":
+				return commandResult{Stdout: `"` + loginKeychain + `"`}
+			case "show-keychain-info":
+				return commandResult{Stderr: `Keychain "` + loginKeychain + `" no-timeout`}
+			case "-i":
+				return commandResult{
+					ExitCode: 0,
+					Stderr:   "security: SecKeychainItemCreateFromContent (<NULL>): User interaction is not allowed.\n",
+				}
+			case "delete-generic-password":
+				deleteCalled = true
+				return commandResult{}
+			default:
+				return commandResult{}
+			}
+		}
+		backend := &KeychainBackend{
+			Runner:            runner,
+			LookPath:          func(string) (string, error) { return "/usr/bin/security", nil },
+			ResolveExecutable: func() (string, error) { return resolvedBinary, nil },
+		}
+
+		err := backend.Set(ctx, account, "bvd_sec_new")
+		require.ErrorIs(t, err, ErrLocked)
+		assert.False(t, deleteCalled, "delete must never run on non-duplicate add error")
+	})
 }
 
 func TestKeychainBackendRequiresUnlockedAndExecutablePath(t *testing.T) {
@@ -723,6 +925,94 @@ func TestFileBackendKeyFilePassphraseFileAndPrompt(t *testing.T) {
 		require.ErrorIs(t, err, ErrLocked)
 		assert.Contains(t, err.Error(), "BOVEDA_VAULT_PASSPHRASE")
 	})
+}
+
+func TestFileBackendConcurrentWritesPreserveAllEntries(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	keyBytes, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	keyPath := filepath.Join(dir, "vault.key")
+	require.NoError(t, os.WriteFile(keyPath, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o600))
+	vaultPath := filepath.Join(dir, DefaultFileName)
+
+	const workers = 16
+	var waitGroup sync.WaitGroup
+	errCh := make(chan error, workers)
+
+	for index := range workers {
+		waitGroup.Add(1)
+		go func(id int) {
+			defer waitGroup.Done()
+			// Construct a separate FileBackend instance per goroutine to exercise shared locking.
+			backend := NewFileBackend(FileOptions{
+				Path:        vaultPath,
+				KeyFilePath: keyPath,
+			})
+			account := ProfileClientSecretAccount(fmt.Sprintf("worker-%02d", id))
+			secret := fmt.Sprintf("bvd_sec_concurrent_%02d", id)
+			if setErr := backend.Set(ctx, account, secret); setErr != nil {
+				errCh <- setErr
+			}
+		}(index)
+	}
+	waitGroup.Wait()
+	close(errCh)
+	for setErr := range errCh {
+		require.NoError(t, setErr)
+	}
+
+	reader := NewFileBackend(FileOptions{
+		Path:        vaultPath,
+		KeyFilePath: keyPath,
+	})
+	for index := range workers {
+		account := ProfileClientSecretAccount(fmt.Sprintf("worker-%02d", index))
+		got, err := reader.Get(ctx, account)
+		require.NoError(t, err, "missing concurrent entry for %s", account)
+		assert.Equal(t, fmt.Sprintf("bvd_sec_concurrent_%02d", index), got)
+	}
+
+	// Concurrently delete even entries while updating odd entries; zero surviving entries may be lost.
+	var phase2 sync.WaitGroup
+	errCh2 := make(chan error, workers)
+	for index := range workers {
+		phase2.Add(1)
+		go func(id int) {
+			defer phase2.Done()
+			backend := NewFileBackend(FileOptions{
+				Path:        vaultPath,
+				KeyFilePath: keyPath,
+			})
+			account := ProfileClientSecretAccount(fmt.Sprintf("worker-%02d", id))
+			if id%2 == 0 {
+				if delErr := backend.Delete(ctx, account); delErr != nil {
+					errCh2 <- delErr
+				}
+			} else {
+				if setErr := backend.Set(ctx, account, fmt.Sprintf("bvd_sec_updated_%02d", id)); setErr != nil {
+					errCh2 <- setErr
+				}
+			}
+		}(index)
+	}
+	phase2.Wait()
+	close(errCh2)
+	for opErr := range errCh2 {
+		require.NoError(t, opErr)
+	}
+
+	for index := range workers {
+		account := ProfileClientSecretAccount(fmt.Sprintf("worker-%02d", index))
+		got, err := reader.Get(ctx, account)
+		if index%2 == 0 {
+			require.ErrorIs(t, err, ErrNotFound, "deleted entry %s must stay deleted", account)
+		} else {
+			require.NoError(t, err, "updated entry %s must survive concurrent deletes", account)
+			assert.Equal(t, fmt.Sprintf("bvd_sec_updated_%02d", index), got)
+		}
+	}
 }
 
 func flagValue(args []string, flag string) string {

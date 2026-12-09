@@ -442,3 +442,106 @@ func TestAuthVaultLockedReturnsAuthExitCodeAndDoesNotBlockExplicitLogin(t *testi
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	assert.True(t, strings.HasPrefix(strings.TrimSpace(rawToken), "bvd_tok_"))
 }
+
+func TestAuthProfileSetSessionOnlyFailsClosedWhenOldVaultLocked(t *testing.T) {
+	harness := newTestHarness(t)
+	creds := provisionUniversalIdentity(t, harness, "session-convert-user", true)
+
+	// Store initial Universal Auth profile in the encrypted file backend.
+	code, _, stderr := harness.run(
+		"",
+		"auth", "profile", "set", "convert-me",
+		"--url", harness.adminURL,
+		"--client-id", creds.ClientID,
+		"--client-secret", creds.ClientSecret,
+		"--default",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+
+	vaultPath, err := userConfigPath(credstore.DefaultFileName)
+	require.NoError(t, err)
+	validKeyFile := os.Getenv(envBovedaVaultKeyFile)
+
+	// Prepare a wrong keyfile so the old `file` vault is locked while `keychain` is active.
+	wrongKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	wrongKeyPath := filepath.Join(t.TempDir(), "wrong.key")
+	require.NoError(t, os.WriteFile(wrongKeyPath, []byte(hex.EncodeToString(wrongKey)+"\n"), 0o600))
+
+	lockedFileBackend := credstore.NewFileBackend(credstore.FileOptions{
+		Path:        vaultPath,
+		KeyFilePath: wrongKeyPath,
+	})
+	mockKeychain := newMemoryKeyringBackend(credstore.BackendKeychain, true, "unlocked mock keychain")
+	lockedManager, err := credstore.NewManager(credstore.Options{
+		Mode:        credstore.ModeAuto,
+		OSBackends:  []credstore.Backend{mockKeychain},
+		FileBackend: lockedFileBackend,
+	})
+	require.NoError(t, err)
+
+	// Converting to --session-only MUST fail closed because the previous client secret
+	// in the locked `file` vault cannot be deleted.
+	code, stdout, stderr := runCLIWithManager(
+		t,
+		lockedManager,
+		"auth", "profile", "set", "convert-me",
+		"--client-id", creds.ClientID,
+		"--client-secret", creds.ClientSecret,
+		"--session-only",
+		"--json",
+	)
+	assert.Equal(t, exitCodeAuth, code, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "previous client secret in file vault could not be deleted")
+	assert.NotContains(t, stderr, creds.ClientSecret)
+
+	// Verify profiles.json retained ClientSecretBackend="file" and was NOT overwritten.
+	store, err := loadProfileStore()
+	require.NoError(t, err)
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["convert-me"].ClientSecretBackend)
+	assert.False(t, store.Profiles["convert-me"].SessionOnly)
+	assert.Empty(t, store.Profiles["convert-me"].TokenBackend)
+
+	// Verify the newly minted session token was rolled back from keychain.
+	_, danglingInKeychain := mockKeychain.items[credstore.ProfileTokenAccount("convert-me")]
+	assert.False(t, danglingInKeychain, "failed conversion must not leave a dangling session token in keychain")
+
+	// Once the old `file` vault is unlocked, retrying --session-only succeeds and deletes the old secret.
+	unlockedFileBackend := credstore.NewFileBackend(credstore.FileOptions{
+		Path:        vaultPath,
+		KeyFilePath: validKeyFile,
+	})
+	unlockedManager, err := credstore.NewManager(credstore.Options{
+		Mode:        credstore.ModeAuto,
+		OSBackends:  []credstore.Backend{mockKeychain},
+		FileBackend: unlockedFileBackend,
+	})
+	require.NoError(t, err)
+
+	code, stdout, stderr = runCLIWithManager(
+		t,
+		unlockedManager,
+		"auth", "profile", "set", "convert-me",
+		"--client-id", creds.ClientID,
+		"--client-secret", creds.ClientSecret,
+		"--session-only",
+		"--json",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.NotContains(t, stdout, creds.ClientSecret)
+
+	// Old client secret is confirmed gone from `file` vault; session token is active in `keychain`.
+	_, err = unlockedFileBackend.Get(t.Context(), credstore.ProfileClientSecretAccount("convert-me"))
+	require.ErrorIs(t, err, credstore.ErrNotFound)
+
+	store, err = loadProfileStore()
+	require.NoError(t, err)
+	assert.True(t, store.Profiles["convert-me"].SessionOnly)
+	assert.Empty(t, store.Profiles["convert-me"].ClientSecretBackend)
+	assert.Equal(t, string(credstore.BackendKeychain), store.Profiles["convert-me"].TokenBackend)
+
+	code, whoamiOut, stderr := runCLIWithManager(t, unlockedManager, "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, whoamiOut, `"session-convert-user"`)
+}
