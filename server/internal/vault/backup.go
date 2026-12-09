@@ -170,6 +170,13 @@ func (v *Vault) completePendingRewrapLocked(ctx context.Context) error {
 	if err := v.rewrapAllObjectsLocked(ctx); err != nil {
 		return err
 	}
+	// The rewrap walks hydrated state, while the keys that may be dropped are the ones
+	// the store depends on. Those two sets have come apart before, so the store itself
+	// is checked: a key generation is retired only once every object is provably
+	// readable without it.
+	if err := v.verifyActiveGenerationLocked(ctx); err != nil {
+		return err
+	}
 	if v.keyring.DropRetiredDEKs() {
 		if err := v.persistKeyringLocked(ctx); err != nil {
 			v.logKeyringRetentionWarning(ctx, err)
@@ -178,11 +185,83 @@ func (v *Vault) completePendingRewrapLocked(ctx context.Context) error {
 	return nil
 }
 
+// verifyActiveGenerationLocked reads every vault object and decrypts it under the
+// active keys alone. An object that still needs a superseded key, or whose key names an
+// object kind this check does not recognize, fails the rewrap with the retained keys
+// left in place, so the vault stays openable and the operation can be re-run.
+func (v *Vault) verifyActiveGenerationLocked(ctx context.Context) error {
+	objectInfos, err := v.store.List(ctx, "vault/")
+	if err != nil {
+		return fmt.Errorf("%w: list vault objects to verify rewrap: %v", ErrRewrapIncomplete, err)
+	}
+
+	for _, info := range objectInfos {
+		// The keyring is wrapped by the KEK rather than a DEK, so it has no generation.
+		if info.Key == model.KeyringObjectKey {
+			continue
+		}
+		blob, getErr := v.store.Get(ctx, info.Key)
+		if getErr != nil {
+			return fmt.Errorf("%w: read %q to verify rewrap: %v", ErrRewrapIncomplete, info.Key, getErr)
+		}
+		if openErr := v.openWithActiveKeysLocked(info.Key, blob); openErr != nil {
+			return fmt.Errorf("%w: %q still requires a superseded key: %v", ErrRewrapIncomplete, info.Key, openErr)
+		}
+	}
+	return nil
+}
+
+// openWithActiveKeysLocked decrypts one vault object under the active keys, dispatching
+// on its object key exactly as hydration does. An unrecognized key is an error rather
+// than a skip: a new object kind must be rewrapped before its generation is retired.
+func (v *Vault) openWithActiveKeysLocked(objectKey string, blob []byte) error {
+	switch {
+	case objectKey == model.RevocationsObjectKey:
+		_, err := v.keyring.OpenVaultObjectWithActiveKey(revocationsAAD, blob)
+		return err
+
+	case strings.HasPrefix(objectKey, "vault/identities/") && strings.HasSuffix(objectKey, ".enc"):
+		identityID := strings.TrimSuffix(strings.TrimPrefix(objectKey, "vault/identities/"), ".enc")
+		_, err := v.keyring.OpenVaultObjectWithActiveKey(identityObjectAAD(identityID), blob)
+		return err
+
+	case strings.HasPrefix(objectKey, "vault/projects/") && strings.HasSuffix(objectKey, "/meta.enc"):
+		projectSlug := strings.TrimSuffix(strings.TrimPrefix(objectKey, "vault/projects/"), "/meta.enc")
+		_, err := v.keyring.OpenProjectObjectWithActiveKey(projectSlug, projectMetaAAD(projectSlug), blob)
+		return err
+
+	case isSecretObjectKey(objectKey):
+		projectSlug, _, ok := parseSecretObjectKey(objectKey)
+		if !ok {
+			return fmt.Errorf("secret object key %q is malformed", objectKey)
+		}
+		_, err := v.keyring.OpenProjectObjectWithActiveKey(projectSlug, secretObjectAAD(objectKey), blob)
+		return err
+
+	default:
+		return fmt.Errorf("unrecognized vault object kind")
+	}
+}
+
 func (v *Vault) rewrapAllObjectsLocked(ctx context.Context) error {
-	for _, projectSlug := range slices.Sorted(maps.Keys(v.projects)) {
-		project := v.projects[projectSlug]
-		if err := v.persistProjectLocked(ctx, project); err != nil {
-			return fmt.Errorf("%w: rewrap project %q: %v", ErrRewrapIncomplete, projectSlug, err)
+	// Secrets are traversed by their own project keys rather than through v.projects.
+	// An interrupted restore can leave a project's secrets in the store without its
+	// metadata object, because the two are written separately; those secrets are still
+	// hydrated and read, so a rewrap that skipped them would drop the only key that
+	// opens them.
+	projectSlugs := make(map[string]struct{}, len(v.projects)+len(v.secrets))
+	for projectSlug := range v.projects {
+		projectSlugs[projectSlug] = struct{}{}
+	}
+	for projectSlug := range v.secrets {
+		projectSlugs[projectSlug] = struct{}{}
+	}
+
+	for _, projectSlug := range slices.Sorted(maps.Keys(projectSlugs)) {
+		if project, recorded := v.projects[projectSlug]; recorded {
+			if err := v.persistProjectLocked(ctx, project); err != nil {
+				return fmt.Errorf("%w: rewrap project %q: %v", ErrRewrapIncomplete, projectSlug, err)
+			}
 		}
 
 		for _, environmentSlug := range slices.Sorted(maps.Keys(v.secrets[projectSlug])) {

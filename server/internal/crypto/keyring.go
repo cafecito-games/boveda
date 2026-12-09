@@ -383,6 +383,32 @@ func (k *Keyring) OpenVaultObject(aad string, blob []byte) ([]byte, error) {
 	return openWithCandidates(candidates, aad, blob)
 }
 
+// OpenVaultObjectWithActiveKey decrypts a vault-scoped object under the active vault
+// DEK only, without falling back to retained generations. Callers use it to prove that
+// an object no longer depends on a superseded key.
+func (k *Keyring) OpenVaultObjectWithActiveKey(aad string, blob []byte) ([]byte, error) {
+	k.mu.RLock()
+	active := bytes.Clone(k.data.VaultDEK)
+	k.mu.RUnlock()
+	if len(active) != KeySize {
+		return nil, errors.New("keyring holds no active vault DEK")
+	}
+	return openWithCandidates([][]byte{active}, aad, blob)
+}
+
+// OpenProjectObjectWithActiveKey decrypts a project-scoped object under the project's
+// active DEK only, without falling back to retained generations.
+func (k *Keyring) OpenProjectObjectWithActiveKey(project, aad string, blob []byte) ([]byte, error) {
+	k.mu.RLock()
+	active, hasActive := k.data.ProjectDEKs[project]
+	activeClone := bytes.Clone(active)
+	k.mu.RUnlock()
+	if !hasActive {
+		return nil, fmt.Errorf("%w: %s", ErrProjectDEKNotFound, project)
+	}
+	return openWithCandidates([][]byte{activeClone}, aad, blob)
+}
+
 func openWithCandidates(candidates [][]byte, aad string, blob []byte) ([]byte, error) {
 	var firstErr error
 	for _, dek := range candidates {

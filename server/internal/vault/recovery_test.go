@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -28,6 +30,9 @@ type faultyStore struct {
 	deleteCalls atomic.Int64
 	failPutAt   int64
 	failDelete  int64
+
+	failPutKeyMutex sync.Mutex
+	failPutKey      string
 }
 
 func newFaultyStore(inner storage.Store) *faultyStore {
@@ -44,13 +49,31 @@ func (s *faultyStore) failOnDeleteNumber(n int64) {
 	s.failDelete = n
 }
 
+// failOnPutKeyContaining fails the write of any object whose key contains substring, so
+// a specific object can be left out of a half-finished operation.
+func (s *faultyStore) failOnPutKeyContaining(substring string) {
+	s.failPutKeyMutex.Lock()
+	defer s.failPutKeyMutex.Unlock()
+	s.failPutKey = substring
+}
+
+func (s *faultyStore) putKeyFailure() string {
+	s.failPutKeyMutex.Lock()
+	defer s.failPutKeyMutex.Unlock()
+	return s.failPutKey
+}
+
 func (s *faultyStore) clearFailures() {
 	s.failPutAt = 0
 	s.failDelete = 0
+	s.failOnPutKeyContaining("")
 }
 
 func (s *faultyStore) Put(ctx context.Context, key string, data []byte, contentType string) error {
 	if attempt := s.putCalls.Add(1); s.failPutAt > 0 && attempt == s.failPutAt {
+		return fmt.Errorf("%w: put %q", errInjectedStorageFailure, key)
+	}
+	if substring := s.putKeyFailure(); substring != "" && strings.Contains(key, substring) {
 		return fmt.Errorf("%w: put %q", errInjectedStorageFailure, key)
 	}
 	return s.Store.Put(ctx, key, data, contentType)
@@ -604,6 +627,95 @@ func TestRestoreOfABundleCapturedMidRewrapKeepsItsOwnGenerations(t *testing.T) {
 
 	// A later rewrap settles the bundle's generations as usual.
 	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	_, err = resumed.Rekey(ctx, resumedAdmin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-settled", RewrapAll: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, resumed.keyring.RetiredGenerationCount())
+	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}
+
+func TestRekeyRewrapsSecretsWhoseProjectMetadataIsMissing(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("rewrap-orphan-secret"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	_, err := vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
+		Slug:         "gamma",
+		Environments: []string{"prod"},
+	})
+	require.NoError(t, err)
+	_, err = vaultEngine.PutSecret(ctx, admin, "gamma", "prod", "ORPHAN_SECRET", model.PutSecretRequest{
+		Path:          "/",
+		Value:         "orphan-value",
+		CreateFolders: true,
+	})
+	require.NoError(t, err)
+	orphan := seededRecord{project: "gamma", environment: "prod", name: "ORPHAN_SECRET", value: "orphan-value"}
+
+	bundle, err := vaultEngine.ExportBackup(ctx, admin)
+	require.NoError(t, err)
+	require.NoError(t, vaultEngine.DeleteProject(ctx, admin, "gamma"))
+
+	// Restore writes a project's secret objects before its metadata object, so a
+	// failure in between leaves secrets in the store with no project record. They are
+	// still readable, so a later rewrap must cover them.
+	store.failOnPutKeyContaining("projects/gamma/meta.enc")
+	err = vaultEngine.RestoreBackup(ctx, admin, bundle)
+	require.ErrorIs(t, err, ErrRestoreIncomplete)
+	store.clearFailures()
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	reopened, reopenedAdmin := openTestVault(t, store, kekHex, nil)
+	require.Contains(t, reopened.secrets, "gamma", "the orphan secret must still be hydrated")
+	require.NotContains(t, reopened.projects, "gamma", "the project record is the object that failed to write")
+
+	// A rewrap that skipped the orphan would then drop the only key that opens it.
+	_, err = reopened.Rekey(ctx, reopenedAdmin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-rotated", RewrapAll: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, append(records, orphan), false)
+}
+
+func TestRekeyRefusesToRetireKeysWhileAnObjectItDoesNotKnowRemains(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := storage.NewMemoryStore("rewrap-unknown-object")
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	// An object kind the rewrap does not cover must block retirement of the keys it
+	// might depend on, rather than being silently left behind under a dropped key.
+	sealed, err := vaultEngine.keyring.SealVaultObject("unknown:v1", []byte("payload"))
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, "vault/future/thing.enc", sealed, "application/json"))
+
+	_, err = vaultEngine.Rekey(ctx, admin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-rotated", RewrapAll: true,
+	})
+	require.ErrorIs(t, err, ErrRewrapIncomplete)
+	assert.Positive(t, vaultEngine.keyring.RetiredGenerationCount(),
+		"the superseded keys must be kept while an unverified object remains")
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	// The vault still opens, and the operation is re-runnable once the object is gone.
+	assertRecordsReadable(t, store, kekHex, records, true)
+
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	require.NoError(t, store.Delete(ctx, "vault/future/thing.enc"))
 	_, err = resumed.Rekey(ctx, resumedAdmin, model.RekeyRequest{
 		NewKEK: kekHex, NewKEKID: "kek-settled", RewrapAll: true,
 	})
