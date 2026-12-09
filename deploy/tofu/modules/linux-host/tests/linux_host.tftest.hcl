@@ -23,6 +23,11 @@ run "observe_disabled" {
     condition     = !strcontains(output.cloud_init, "BOVEDA_S3_SECRET_KEY=")
     error_message = "Rendered cloud-init must never contain an Object Storage credential value."
   }
+
+  assert {
+    condition     = strcontains(output.cloud_init, "asset=\"boveda_$${version}_linux_$${arch}.tar.gz\"")
+    error_message = "The Boveda release asset must preserve shell version and architecture expansion."
+  }
 }
 
 run "observe_enabled" {
@@ -47,6 +52,11 @@ run "observe_enabled" {
   assert {
     condition     = strcontains(output.cloud_init, "endpoint: \"https://observe.example.com\"")
     error_message = "Observe endpoint normalization must remove a trailing slash."
+  }
+
+  assert {
+    condition     = strcontains(output.cloud_init, "asset=\"observe-scout_$${version}_linux_$${arch}.deb\"")
+    error_message = "The Observe Scout asset must preserve shell version and architecture expansion."
   }
 }
 
