@@ -11,17 +11,17 @@
 Boveda is a minimal, zero-database, single-binary secret management server, local token-broker agent, CLI, and interactive TUI backed by S3-compatible object storage. It replaces hosted Infisical (and its per-identity / RBAC paywalls) across operator workstations, AI agent hosts, production VMs, and GitHub Actions CI while keeping infrastructure cost near zero on a single `$5/mo` Linode VM (or co-located on an existing small VM) plus Linode Object Storage.
 
 ### Goals
-- **Full Infisical feature replacement for `uzir` workflows:** Projects, environments, arbitrary nested folders, secret version history and rollback, unlimited Universal Auth machine identities, GitHub Actions OIDC authentication, and a local rotating token-broker daemon (`boveda agent`).
+- **Full Infisical workflow replacement:** Projects, environments, arbitrary nested folders, secret version history and rollback, unlimited Universal Auth machine identities, GitHub Actions OIDC authentication, and a local rotating token-broker daemon (`boveda agent`).
 - **True fine-grained authorization for free:** Per-identity allow/deny path policies scoped by `(project, environment, path glob, actions)` plus per-identity network scoping (`private_only` vs `any`) and optional CIDR allowlists.
 - **Exact-byte secret fidelity:** Preserves trailing spaces, trailing newlines, multiline PEM blocks, and raw binary files without mutation or silent truncation.
 - **Zero external database dependencies:** S3-compatible object storage (Linode Object Storage, AWS S3, Cloudflare R2, MinIO) is the durable source of truth via a pure-Go AWS Signature V4 client, with zero plaintext ever written to S3 (envelope encryption with `XChaCha20-Poly1305` and bound AAD).
 - **Split-listener security boundary (no hard Tailscale requirement):** Public/workload HTTPS listener (terminated directly via Caddy TLS 1.3 on Linode so external/CI runners such as Blacksmith can fetch secrets without joining Tailscale) separated from a private/admin listener (bound to loopback/Tailscale via `tailscale serve` or SSH tunnel) where admin and TUI routes live exclusively.
 - **CLI + TUI first (no custom Web UI):** Cobra CLI with universal `--json`, strict `stdout`/`stderr` separation, and `boveda describe --json`, paired with a Bubble Tea + Lip Gloss interactive TUI (`boveda tui`) modeled after `observe`.
-- **AI-agent native:** Context-safe commands (`secret list` omits values by default, `secret get --out-file`, `boveda run`, `whoami --json`, `policy check --json`, `describe --json`) plus an installable `npx skills` package under `skills/boveda/` and a complete `uzir` migration guide.
+- **AI-agent native:** Context-safe commands (`secret list` omits values by default, `secret get --out-file`, `boveda run`, `whoami --json`, `policy check --json`, `describe --json`) plus an installable `npx skills` package under `skills/boveda/` and a generic Infisical migration guide.
 
 ### Non-Goals (v1)
 - Web UI / browser dashboard (replaced by CLI + interactive TUI).
-- Infisical wire-protocol compatibility shim (consumers migrate cleanly to Boveda's native `/v1/*` API and `sdk/go` Go SDK using `boveda import infisical` and `docs/uzir-migration.md`).
+- Infisical wire-protocol compatibility shim (consumers migrate cleanly to Boveda's native `/v1/*` API and `sdk/go` Go SDK using `boveda import infisical` and `docs/infisical-migration.md`).
 - Dynamic secret generation engines (e.g., Vault-style ephemeral PostgreSQL role creation or AWS STS minting).
 - Secret reference interpolation (`${OTHER_SECRET}`) — stored values are always returned verbatim.
 - Multi-node active-active clustering (deliberate single-instance simplicity; stateless VM recovery from S3 takes seconds).
@@ -91,7 +91,7 @@ Boveda is a minimal, zero-database, single-binary secret management server, loca
 ## 3. Domain Model, Identities & Authorization
 
 ### 3.1 Secret Hierarchy
-- **Project:** Identified by URL-safe `slug` (e.g., `uzirctl`, `control`, `uzir-agents`), with a display name, description, and isolated per-project DEK.
+- **Project:** Identified by URL-safe `slug` (e.g., `app`, `infrastructure`, `agent-config`), with a display name, description, and isolated per-project DEK.
 - **Environment:** Scoped inside a project by `slug` (e.g., `prod`, `dev`, `staging`).
 - **Folder:** POSIX-style normalized path starting with `/` (e.g., `/`, `/deploy`, `/keys`, `/control/nodes/latte`, `/client/ios`). Root `/` always exists. Intermediate folders can be auto-created via `ensure` or `create_folders=true` on secret writes.
 - **Secret:** Identified by `(project, env, path, name)`.
@@ -132,14 +132,14 @@ Every identity specifies:
 - `policies`: ordered list of rules:
   ```yaml
   - effect: allow # or deny
-    projects: ["uzirctl"]
+    projects: ["app"]
     environments: ["prod"]
     paths: ["/**"]
     actions: ["read", "list"]
   - effect: deny
-    projects: ["uzirctl"]
+    projects: ["app"]
     environments: ["prod"]
-    paths: ["/uziredit/**", "/client/**"]
+    paths: ["/signing/**", "/backups/**"]
     actions: ["*"]
   ```
 - **Evaluation semantics:** Default-deny. A request is permitted if and only if at least one `allow` rule matches `(project, env, path, action)` and **no** `deny` rule matches.
@@ -222,10 +222,10 @@ Pure-Go AWS Signature V4 client over `net/http` (supporting path-style and virtu
 - `POST /v1/admin/backup` — stream encrypted portable vault snapshot for offline DR.
 
 ### 5.3 Public Go SDK (`sdk/go/`)
-Designed for direct consumption by `uzirctl` and other Cafecito Games Go tools:
+Designed for direct consumption by CLIs, services, and other Go tools:
 - Clean `Client` supporting `WithToken`, `WithTokenFile` (re-reads broker sink dynamically on every auth/401), `WithUniversalAuth`, and `WithGitHubOIDC` (`ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN` or pre-minted `BOVEDA_OIDC_JWT`).
 - Built-in exponential-backoff retries on transport errors, `429`, and `5xx`, plus automatic single re-auth on `401`.
-- Optional per-folder secret cache helper for bulk consumers like `uzirctl`.
+- Optional per-folder secret cache helper for bulk consumers.
 
 ---
 
@@ -245,7 +245,7 @@ Designed for direct consumption by `uzirctl` and other Cafecito Games Go tools:
   - `boveda secret` — `list` (metadata only by default; `--reveal` opt-in), `get` (`--raw`, `--out-file <path> --mode 0600`, `--version`), `set` (`--from-file`, `--stdin`, `--trim-newline`, `--base64`, `$EDITOR`, or masked prompt), `delete`, `versions`, `rollback`.
   - `boveda identity` — `list`, `create`, `get`, `update`, `delete`, `secret create/revoke`, `oidc set`, `policy set/check`, `revoke-tokens`.
   - `boveda run --project <p> --env <e> --path </...> [--recursive] -- <cmd...>` — inject secrets directly into a child process environment without writing `.env` files to disk.
-  - `boveda export --project <p> --env <e> --path </...> --format dotenv|json|ini|shell [--merge-file ...]` — export secrets cleanly (supports replacing `uzir`'s `fetch-local-config.sh`).
+  - `boveda export --project <p> --env <e> --path </...> --format dotenv|json|ini|shell [--merge-file ...]` — export secrets cleanly for consumers that require files.
   - `boveda audit list` — query audit events.
   - `boveda admin status|rekey|backup|restore` — vault administration and DR.
   - `boveda import infisical` — authenticate to Infisical (Universal Auth or token), export selected projects/envs/folders into Boveda, and verify byte-for-byte parity (with `--dry-run`).
@@ -266,7 +266,7 @@ Installed via `npx skills add cafecito-games/boveda` from `skills/boveda/`:
 - `skills/boveda/SKILL.md` — concise orient-first guide (`boveda version --json`, `boveda describe --json`, `boveda whoami --json`), safe secret-handling workflow, and common tasks.
 - `skills/boveda/references/commands.md` — complete command, flag, policy grammar, OIDC setup, and `boveda agent` reference.
 - `skills/boveda/references/security.md` — agent hygiene rules (never print raw secrets into chat/logs/commits; prefer `boveda secret list --json`, `boveda secret get --out-file`, and `boveda run`; check `boveda whoami --json` and `boveda policy check --json` before mutating).
-- `skills/boveda/references/uzir-migration.md` (and `docs/uzir-migration.md`) — end-to-end guide for an agent or operator to migrate `cafecito-games/uzir` (`uzirctl` backend, `fetch-local-config.sh`, credential bridge, `boveda agent` systemd unit, and GitHub Actions workflows including Blacksmith `infrastructure-plan.yml`) off Infisical onto Boveda.
+- `skills/boveda/references/infisical-migration.md` (and `docs/infisical-migration.md`) — reusable end-to-end guide for an agent or operator to inventory, import, verify, cut over, and retire any Infisical-backed project without exposing deployment-specific details.
 
 ---
 
@@ -291,8 +291,8 @@ boveda/
 ├── android/                   # Placeholder README for future Android client
 ├── api/                       # Language-neutral OpenAPI specs and shared test fixtures
 ├── docs/
-│   ├── runbooks/releasing.md  # Two-step release order, tag formats, and GOWORK=off gate
-│   └── uzir-migration.md      # Complete agent-ready migration guide for cafecito-games/uzir
+│   ├── infisical-migration.md # Generic agent-ready Infisical migration guide
+│   └── runbooks/              # Operational release and signing runbooks
 ├── sdk/
 │   └── go/                    # Public Go SDK module (github.com/cafecito-games/boveda/sdk/go)
 ├── server/

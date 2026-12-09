@@ -374,12 +374,12 @@ Save the project and environment you use with each auth profile in
 ```yaml
 profiles:
   work:
-    project: oakhaven
+    project: app
     env: development
 ```
 
 With an existing profile named `work`, run `boveda auth profile use work` once.
-Then `boveda secret list` uses `oakhaven/development`. Add `--env staging` to
+Then `boveda secret list` uses `app/development`. Add `--env staging` to
 target staging for a single call.
 
 Profile selection follows `--profile`, `BOVEDA_PROFILE`, then the saved default
@@ -396,15 +396,15 @@ Install the standalone Go SDK module:
 go get github.com/cafecito-games/boveda/sdk/go
 ```
 
-Embed Bóveda directly in Go tools (`uzirctl`, CLIs, services) with automatic retries, single `401`
+Embed Bóveda directly in Go tools (CLIs, services, and internal automation) with automatic retries, single `401`
 re-authentication, broker sink reloading, Universal Auth, and GitHub OIDC auto-detection:
 
 ```go
 import client "github.com/cafecito-games/boveda/sdk/go"
 
 c, err := client.New(
-    "https://boveda.uzir.net",
-    client.WithTokenFile("/run/boveda/uzirctl-token"),
+    "https://boveda.example.com",
+    client.WithTokenFile("/run/boveda/app-token"),
 )
 ```
 
@@ -581,7 +581,7 @@ exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runti
 ## Documentation
 
 - [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
-- [docs/uzir-migration.md](docs/uzir-migration.md) — step-by-step operator and agent runbook for migrating `cafecito-games/uzir` from Infisical to Bóveda.
+- [docs/infisical-migration.md](docs/infisical-migration.md) — generic operator and agent runbook for migrating projects from Infisical to Bóveda.
 - [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
 - [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, and `GOWORK=off` gate.
 

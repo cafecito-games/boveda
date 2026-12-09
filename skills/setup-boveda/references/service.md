@@ -114,7 +114,7 @@ sudo chown root:boveda-agent /etc/boveda/agent-app.yaml && sudo chmod 0440 /etc/
 ```
 
 Set `Group=` in `boveda-agent@.service` to your consumer reader group (e.g., `boveda-readers` or
-`uzir-agents`) so `RuntimeDirectory=boveda` (`/run/boveda`, tmpfs, mode `0750`) lets readers open
+`app-agents`) so `RuntimeDirectory=boveda` (`/run/boveda`, tmpfs, mode `0750`) lets readers open
 the `0640` token sink while keeping `/etc/boveda/*.client-secret` completely unreadable to them:
 
 ```sh

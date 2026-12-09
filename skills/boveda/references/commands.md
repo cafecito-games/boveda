@@ -56,8 +56,8 @@ Exit codes: `0` success, `1` runtime/API failure, `2` usage/flag error, `3` auth
 Matches `model.CreateIdentityRequest` / `model.Identity`:
 
 ```yaml
-id: uzir-ci                     # optional slug; generated if omitted
-name: uzir-ci                   # required
+id: app-ci                      # optional slug; generated if omitted
+name: app-ci                    # required
 description: "CI read-only"     # optional
 auth_type: oidc                 # "universal" | "oidc" | "admin"
 is_admin: false                 # true only for admin identities (Admin Listener)
@@ -69,11 +69,11 @@ oidc:                           # required when auth_type: oidc
   provider: github              # optional label ("github", "generic")
   issuer: https://token.actions.githubusercontent.com
   jwks_url: ""                  # optional override; discovered from issuer by default
-  audience: https://boveda.uzir.net
-  subject: "repo:cafecito-games/uzir:environment:*"
+  audience: https://boveda.example.com
+  subject: "repo:example-org/example-app:environment:*"
   claims:
     repository:
-      - "cafecito-games/uzir"
+      - "example-org/example-app"
     ref:
       - "refs/heads/main"
     environment:
@@ -81,14 +81,14 @@ oidc:                           # required when auth_type: oidc
       - "infrastructure-plan"
 policies:
   - effect: allow               # "allow" | "deny" (default-deny; deny always wins)
-    projects: ["uzirctl"]       # slug list or ["*"]
+    projects: ["app"]           # slug list or ["*"]
     environments: ["prod"]      # slug list or ["*"]
     paths: ["/**"]              # glob patterns: "*" single segment, "**" recursive
     actions: ["list", "read"]   # "list" | "read" | "write" | "delete" | "admin" | "*"
   - effect: deny
-    projects: ["uzirctl"]
+    projects: ["app"]
     environments: ["prod"]
-    paths: ["/uziredit/**", "/client/**"]
+    paths: ["/signing/**", "/backups/**"]
     actions: ["*"]
 ```
 
