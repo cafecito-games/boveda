@@ -239,14 +239,23 @@ func TestLocalStackVaultDurabilityEncryptionAndAuditAcrossRestart(t *testing.T) 
 	require.NoError(t, err)
 	defer decoder.Close()
 	for _, archive := range auditObjects {
-		assert.True(t, strings.HasSuffix(archive.Key, ".jsonl.zst"), "unexpected audit key %q", archive.Key)
-		compressed, getErr := rawStore.Get(ctx, archive.Key)
+		assert.True(t, strings.HasSuffix(archive.Key, ".jsonl.zst.enc"), "unexpected audit key %q", archive.Key)
+		sealed, getErr := rawStore.Get(ctx, archive.Key)
 		require.NoError(t, getErr)
-		plain, decErr := decoder.DecodeAll(compressed, nil)
-		require.NoError(t, decErr)
-		assert.NotContains(t, string(plain), "super-secret-db-password")
-		assert.NotContains(t, string(plain), secretResp.ClientSecret)
-		assert.NotContains(t, string(plain), loginResp.AccessToken)
+
+		// A sealed archive is opaque in the bucket: it does not decode as a zstd
+		// stream, and it exposes neither secret values nor the event metadata that
+		// says who touched which path.
+		_, decErr := decoder.DecodeAll(sealed, nil)
+		require.Error(t, decErr, "archive %q must not be readable as plaintext zstd", archive.Key)
+
+		rawText := string(sealed)
+		assert.NotContains(t, rawText, "super-secret-db-password")
+		assert.NotContains(t, rawText, secretResp.ClientSecret)
+		assert.NotContains(t, rawText, loginResp.AccessToken)
+		assert.NotContains(t, rawText, "payments-svc")
+		assert.NotContains(t, rawText, "db_password")
+		assert.NotContains(t, rawText, "secret.read")
 	}
 
 	// Cold-start a brand-new Vault against the same LocalStack S3 bucket and verify full hydration.
