@@ -72,7 +72,7 @@ On shared or unattended Linux agent hosts, run `boveda agent` under a dedicated 
 - `RuntimeDirectory=boveda`, `RuntimeDirectoryMode=0750`, `RuntimeDirectoryPreserve=no`, `UMask=0027`
 - `sink_path: /run/boveda/<profile>-token`, `sink_mode: 0640`
 
-Consumers export `BOVEDA_TOKEN_FILE=/run/boveda/<profile>-token` (a path, not a token value). Processes running as the agent user can read only a short-lived rotating token on tmpfs — never the long-lived client secret — and deleting any legacy secret-manager credential files completes the boundary.
+Consumers export `BOVEDA_TOKEN_FILE=/run/boveda/<profile>-token` (a path, not a token value) or repoint an existing CLI profile with `boveda auth profile set <name> --token-file /run/boveda/<profile>-token --json` (which clears any previously stored `client_id`/`client_secret` while preserving the profile's URL and default status). Verify with `boveda auth profile list --json` that `has_client_secret` and `warnings` are absent. Processes running as the agent user can read only a short-lived rotating token on tmpfs — never the long-lived client secret — and deleting any legacy secret-manager credential files completes the boundary.
 
 ## Master Key (KEK) Backup, Rekey & Disaster Recovery
 

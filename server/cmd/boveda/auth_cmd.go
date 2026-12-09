@@ -305,7 +305,11 @@ func (app *cliApp) newAuthProfileListCommand() *cobra.Command {
 
 			entries := make([]sanitizedProfile, 0, len(names))
 			for _, name := range names {
-				entries = append(entries, store.Profiles[name].sanitized(name == store.DefaultProfile))
+				profile := store.Profiles[name]
+				if strings.TrimSpace(profile.Name) == "" {
+					profile.Name = name
+				}
+				entries = append(entries, profile.sanitized(name == store.DefaultProfile))
 			}
 
 			if app.jsonOutput {
@@ -330,24 +334,45 @@ func (app *cliApp) newAuthProfileListCommand() *cobra.Command {
 				authSummary := summarizeProfileAuth(entry)
 				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", entry.Name, defaultMark, entry.URL, authSummary)
 			}
-			return runtimeError(writer.Flush())
+			if err := writer.Flush(); err != nil {
+				return runtimeError(err)
+			}
+			for _, entry := range entries {
+				for _, warning := range entry.Warnings {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: profile %q: %s\n", entry.Name, warning)
+				}
+			}
+			return nil
 		},
 	}
 }
 
 func summarizeProfileAuth(profile sanitizedProfile) string {
+	base := "none"
 	switch {
-	case profile.TokenFile != "":
-		return "token-file:" + profile.TokenFile
 	case profile.HasToken:
-		return "token"
-	case profile.ClientID != "":
-		return "universal:" + profile.ClientID
-	case profile.IdentityID != "":
-		return "oidc:" + profile.IdentityID
-	default:
-		return "none"
+		base = "token"
+	case strings.TrimSpace(profile.TokenFile) != "":
+		base = "token-file:" + strings.TrimSpace(profile.TokenFile)
+	case strings.TrimSpace(profile.ClientID) != "":
+		base = "universal:" + strings.TrimSpace(profile.ClientID)
+	case profile.HasClientSecret:
+		base = "universal"
+	case strings.TrimSpace(profile.IdentityID) != "":
+		base = "oidc:" + strings.TrimSpace(profile.IdentityID)
+	case strings.TrimSpace(profile.Audience) != "":
+		base = "oidc"
 	}
+
+	methods := profile.storedAuthMethods()
+	if len(methods) > 1 {
+		names := make([]string, 0, len(methods))
+		for _, method := range methods {
+			names = append(names, string(method))
+		}
+		return fmt.Sprintf("%s [multiple auth methods: %s]", base, strings.Join(names, ", "))
+	}
+	return base
 }
 
 func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
@@ -365,7 +390,11 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set <name>",
 		Short: "Create or update a named client profile",
-		Args:  cobra.ExactArgs(1),
+		Long: "Create or update a named client profile.\n\n" +
+			"Authentication methods (--token-file, --token, --client-id/--client-secret, --identity-id/--audience)\n" +
+			"are mutually exclusive: setting a new authentication method clears any previously stored credentials\n" +
+			"from other methods while preserving unrelated fields such as --url and default status.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			if name == "" {
@@ -379,26 +408,17 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 
 			entry := store.Profiles[name]
 			entry.Name = name
-			if cmd.Flags().Changed("url") {
-				entry.URL = strings.TrimSpace(profileURL)
+			update := profileUpdate{
+				URL:          profileFlagUpdate{set: cmd.Flags().Changed("url"), value: profileURL},
+				TokenFile:    profileFlagUpdate{set: cmd.Flags().Changed("token-file"), value: tokenFile},
+				Token:        profileFlagUpdate{set: cmd.Flags().Changed("token"), value: token},
+				ClientID:     profileFlagUpdate{set: cmd.Flags().Changed("client-id"), value: clientID},
+				ClientSecret: profileFlagUpdate{set: cmd.Flags().Changed("client-secret"), value: clientSecret},
+				IdentityID:   profileFlagUpdate{set: cmd.Flags().Changed("identity-id"), value: identityID},
+				Audience:     profileFlagUpdate{set: cmd.Flags().Changed("audience"), value: audience},
 			}
-			if cmd.Flags().Changed("token-file") {
-				entry.TokenFile = strings.TrimSpace(tokenFile)
-			}
-			if cmd.Flags().Changed("token") {
-				entry.Token = strings.TrimSpace(token)
-			}
-			if cmd.Flags().Changed("client-id") {
-				entry.ClientID = strings.TrimSpace(clientID)
-			}
-			if cmd.Flags().Changed("client-secret") {
-				entry.ClientSecret = strings.TrimSpace(clientSecret)
-			}
-			if cmd.Flags().Changed("identity-id") {
-				entry.IdentityID = strings.TrimSpace(identityID)
-			}
-			if cmd.Flags().Changed("audience") {
-				entry.Audience = strings.TrimSpace(audience)
+			if err := applyProfileUpdate(&entry, update); err != nil {
+				return err
 			}
 
 			store.Profiles[name] = entry
@@ -415,6 +435,9 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				return app.writeJSON(cmd, sanitized)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Saved profile %q (default=%t)\n", name, sanitized.Default)
+			for _, warning := range sanitized.Warnings {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: profile %q: %s\n", name, warning)
+			}
 			return nil
 		},
 	}

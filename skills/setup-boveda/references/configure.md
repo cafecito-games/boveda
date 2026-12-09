@@ -309,8 +309,12 @@ Verify the broker configuration once before enabling the systemd unit:
 boveda agent --config /etc/boveda/agent-app.yaml --once --json
 ```
 
-Consumers then set `BOVEDA_TOKEN_FILE=/run/boveda/app-token` and never see the long-lived client
-secret. See [service.md](service.md) for the `boveda-agent@.service` systemd unit.
+Consumers then set `BOVEDA_TOKEN_FILE=/run/boveda/app-token` — or repoint an existing CLI profile
+with `boveda auth profile set <name> --token-file /run/boveda/app-token --json`, which clears any
+stored `client_id`/`client_secret` on that profile while preserving its `url` and default status —
+so they never see the long-lived client secret. Verify with `boveda auth profile list --json` that
+`has_client_secret` and `warnings` are absent. See [service.md](service.md) for the
+`boveda-agent@.service` systemd unit.
 
 [example]: https://github.com/cafecito-games/boveda/blob/main/server/configs/example.yaml
 [container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml
