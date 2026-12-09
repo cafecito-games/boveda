@@ -78,18 +78,95 @@ func WithOIDCJWT(identityID, rawJWT string) Option {
 	})
 }
 
-// NewFromEnv constructs a Client from standard BOVEDA_* environment variables.
-// Supported authentication modes (in order of precedence):
-//   - BOVEDA_TOKEN_FILE
-//   - BOVEDA_TOKEN
-//   - BOVEDA_IDENTITY_ID with BOVEDA_OIDC_JWT or ACTIONS_ID_TOKEN_REQUEST_URL + ACTIONS_ID_TOKEN_REQUEST_TOKEN
-//   - BOVEDA_CLIENT_ID + BOVEDA_CLIENT_SECRET
+// NewFromEnv constructs a Client using the standard resolution order:
+//  1. Explicit Options passed by the caller (e.g. WithBaseURL, WithToken, WithTokenFile, WithUniversalAuth).
+//  2. Environment variables (BOVEDA_URL and BOVEDA_TOKEN_FILE, BOVEDA_TOKEN, BOVEDA_IDENTITY_ID with
+//     BOVEDA_OIDC_JWT or ACTIONS_ID_TOKEN_REQUEST_URL + ACTIONS_ID_TOKEN_REQUEST_TOKEN, or
+//     BOVEDA_CLIENT_ID + BOVEDA_CLIENT_SECRET).
+//  3. The CLI profile store ($XDG_CONFIG_HOME/boveda/profiles.json or ~/.config/boveda/profiles.json),
+//     selecting the profile named by WithProfile, else BOVEDA_PROFILE, else default_profile.
 func NewFromEnv(extraOptions ...Option) (*Client, error) {
-	baseURL := strings.TrimSpace(os.Getenv(envURL))
-	if baseURL == "" {
-		return nil, fmt.Errorf("boveda client: %s is not set", envURL)
+	apiClient := newDefaultClient(os.Getenv(envURL))
+	apiClient.applyOptions(extraOptions)
+
+	profileName := apiClient.profileName
+	explicitProfile := apiClient.profileExplicit
+	if !explicitProfile {
+		if envProfileName := strings.TrimSpace(os.Getenv(envProfile)); envProfileName != "" {
+			profileName = envProfileName
+			explicitProfile = true
+		}
 	}
 
+	if apiClient.authenticator == nil {
+		envAuthenticator, err := resolveEnvAuthenticator()
+		if err != nil {
+			return nil, err
+		}
+		apiClient.authenticator = envAuthenticator
+	}
+
+	var selectedProfileName string
+	var profileStoreErr error
+	if explicitProfile || apiClient.baseURL == "" || apiClient.authenticator == nil {
+		loaded, err := loadSelectedProfile(apiClient.profileFile, profileName, explicitProfile)
+		if err != nil {
+			return nil, err
+		}
+		selectedProfileName = loaded.profileName
+		profileStoreErr = loaded.storePathErr
+		if loaded.profile != nil {
+			if apiClient.baseURL == "" {
+				apiClient.baseURL = strings.TrimSpace(loaded.profile.URL)
+			}
+			if apiClient.authenticator == nil {
+				profileAuthenticator, err := resolveProfileAuthenticator(selectedProfileName, *loaded.profile, true)
+				if err != nil {
+					return nil, err
+				}
+				apiClient.authenticator = profileAuthenticator
+			}
+		}
+	}
+
+	if apiClient.baseURL == "" {
+		if selectedProfileName != "" {
+			return nil, fmt.Errorf("boveda client: %s is not set and profile %q has no url", envURL, selectedProfileName)
+		}
+		if profileStoreErr != nil {
+			return nil, fmt.Errorf("boveda client: %s is not set and profile store could not be located: %w", envURL, profileStoreErr)
+		}
+		return nil, fmt.Errorf("boveda client: %s is not set and no default profile is configured", envURL)
+	}
+	normalized, err := validateBaseURL(apiClient.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	apiClient.baseURL = normalized
+
+	if apiClient.authenticator == nil {
+		if selectedProfileName != "" {
+			return nil, fmt.Errorf(
+				"boveda client: no credentials found in environment or profile %q (set %s, %s, %s + %s, or %s with OIDC)",
+				selectedProfileName, envTokenFile, envToken, envClientID, envClientSecret, envIdentityID,
+			)
+		}
+		if profileStoreErr != nil {
+			return nil, fmt.Errorf(
+				"boveda client: no credentials found in environment and profile store could not be located: %w",
+				profileStoreErr,
+			)
+		}
+		return nil, fmt.Errorf(
+			"boveda client: no credentials found in environment or profile store (set %s, %s, %s + %s, or %s with OIDC, or configure a CLI profile)",
+			envTokenFile, envToken, envClientID, envClientSecret, envIdentityID,
+		)
+	}
+
+	return apiClient, nil
+}
+
+func resolveEnvAuthenticator() (Authenticator, error) {
 	tokenFile := strings.TrimSpace(os.Getenv(envTokenFile))
 	token := strings.TrimSpace(os.Getenv(envToken))
 	identityID := strings.TrimSpace(os.Getenv(envIdentityID))
@@ -100,34 +177,32 @@ func NewFromEnv(extraOptions ...Option) (*Client, error) {
 	clientID := strings.TrimSpace(os.Getenv(envClientID))
 	clientSecret := strings.TrimSpace(os.Getenv(envClientSecret))
 
-	var authOption Option
 	switch {
 	case tokenFile != "":
-		authOption = WithTokenFile(tokenFile)
+		return &tokenFileAuthenticator{path: tokenFile}, nil
 	case token != "":
-		authOption = WithToken(token)
+		return staticTokenAuthenticator{token: token}, nil
 	case identityID != "":
 		if oidcJWT != "" {
-			authOption = WithOIDCJWT(identityID, oidcJWT)
-		} else {
-			var missing []string
-			if githubRequestURL == "" {
-				missing = append(missing, envGitHubOIDCRequestURL)
-			}
-			if githubRequestToken == "" {
-				missing = append(missing, envGitHubOIDCRequestToken)
-			}
-			if len(missing) > 0 {
-				return nil, fmt.Errorf("boveda client: %s is set, but %s not set (provide %s or both %s and %s)",
-					envIdentityID,
-					strings.Join(missing, ", "),
-					envOIDCJWT,
-					envGitHubOIDCRequestURL,
-					envGitHubOIDCRequestToken,
-				)
-			}
-			authOption = WithGitHubOIDC(identityID, oidcAudience)
+			return &oidcJWTAuthenticator{identityID: identityID, rawJWT: oidcJWT}, nil
 		}
+		var missing []string
+		if githubRequestURL == "" {
+			missing = append(missing, envGitHubOIDCRequestURL)
+		}
+		if githubRequestToken == "" {
+			missing = append(missing, envGitHubOIDCRequestToken)
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("boveda client: %s is set, but %s not set (provide %s or both %s and %s)",
+				envIdentityID,
+				strings.Join(missing, ", "),
+				envOIDCJWT,
+				envGitHubOIDCRequestURL,
+				envGitHubOIDCRequestToken,
+			)
+		}
+		return &githubOIDCAuthenticator{identityID: identityID, audience: oidcAudience}, nil
 	case clientID != "" || clientSecret != "":
 		var missing []string
 		if clientID == "" {
@@ -140,18 +215,10 @@ func NewFromEnv(extraOptions ...Option) (*Client, error) {
 			return nil, fmt.Errorf("boveda client: universal auth requires both %s and %s (missing: %s)",
 				envClientID, envClientSecret, strings.Join(missing, ", "))
 		}
-		authOption = WithUniversalAuth(clientID, clientSecret)
+		return &universalAuthAuthenticator{clientID: clientID, clientSecret: clientSecret}, nil
 	default:
-		return nil, fmt.Errorf(
-			"boveda client: no credentials found in environment (set %s, %s, %s + %s, or %s with OIDC)",
-			envTokenFile, envToken, envClientID, envClientSecret, envIdentityID,
-		)
+		return nil, nil
 	}
-
-	options := make([]Option, 0, len(extraOptions)+1)
-	options = append(options, authOption)
-	options = append(options, extraOptions...)
-	return New(baseURL, options...)
 }
 
 type staticTokenAuthenticator struct {

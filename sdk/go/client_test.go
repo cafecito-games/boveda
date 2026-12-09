@@ -332,11 +332,13 @@ func TestNewFromEnvModes(t *testing.T) {
 			"BOVEDA_IDENTITY_ID",
 			"BOVEDA_OIDC_AUDIENCE",
 			"BOVEDA_OIDC_JWT",
+			"BOVEDA_PROFILE",
 			"ACTIONS_ID_TOKEN_REQUEST_URL",
 			"ACTIONS_ID_TOKEN_REQUEST_TOKEN",
 		} {
 			t.Setenv(key, "")
 		}
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	}
 
 	t.Run("missing url", func(t *testing.T) {
