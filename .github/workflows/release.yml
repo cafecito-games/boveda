@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component to release (release sdk/go and merge its server dependency bump before releasing server when needed)"
+        description: "Component to release (both publishes the SDK, merges its dependency PR, then publishes the server)"
         required: true
         default: "server"
         type: choice
         options:
+          - both
           - server
           - sdk/go
           - action
@@ -35,6 +36,11 @@ permissions:
 env:
   GOTOOLCHAIN: local
 
+# Hold the Go release lock across tagging, PR checks, and publishing.
+concurrency:
+  group: ${{ (inputs.component == 'action' || startsWith(github.ref, 'refs/tags/action/v')) && 'release-action' || (inputs.component == 'ios' && 'release-ios') || 'release-go' }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Verify
@@ -49,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref }}
+          ref: ${{ inputs.component == 'both' && github.sha || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -93,17 +99,38 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/sdk/go/v')
       || (github.event_name == 'workflow_dispatch'
-          && inputs.component == 'sdk/go')
+          && (inputs.component == 'sdk/go' || inputs.component == 'both'))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    concurrency:
-      group: release
-      cancel-in-progress: false
+    timeout-minutes: 45
+    outputs:
+      server_ref: ${{ steps.wait-for-merge.outputs.server_ref }}
+      sdk_version: ${{ steps.tag.outputs.sdk_version }}
     steps:
+      - name: Require the default branch for combined releases
+        if: inputs.component == 'both'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "::error::Dispatch combined releases from ${DEFAULT_BRANCH}."
+            exit 1
+          fi
+
+      - name: Create release GitHub App token
+        if: inputs.component == 'both'
+        id: release-app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref }}
+          persist-credentials: false
+          ref: ${{ inputs.component == 'both' && github.sha || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -121,6 +148,8 @@ jobs:
         id: tag
         env:
           RELEASE_INCREMENT: ${{ inputs.increment }}
+          COMPONENT: ${{ inputs.component }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -130,6 +159,21 @@ jobs:
             sdk_version="${sdk_tag#sdk/go/}"
             echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
             exit 0
+          fi
+
+          run_marker="(release run ${GITHUB_RUN_ID})"
+          if [[ "${COMPONENT}" == "both" ]]; then
+            sdk_tag="$(git tag --list 'sdk/go/v*' --format='%(refname:short) %(contents:subject)' |
+              awk -v marker="${run_marker}" 'substr($0, length($0) - length(marker) + 1) == marker { print $1 }')"
+            if [[ -n "${sdk_tag}" ]]; then
+              if [[ "$(git rev-list -n 1 "${sdk_tag}")" != "$(git rev-parse HEAD)" ]]; then
+                echo "::error::${sdk_tag} points to a different commit than this release run."
+                exit 1
+              fi
+              echo "Reusing ${sdk_tag} from this release run."
+              echo "sdk_version=${sdk_tag#sdk/go/}" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
           fi
 
           latest_tag="$(git tag --list 'sdk/go/v*' --sort=-v:refname | head -n 1 || true)"
@@ -170,8 +214,9 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag --annotate "${sdk_tag}" --message "boveda sdk/go ${sdk_version}"
-          git push origin "refs/tags/${sdk_tag}"
+          git tag --annotate "${sdk_tag}" --message "boveda sdk/go ${sdk_version} ${run_marker}"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "refs/tags/${sdk_tag}"
 
           echo "sdk_version=${sdk_version}" >> "${GITHUB_OUTPUT}"
 
@@ -198,20 +243,114 @@ jobs:
           done
           echo "::warning::proxy.golang.org did not index ${SDK_VERSION} within 60s; continuing"
 
+      - name: Prepare server dependency bump
+        if: inputs.component == 'both'
+        env:
+          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            GOWORK=off go get "github.com/cafecito-games/boveda/sdk/go@${SDK_VERSION}"
+            GOWORK=off go mod tidy
+          )
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/go.mod server/go.sum
+          # Reproduce the same dependency commit when retrying this run.
+          commit_date="$(git show -s --format=%cI HEAD)"
+          GIT_AUTHOR_DATE="${commit_date}" GIT_COMMITTER_DATE="${commit_date}" \
+            git commit -m "chore(server): bump sdk/go to ${SDK_VERSION}"
+
+      - name: Open dependency pull request and enable auto-merge
+        if: inputs.component == 'both'
+        id: dependency-pr
+        env:
+          GH_TOKEN: ${{ steps.release-app.outputs.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="release/sdk-go-${SDK_VERSION}-${GITHUB_RUN_ID}"
+          head_sha="$(git rev-parse HEAD)"
+          pr="$(gh pr list --base "${DEFAULT_BRANCH}" --head "${branch}" --state all \
+            --json number --jq '.[0].number // empty')"
+          if [[ -z "${pr}" ]]; then
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "HEAD:refs/heads/${branch}"
+            pr="$(gh pr create --base "${DEFAULT_BRANCH}" --head "${branch}" \
+              --title "chore(server): bump sdk/go to ${SDK_VERSION}" \
+              --body "Updates the server to the published Go SDK from [release run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).")"
+          fi
+
+          printf 'Server dependency PR: %s\n' "$(gh pr view "${pr}" --json url --jq .url)" >> "${GITHUB_STEP_SUMMARY}"
+          pr_state="$(gh pr view "${pr}" --json state,headRefOid,autoMergeRequest)"
+          if [[ "$(jq -r .headRefOid <<< "${pr_state}")" != "${head_sha}" ]]; then
+            echo "::error::Dependency PR head changed. Check the PR before releasing."
+            exit 1
+          fi
+          case "$(jq -r .state <<< "${pr_state}")" in
+            OPEN)
+              if [[ "$(jq -r .autoMergeRequest <<< "${pr_state}")" == "null" ]]; then
+                gh pr merge "${pr}" --auto --squash --match-head-commit "${head_sha}"
+              fi
+              ;;
+            MERGED) ;;
+            *)
+              echo "::error::Dependency PR was closed before merging."
+              exit 1
+              ;;
+          esac
+          echo "pr=${pr}" >> "${GITHUB_OUTPUT}"
+
+      - name: Wait for the dependency PR to merge
+        if: inputs.component == 'both'
+        id: wait-for-merge
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.dependency-pr.outputs.pr }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          echo "Waiting for required checks and merge of ${PR}."
+          while true; do
+            pr_state="$(gh pr view "${PR}" --json state,headRefOid,mergeCommit)"
+            if [[ "$(jq -r .headRefOid <<< "${pr_state}")" != "${head_sha}" ]]; then
+              echo "::error::Dependency PR head changed while waiting for merge."
+              exit 1
+            fi
+            case "$(jq -r .state <<< "${pr_state}")" in
+              MERGED)
+                server_ref="$(jq -er .mergeCommit.oid <<< "${pr_state}")"
+                echo "server_ref=${server_ref}" >> "${GITHUB_OUTPUT}"
+                exit 0
+                ;;
+              CLOSED)
+                echo "::error::Dependency PR was closed before merging."
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+
   release-server:
     name: Release Server (GoReleaser)
-    needs: verify
+    needs: [verify, release-sdk-go]
     permissions:
       contents: write
       packages: write
     if: >-
-      startsWith(github.ref, 'refs/tags/server/v')
-      || (github.event_name == 'workflow_dispatch' && inputs.component == 'server')
+      !cancelled() && needs.verify.result == 'success'
+      && (startsWith(github.ref, 'refs/tags/server/v')
+          || (github.event_name == 'workflow_dispatch' && inputs.component == 'server')
+          || (inputs.component == 'both' && needs.release-sdk-go.result == 'success'
+              && needs.release-sdk-go.outputs.server_ref != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency:
-      group: release
-      cancel-in-progress: false
     outputs:
       clean_tag: ${{ steps.tag.outputs.clean_tag }}
       commit: ${{ steps.tag.outputs.commit }}
@@ -219,7 +358,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref }}
+          ref: ${{ needs.release-sdk-go.outputs.server_ref || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -234,6 +373,21 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify merged SDK dependency
+        if: inputs.component == 'both'
+        working-directory: server
+        env:
+          SDK_VERSION: ${{ needs.release-sdk-go.outputs.sdk_version }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_version="$(go list -m -f '{{.Version}}' github.com/cafecito-games/boveda/sdk/go)"
+          if [[ "${actual_version}" != "${SDK_VERSION}" ]]; then
+            echo "::error::Merged server requires ${actual_version}, expected ${SDK_VERSION}."
+            exit 1
+          fi
+
       - name: Enforce release-order gate (GOWORK=off)
         run: task server:check:release-order
 
@@ -241,6 +395,7 @@ jobs:
         id: tag
         env:
           RELEASE_INCREMENT: ${{ inputs.increment }}
+          COMPONENT: ${{ inputs.component }}
         shell: bash
         run: |
           set -euo pipefail
@@ -252,6 +407,26 @@ jobs:
             echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
             echo "commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
             exit 0
+          fi
+
+          run_marker="(release run ${GITHUB_RUN_ID})"
+          if [[ "${COMPONENT}" == "both" ]]; then
+            server_tag="$(git tag --list 'server/v*' --format='%(refname:short) %(contents:subject)' |
+              awk -v marker="${run_marker}" 'substr($0, length($0) - length(marker) + 1) == marker { print $1 }')"
+            if [[ -n "${server_tag}" ]]; then
+              head_sha="$(git rev-parse HEAD)"
+              if [[ "$(git rev-list -n 1 "${server_tag}")" != "${head_sha}" ]]; then
+                echo "::error::${server_tag} points to a different commit than this release run."
+                exit 1
+              fi
+              echo "Reusing ${server_tag} from this release run."
+              {
+                echo "server_tag=${server_tag}"
+                echo "clean_tag=${server_tag#server/}"
+                echo "commit=${head_sha}"
+              } >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
           fi
 
           latest_tag="$(git tag --list 'server/v*' --sort=-v:refname | head -n 1 || true)"
@@ -301,7 +476,7 @@ jobs:
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag --annotate "${server_tag}" --message "boveda server ${clean_tag}"
+            git tag --annotate "${server_tag}" --message "boveda server ${clean_tag} ${run_marker}"
             git push origin "refs/tags/${server_tag}"
             echo "Created ${server_tag} at ${head_sha}"
           fi
@@ -369,9 +544,6 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && inputs.component == 'action')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency:
-      group: release-action
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

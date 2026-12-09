@@ -4,7 +4,7 @@ Boveda is a polyglot monorepo with independent Go modules for the Go SDK
 (`sdk/go`) and the server/CLI (`server`). Because `server` imports
 `github.com/cafecito-games/boveda/sdk/go` without a `replace` directive (so
 `go install github.com/cafecito-games/boveda/server/cmd/boveda@latest` works
-out of the box), releases follow a strict two-step order whenever `sdk/go` has
+out of the box), releases follow a strict order whenever `sdk/go` has
 changes that `server` depends on.
 
 ## Tag Formats
@@ -17,6 +17,26 @@ changes that `server` depends on.
 | iOS app (`ios`) | `ios-X.Y.Z` | Deliberately omits a leading `v` so the Go toolchain never treats `ios/` as a Go module. |
 
 ## SDK and Server Release Order
+
+### Combined release
+
+Run **Release** from `main` with `component: both` and the desired increment.
+The workflow publishes the SDK, opens the server dependency PR, and enables
+auto-merge. Once the required checks pass and the PR merges, GoReleaser
+publishes the server from the PR's merge commit.
+
+Install a GitHub App on this repository with **Contents** and **Pull requests**
+read/write permissions. Set the repository Actions variable
+`RELEASE_APP_CLIENT_ID` to the App's client ID and the Actions secret
+`RELEASE_APP_PRIVATE_KEY` to its private key. Enable repository auto-merge and
+allow squash merges. The workflow keeps the required checks on `main` in place.
+
+The workflow waits up to 30 minutes for the dependency PR. Check the PR linked
+in the run summary if checks fail or the wait times out. Once the PR can merge,
+rerun the failed jobs of the same run to reuse its dependency PR and any tags
+it already pushed.
+
+### Separate releases
 
 1. Run **Release** from `main` with `component: sdk/go` and the desired increment.
    This verifies and tags the SDK, then waits for the Go module proxy. If the
