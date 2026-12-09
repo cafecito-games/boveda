@@ -22,23 +22,28 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
 )
 
 const (
 	defaultServerURL = "http://127.0.0.1:8444"
 
-	envBovedaURL            = "BOVEDA_URL"
-	envBovedaToken          = "BOVEDA_TOKEN"
-	envBovedaTokenFile      = "BOVEDA_TOKEN_FILE"
-	envBovedaProfile        = "BOVEDA_PROFILE"
-	envBovedaClientID       = "BOVEDA_CLIENT_ID"
-	envBovedaClientSecret   = "BOVEDA_CLIENT_SECRET"
-	envBovedaIdentityID     = "BOVEDA_IDENTITY_ID"
-	envBovedaOIDCIdentityID = "BOVEDA_OIDC_IDENTITY_ID"
-	envBovedaOIDCAudience   = "BOVEDA_OIDC_AUDIENCE"
-	envBovedaOIDCJWT        = "BOVEDA_OIDC_JWT"
-	envBovedaKEK            = "BOVEDA_KEK"
-	envBootstrapAdminToken  = "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+	envBovedaURL                 = "BOVEDA_URL"
+	envBovedaToken               = "BOVEDA_TOKEN"
+	envBovedaTokenFile           = "BOVEDA_TOKEN_FILE"
+	envBovedaProfile             = "BOVEDA_PROFILE"
+	envBovedaClientID            = "BOVEDA_CLIENT_ID"
+	envBovedaClientSecret        = "BOVEDA_CLIENT_SECRET"
+	envBovedaIdentityID          = "BOVEDA_IDENTITY_ID"
+	envBovedaOIDCIdentityID      = "BOVEDA_OIDC_IDENTITY_ID"
+	envBovedaOIDCAudience        = "BOVEDA_OIDC_AUDIENCE"
+	envBovedaOIDCJWT             = "BOVEDA_OIDC_JWT"
+	envBovedaKEK                 = "BOVEDA_KEK"
+	envBootstrapAdminToken       = "BOVEDA_BOOTSTRAP_ADMIN_TOKEN"
+	envBovedaVaultBackend        = "BOVEDA_VAULT_BACKEND"
+	envBovedaVaultPassphrase     = "BOVEDA_VAULT_PASSPHRASE"
+	envBovedaVaultPassphraseFile = "BOVEDA_VAULT_PASSPHRASE_FILE"
+	envBovedaVaultKeyFile        = "BOVEDA_VAULT_KEY_FILE"
 
 	exitCodeOK       = 0
 	exitCodeFailure  = 1
@@ -134,9 +139,11 @@ type cliApp struct {
 	profileChanged   bool
 	scopeProfile     *profileSelection
 
-	logger     *slog.Logger
-	httpClient *http.Client
-	root       *cobra.Command
+	logger      *slog.Logger
+	httpClient  *http.Client
+	root        *cobra.Command
+	ctx         context.Context
+	credManager *credstore.Manager
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -156,6 +163,7 @@ func newCLIApp(stdin io.Reader, stdout, stderr io.Writer) *cliApp {
 }
 
 func (app *cliApp) execute(ctx context.Context, args []string) int {
+	app.ctx = ctx
 	root := app.newRootCommand()
 	app.root = root
 	root.SetArgs(args)
@@ -242,6 +250,7 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			app.ctx = cmd.Context()
 			app.urlChanged = cmd.Flags().Changed("url")
 			app.tokenChanged = cmd.Flags().Changed("token")
 			app.tokenFileChanged = cmd.Flags().Changed("token-file")
@@ -327,16 +336,18 @@ func parseLogLevel(raw string) (slog.Level, error) {
 }
 
 type resolvedConnection struct {
-	baseURL           string
-	token             string
-	tokenFile         string
-	clientID          string
-	clientSecret      string
-	identityID        string
-	audience          string
-	oidcJWT           string
-	profileName       string
-	credentialProfile string
+	baseURL            string
+	token              string
+	tokenFile          string
+	clientID           string
+	clientSecret       string
+	identityID         string
+	audience           string
+	oidcJWT            string
+	profileName        string
+	credentialProfile  string
+	sessionOnlyProfile bool
+	tokenBackend       string
 }
 
 type profileSelection struct {
@@ -344,9 +355,68 @@ type profileSelection struct {
 	profile *clientProfile
 }
 
+func (app *cliApp) commandContext() context.Context {
+	if app.ctx != nil {
+		return app.ctx
+	}
+	return context.Background()
+}
+
+func (app *cliApp) credentialManager(store profileStore) (*credstore.Manager, string, error) {
+	if app.credManager != nil {
+		return app.credManager, "override", nil
+	}
+	modeRaw := ""
+	source := "default"
+	if envMode := strings.TrimSpace(os.Getenv(envBovedaVaultBackend)); envMode != "" {
+		modeRaw = envMode
+		source = "env:" + envBovedaVaultBackend
+	} else if storeMode := strings.TrimSpace(store.VaultBackend); storeMode != "" {
+		modeRaw = storeMode
+		source = "profiles.json"
+	}
+	mode, err := credstore.ParseMode(modeRaw)
+	if err != nil {
+		return nil, source, err
+	}
+	manager, err := app.credentialManagerForMode(mode)
+	if err != nil {
+		return nil, source, err
+	}
+	return manager, source, nil
+}
+
+func (app *cliApp) credentialManagerForMode(mode credstore.Mode) (*credstore.Manager, error) {
+	if app.credManager != nil {
+		return app.credManager, nil
+	}
+	vaultPath, err := userConfigPath(credstore.DefaultFileName)
+	if err != nil {
+		vaultPath = ""
+	}
+	return credstore.NewManager(credstore.Options{
+		Mode:               mode,
+		FilePath:           vaultPath,
+		Passphrase:         os.Getenv(envBovedaVaultPassphrase),
+		PassphraseFilePath: strings.TrimSpace(os.Getenv(envBovedaVaultPassphraseFile)),
+		KeyFilePath:        strings.TrimSpace(os.Getenv(envBovedaVaultKeyFile)),
+		Stdin:              app.stdin,
+		Stderr:             app.stderr,
+	})
+}
+
 func (app *cliApp) selectedProfile() (string, *clientProfile, error) {
+	name, profile, _, err := app.selectedProfileWithStore()
+	return name, profile, err
+}
+
+func (app *cliApp) selectedProfileWithStore() (string, *clientProfile, profileStore, error) {
 	if app.scopeProfile != nil {
-		return app.scopeProfile.name, app.scopeProfile.profile, nil
+		store, err := loadProfileStore()
+		if err != nil {
+			store = profileStore{Profiles: make(map[string]clientProfile)}
+		}
+		return app.scopeProfile.name, app.scopeProfile.profile, store, nil
 	}
 
 	profileName := strings.TrimSpace(app.profile)
@@ -362,7 +432,7 @@ func (app *cliApp) selectedProfile() (string, *clientProfile, error) {
 	store, err := loadProfileStore()
 	if err != nil {
 		if explicitProfile {
-			return "", nil, runtimeError(err)
+			return "", nil, store, runtimeError(err)
 		}
 	} else {
 		if profileName == "" {
@@ -372,7 +442,7 @@ func (app *cliApp) selectedProfile() (string, *clientProfile, error) {
 			found, exists := store.Profiles[profileName]
 			if !exists {
 				if explicitProfile {
-					return "", nil, usageError("profile %q not found", profileName)
+					return "", nil, store, usageError("profile %q not found", profileName)
 				}
 			} else {
 				copied := found
@@ -381,11 +451,11 @@ func (app *cliApp) selectedProfile() (string, *clientProfile, error) {
 		}
 	}
 
-	return profileName, activeProfile, nil
+	return profileName, activeProfile, store, nil
 }
 
-func (app *cliApp) resolveConnection() (resolvedConnection, error) {
-	profileName, activeProfile, err := app.selectedProfile()
+func (app *cliApp) resolveConnectionWithOptions(resolveProfileSecrets bool) (resolvedConnection, error) {
+	profileName, activeProfile, store, err := app.selectedProfileWithStore()
 	if err != nil {
 		return resolvedConnection{}, err
 	}
@@ -434,20 +504,40 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 			connection.identityID = envIdentityID
 			connection.audience = envOIDCAudience
 			connection.oidcJWT = envOIDCJWT
-		case activeProfile != nil:
+		case activeProfile != nil && resolveProfileSecrets:
 			switch {
-			case strings.TrimSpace(activeProfile.Token) != "":
-				connection.token = strings.TrimSpace(activeProfile.Token)
+			case activeProfile.hasToken():
+				tokenValue, err := app.loadProfileToken(store, profileName, *activeProfile)
+				if err != nil {
+					return resolvedConnection{}, err
+				}
+				connection.token = tokenValue
+				connection.credentialProfile = profileName
+				connection.sessionOnlyProfile = activeProfile.SessionOnly
+				connection.tokenBackend = strings.TrimSpace(activeProfile.TokenBackend)
 			case strings.TrimSpace(activeProfile.TokenFile) != "":
 				connection.tokenFile = strings.TrimSpace(activeProfile.TokenFile)
-			case strings.TrimSpace(activeProfile.ClientID) != "" && strings.TrimSpace(activeProfile.ClientSecret) != "":
+			case strings.TrimSpace(activeProfile.ClientID) != "" && activeProfile.hasClientSecret():
+				secretValue, err := app.loadProfileClientSecret(store, profileName, *activeProfile)
+				if err != nil {
+					return resolvedConnection{}, err
+				}
 				connection.clientID = strings.TrimSpace(activeProfile.ClientID)
-				connection.clientSecret = strings.TrimSpace(activeProfile.ClientSecret)
+				connection.clientSecret = secretValue
 				connection.credentialProfile = profileName
 			case strings.TrimSpace(activeProfile.IdentityID) != "":
 				connection.identityID = strings.TrimSpace(activeProfile.IdentityID)
 				connection.audience = strings.TrimSpace(activeProfile.Audience)
 				connection.oidcJWT = envOIDCJWT
+			case activeProfile.SessionOnly:
+				return resolvedConnection{}, &cliError{
+					exitCode: exitCodeAuth,
+					message: fmt.Sprintf(
+						"profile %q has no active session token; re-authenticate with 'boveda auth enroll --session-only' or 'boveda auth profile set %s --session-only'",
+						profileName,
+						profileName,
+					),
+				}
 			}
 		}
 	}
@@ -455,8 +545,94 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 	return connection, nil
 }
 
+func (app *cliApp) loadProfileClientSecret(store profileStore, profileName string, profile clientProfile) (string, error) {
+	if backendRaw := strings.TrimSpace(profile.ClientSecretBackend); backendRaw != "" {
+		backendName, err := credstore.ParseBackendName(backendRaw)
+		if err != nil {
+			return "", runtimeError(fmt.Errorf("profile %q references unknown credential backend %q", profileName, backendRaw))
+		}
+		manager, _, err := app.credentialManager(store)
+		if err != nil {
+			return "", runtimeError(err)
+		}
+		secret, err := manager.GetFrom(app.commandContext(), backendName, credstore.ProfileClientSecretAccount(profileName))
+		if err != nil {
+			return "", &cliError{
+				exitCode: exitCodeAuth,
+				message:  fmt.Sprintf("load client secret for profile %q from %s vault: %v", profileName, backendName, err),
+				err:      err,
+			}
+		}
+		return strings.TrimSpace(secret), nil
+	}
+	return strings.TrimSpace(profile.ClientSecret), nil
+}
+
+func (app *cliApp) loadProfileToken(store profileStore, profileName string, profile clientProfile) (string, error) {
+	now := time.Now().UTC()
+	if profile.SessionOnly && profile.TokenExpiresAt != nil && !profile.TokenExpiresAt.IsZero() && !now.Before(profile.TokenExpiresAt.UTC()) {
+		return "", &cliError{
+			exitCode: exitCodeAuth,
+			message: fmt.Sprintf(
+				"session token for profile %q expired at %s; re-authenticate with 'boveda auth enroll --session-only' or 'boveda auth profile set %s --session-only'",
+				profileName,
+				profile.TokenExpiresAt.UTC().Format(time.RFC3339),
+				profileName,
+			),
+		}
+	}
+
+	var tokenValue string
+	if backendRaw := strings.TrimSpace(profile.TokenBackend); backendRaw != "" {
+		backendName, err := credstore.ParseBackendName(backendRaw)
+		if err != nil {
+			return "", runtimeError(fmt.Errorf("profile %q references unknown credential backend %q", profileName, backendRaw))
+		}
+		manager, _, err := app.credentialManager(store)
+		if err != nil {
+			return "", runtimeError(err)
+		}
+		rawToken, err := manager.GetFrom(app.commandContext(), backendName, credstore.ProfileTokenAccount(profileName))
+		if err != nil {
+			return "", &cliError{
+				exitCode: exitCodeAuth,
+				message:  fmt.Sprintf("load token for profile %q from %s vault: %v", profileName, backendName, err),
+				err:      err,
+			}
+		}
+		tokenValue = strings.TrimSpace(rawToken)
+	} else {
+		tokenValue = strings.TrimSpace(profile.Token)
+	}
+
+	if profile.SessionOnly && tokenValue != "" {
+		expiresAt, maxExpiresAt := parseTokenClaimsExpiry(tokenValue)
+		effective := expiresAt
+		if !maxExpiresAt.IsZero() && (effective.IsZero() || maxExpiresAt.Before(effective)) {
+			effective = maxExpiresAt
+		}
+		if !effective.IsZero() && !now.Before(effective) {
+			return "", &cliError{
+				exitCode: exitCodeAuth,
+				message: fmt.Sprintf(
+					"session token for profile %q expired at %s; re-authenticate with 'boveda auth enroll --session-only' or 'boveda auth profile set %s --session-only'",
+					profileName,
+					effective.UTC().Format(time.RFC3339),
+					profileName,
+				),
+			}
+		}
+	}
+
+	return tokenValue, nil
+}
+
 func (app *cliApp) buildClient(requireAuth bool) (*client.Client, resolvedConnection, error) {
-	connection, err := app.resolveConnection()
+	return app.buildClientWithOptions(requireAuth, true)
+}
+
+func (app *cliApp) buildClientWithOptions(requireAuth, resolveProfileSecrets bool) (*client.Client, resolvedConnection, error) {
+	connection, err := app.resolveConnectionWithOptions(resolveProfileSecrets)
 	if err != nil {
 		return nil, resolvedConnection{}, err
 	}

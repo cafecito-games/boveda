@@ -58,6 +58,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	} {
 		t.Setenv(key, "")
 	}
+	isolateVaultEnv(t)
 
 	kekBytes, err := crypto.GenerateKey()
 	require.NoError(t, err, "generate test KEK")
