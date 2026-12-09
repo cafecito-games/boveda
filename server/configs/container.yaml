@@ -98,6 +98,11 @@ auth:
   default_token_ttl: 15m
   default_max_ttl: 2h
 
+  # OIDC issuer discovery constraints. Leave allow_insecure_issuers false in
+  # production: it permits plaintext http:// issuer and JWKS URLs.
+  oidc:
+    allow_insecure_issuers: false
+
   # Optional Tailscale WhoIs auto-authentication on the private Admin Listener.
   # Bind-mount /var/run/tailscale/tailscaled.sock into the container to use the
   # authenticated socket. Using `tailscale serve` headers instead requires both

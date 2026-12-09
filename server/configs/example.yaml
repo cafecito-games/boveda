@@ -82,6 +82,14 @@ auth:
   default_token_ttl: 15m
   default_max_ttl: 2h
 
+  # OIDC issuer discovery and JWKS retrieval constraints. Issuer and JWKS URLs must
+  # use https, discovery metadata must declare the configured issuer exactly, redirects
+  # must stay on their original origin, and link-local/cloud-metadata destinations are
+  # refused after name resolution. Private and loopback addresses stay reachable so a
+  # self-hosted identity provider keeps working.
+  oidc:
+    allow_insecure_issuers: false  # development only: permits plaintext http:// issuers
+
   # Optional Tailscale WhoIs auto-authentication on the private Admin Listener.
   # When enabled, requests arriving via tailscale serve or direct tailnet peer are
   # verified against the local tailscaled socket (or trusted tailscale serve headers).

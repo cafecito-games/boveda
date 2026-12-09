@@ -94,12 +94,21 @@ type TailscaleWhoIsConfig struct {
 	AllowedLogins     []string `yaml:"allowed_logins"`
 }
 
-// AuthConfig configures token lifetimes, bootstrap admin credentials, and optional Tailscale WhoIs.
+// OIDCDiscoveryConfig configures how OIDC issuer discovery and JWKS retrieval are constrained.
+type OIDCDiscoveryConfig struct {
+	// AllowInsecureIssuers permits plaintext http:// issuer and JWKS URLs. Intended for
+	// local development against a test provider; leave false in production.
+	AllowInsecureIssuers bool `yaml:"allow_insecure_issuers"`
+}
+
+// AuthConfig configures token lifetimes, bootstrap admin credentials, OIDC discovery
+// constraints, and optional Tailscale WhoIs.
 type AuthConfig struct {
 	BootstrapAdminToken    string               `yaml:"bootstrap_admin_token"`
 	BootstrapAdminTokenEnv string               `yaml:"bootstrap_admin_token_env"`
 	DefaultTokenTTL        time.Duration        `yaml:"default_token_ttl"`
 	DefaultMaxTTL          time.Duration        `yaml:"default_max_ttl"`
+	OIDC                   OIDCDiscoveryConfig  `yaml:"oidc"`
 	TailscaleWhoIs         TailscaleWhoIsConfig `yaml:"tailscale_whois"`
 }
 

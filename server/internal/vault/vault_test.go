@@ -507,7 +507,7 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 	vaultEngine, err := Open(ctx, Options{
 		Config:       cfg,
 		Store:        store,
-		OIDCVerifier: auth.NewOIDCVerifier(issuerServer.Client()),
+		OIDCVerifier: auth.NewOIDCVerifier(issuerServer.Client(), auth.OIDCEndpointPolicy{AllowInsecureHTTP: true}),
 	})
 	require.NoError(t, err, "Open")
 	defer func() { _ = vaultEngine.Close(ctx) }()
@@ -534,6 +534,32 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 	assert.Equal(t, model.NetworkScopeAny, oidcIdentity.NetworkScope)
 	require.NotNil(t, oidcIdentity.OIDC)
 	assert.Equal(t, "https://boveda.cafecito.games", oidcIdentity.OIDC.Audience)
+
+	// An issuer or JWKS URL the endpoint policy refuses is rejected when the identity
+	// is written, not at first login. This vault runs with the development policy, so
+	// only a non-http(s) scheme is out of bounds here.
+	_, err = vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "bad-issuer-scheme",
+		Name:     "Bad Issuer",
+		AuthType: model.AuthTypeOIDC,
+		OIDC: &model.OIDCConfig{
+			Provider: "generic",
+			Issuer:   "file:///etc/passwd",
+		},
+	})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+
+	_, err = vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "bad-jwks-url",
+		Name:     "Bad JWKS",
+		AuthType: model.AuthTypeOIDC,
+		OIDC: &model.OIDCConfig{
+			Provider: "generic",
+			Issuer:   issuerServer.URL,
+			JWKSURL:  "gopher://idp.example.com/jwks",
+		},
+	})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
 
 	nowUnix := time.Now().UTC().Unix()
 	validJWT := signJWT(map[string]any{

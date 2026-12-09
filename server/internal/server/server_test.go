@@ -415,7 +415,7 @@ func TestHTTPOIDCLoginAuditAndSimulate(t *testing.T) {
 		return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
 	}
 
-	harness := newTestHarness(t, nil, "", auth.NewOIDCVerifier(jwksServer.Client()), nil)
+	harness := newTestHarness(t, nil, "", auth.NewOIDCVerifier(jwksServer.Client(), auth.OIDCEndpointPolicy{AllowInsecureHTTP: true}), nil)
 	client := harness.workloadServer.Client()
 
 	resp, body := doJSONRequest(t, client, http.MethodPost, harness.adminServer.URL+"/v1/admin/identities", testBootstrapToken, model.CreateIdentityRequest{

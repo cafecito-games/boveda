@@ -184,7 +184,7 @@ func TestOIDCVerifierAllAlgorithmsAndKeyRotation(t *testing.T) {
 	serverURL = server.URL
 
 	now := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
-	verifier := NewOIDCVerifier(server.Client())
+	verifier := NewOIDCVerifier(server.Client(), OIDCEndpointPolicy{AllowInsecureHTTP: true})
 	verifier.now = func() time.Time { return now }
 
 	oidcConfig := model.OIDCConfig{

@@ -166,7 +166,9 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 
 	oidcVerifier := options.OIDCVerifier
 	if oidcVerifier == nil {
-		oidcVerifier = auth.NewOIDCVerifier(nil)
+		oidcVerifier = auth.NewOIDCVerifier(nil, auth.OIDCEndpointPolicy{
+			AllowInsecureHTTP: cfg.Auth.OIDC.AllowInsecureIssuers,
+		})
 	}
 
 	tailscaleVerifier := options.TailscaleVerifier

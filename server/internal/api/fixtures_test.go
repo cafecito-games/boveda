@@ -362,7 +362,7 @@ func captureOIDCLoginFixture(t *testing.T, destination map[string][]byte) {
 		return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
 	}
 
-	oidcHarness := newContractFixtureHarness(t, auth.NewOIDCVerifier(issuerServer.Client()))
+	oidcHarness := newContractFixtureHarness(t, auth.NewOIDCVerifier(issuerServer.Client(), auth.OIDCEndpointPolicy{AllowInsecureHTTP: true}))
 
 	createResp := oidcHarness.doJSON(t, oidcHarness.adminHandler, http.MethodPost, "/v1/admin/identities", fixtureBootstrapAdminToken, model.CreateIdentityRequest{
 		ID:       "ci-oidc",
