@@ -40,8 +40,8 @@ in one concise message, before installing anything:
 4. **What network exposure?** The standard **split-listener** layout (Caddy direct TLS 1.3 on
    `:443 -> 127.0.0.1:8443` for external/CI workloads + private `tailscale serve` or SSH tunnel to
    `127.0.0.1:8444` for Admin), or **private-only** (no public workload exposure)?
-5. **Initial projects and identities?** Which projects/environments (e.g., `uzirctl`, `control`,
-   `uzir-agents`) and initial identities (e.g., permanent operator admin, GitHub Actions OIDC
+5. **Initial projects and identities?** Which projects/environments (e.g., `app`, `infrastructure`,
+   `agents`) and initial identities (e.g., permanent operator admin, GitHub Actions OIDC
    repos, or host `boveda agent` brokers) should be created after verification?
 
 Confirm the install command before running it, and confirm again before publishing any port on a

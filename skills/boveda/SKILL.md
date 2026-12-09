@@ -51,7 +51,7 @@ saved profile name as the key and keep credentials in the auth profile.
 ```yaml
 profiles:
   work:
-    project: oakhaven
+    project: app
     env: development
 ```
 
@@ -96,11 +96,11 @@ Setting up a GitHub Actions OIDC identity or a scoped Universal Auth machine ide
 2. **Trust boundary (for GitHub OIDC):**
    - Which repository (`owner/repo`)?
    - Which protected GitHub environments (e.g. `production`, `infrastructure-plan`) and/or refs (e.g. `refs/heads/main`, tags)?
-   - Confirm audience (defaults to `server.public_url`, e.g. `https://boveda.uzir.net`).
+   - Confirm audience (defaults to `server.public_url`, e.g. `https://boveda.example.com`).
 3. **Least-privilege path scope:**
    - Which projects and environments should it access?
    - Which path globs (`/**`, `/deploy/**`, `/client/**`) and actions (`list`, `read`, `write`, `delete`)?
-   - Are there sensitive subtrees that must be explicitly denied (e.g. `deny` `/uziredit/**`, `/client/**`)?
+   - Are there sensitive subtrees that must be explicitly denied (e.g. `deny` `/signing/**`, `/backups/**`)?
 4. **Network scope & TTL:**
    - Default to `network_scope: private_only` for write-capable, CA/control, and tailnet-only identities.
    - Use `network_scope: any` **only** when external/cloud runners (e.g. Blacksmith or GitHub-hosted runners) must reach the public Workload Listener over HTTPS.
@@ -121,7 +121,7 @@ Then execute the **generate -> verify -> apply -> snippet** loop:
    oidc:
      provider: github
      issuer: https://token.actions.githubusercontent.com
-     audience: https://boveda.uzir.net
+     audience: https://boveda.example.com
      subject: "repo:owner/repo:environment:*"
      claims:
        repository: ["owner/repo"]
@@ -140,7 +140,7 @@ Then execute the **generate -> verify -> apply -> snippet** loop:
    # Positive + negative OIDC claim tests
    boveda identity oidc test my-ci \
      --claim iss=https://token.actions.githubusercontent.com \
-     --claim aud=https://boveda.uzir.net \
+     --claim aud=https://boveda.example.com \
      --claim sub=repo:owner/repo:environment:production \
      --claim repository=owner/repo \
      --claim ref=refs/heads/main \
@@ -170,9 +170,9 @@ For Universal Auth identities, mint a client secret once with `boveda identity s
   ```
 - **Export a folder to INI / dotenv / JSON / shell (with non-destructive merge):**
   ```sh
-  boveda export --project uzir-agents --env dev --path /client \
-    --format ini --section uzir --merge-file client/uzir.local.cfg \
-    --out-file client/uzir.local.cfg --mode 0600
+  boveda export --project app --env dev --path /client \
+    --format ini --section app --merge-file config/app.local.cfg \
+    --out-file config/app.local.cfg --mode 0600
   ```
 - **Check version history or roll back a secret:**
   ```sh
@@ -188,6 +188,6 @@ For Universal Auth identities, mint a client secret once with `boveda identity s
 
 - [Command & Declarative YAML Reference](references/commands.md)
 - [Security, Policy Patterns & Token Broker Guide](references/security.md)
-- [`uzir` Infisical-to-Boveda Migration Playbook](references/uzir-migration.md)
+- [Generic Infisical-to-Boveda Migration Playbook](references/infisical-migration.md)
 
 To install, deploy, or stand up a new Boveda server rather than operate an existing one, use the **`setup-boveda`** skill instead.
