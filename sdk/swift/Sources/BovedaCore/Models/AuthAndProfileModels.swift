@@ -79,7 +79,7 @@ public struct TokenResponse: Sendable, Equatable, CustomStringConvertible, Custo
 public enum AuthState: Sendable, Equatable {
     case unauthenticated
     case authenticated(identityID: String, identityName: String, expiresAt: Date, maxExpiresAt: Date)
-    case invalidated
+    case invalidated(CredentialInvalidationReason)
 }
 
 /// One-time device enrollment payload scanned from `boveda identity provision --qr`.

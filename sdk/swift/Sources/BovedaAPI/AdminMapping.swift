@@ -336,12 +336,14 @@ extension AdminMapping {
 
     internal static func mapError(
         statusCode: Int,
-        payload: AdminClient.Components.Schemas._Error
+        payload: AdminClient.Components.Schemas._Error,
+        retryAfter: TimeInterval? = ResponseHeaderContext.current?.retryAfter
     ) -> BovedaError {
         BovedaErrorMapper.mapAPIError(
             statusCode: statusCode,
             code: payload.code,
-            message: payload.error
+            message: payload.error,
+            retryAfter: retryAfter
         )
     }
 

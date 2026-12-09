@@ -23,7 +23,7 @@ public actor TokenStore: AuthSession {
     private let authAPI: any AuthAPIProtocol
     private let credentialStore: any CredentialStoreProtocol
     private let cachePurger: (any CachePurging)?
-    private let onInvalidated: (@Sendable () async -> Void)?
+    private let onInvalidated: (@Sendable (CredentialInvalidationReason) async -> Void)?
     private let refreshSkew: TimeInterval
     private let clock: @Sendable () -> Date
 
@@ -38,7 +38,7 @@ public actor TokenStore: AuthSession {
         authAPI: any AuthAPIProtocol,
         credentialStore: any CredentialStoreProtocol,
         cachePurger: (any CachePurging)? = nil,
-        onInvalidated: (@Sendable () async -> Void)? = nil,
+        onInvalidated: (@Sendable (CredentialInvalidationReason) async -> Void)? = nil,
         refreshSkew: TimeInterval = 60,
         clock: @escaping @Sendable () -> Date = { Date() },
         initialToken: TokenResponse? = nil
@@ -75,8 +75,8 @@ public actor TokenStore: AuthSession {
     }
 
     public func currentToken() async throws -> AccessToken {
-        if state == .invalidated {
-            throw BovedaError.credentialInvalidated
+        if case .invalidated(let reason) = state {
+            throw BovedaError.credentialInvalidated(reason: reason)
         }
 
         let now = clock()
@@ -102,15 +102,16 @@ public actor TokenStore: AuthSession {
         inFlightRefreshTask?.cancel()
         inFlightRefreshTask = nil
         cachedToken = nil
-        if state != .invalidated {
-            state = .unauthenticated
+        if case .invalidated = state {
+            return
         }
+        state = .unauthenticated
     }
 
     /// Transitions the session directly into `.invalidated`, clears the in-memory token,
     /// purges cached metadata, and notifies the invalidation callback.
-    public func markCredentialInvalidated() async {
-        await transitionToInvalidated()
+    public func markCredentialInvalidated(reason: CredentialInvalidationReason) async {
+        await transitionToInvalidated(reason: reason)
     }
 
     public func whoami() async throws -> WhoAmI {
@@ -122,9 +123,10 @@ public actor TokenStore: AuthSession {
             let refreshedToken = try await currentToken()
             do {
                 return try await authAPI.whoami(accessToken: refreshedToken)
-            } catch BovedaError.unauthorized {
-                await transitionToInvalidated()
-                throw BovedaError.credentialInvalidated
+            } catch BovedaError.unauthorized(let detail) {
+                let reason = CredentialInvalidationReason.serverRejected(detail: detail)
+                await transitionToInvalidated(reason: reason)
+                throw BovedaError.credentialInvalidated(reason: reason)
             }
         }
     }
@@ -184,7 +186,7 @@ public actor TokenStore: AuthSession {
             do {
                 let renewed = try await authAPI.renewToken(accessToken: existing.accessToken)
                 guard generation == sessionGeneration else {
-                    throw state == .invalidated ? BovedaError.credentialInvalidated : BovedaError.unauthorized
+                    throw staleGenerationError()
                 }
                 applyTokenResponse(renewed)
                 return renewed.accessToken
@@ -197,13 +199,14 @@ public actor TokenStore: AuthSession {
         let response: TokenResponse
         do {
             response = try await authAPI.universalLogin(clientID: clientID, clientSecret: secret)
-        } catch BovedaError.unauthorized {
-            await transitionToInvalidated()
-            throw BovedaError.credentialInvalidated
+        } catch BovedaError.unauthorized(let detail) {
+            let reason = CredentialInvalidationReason.serverRejected(detail: detail)
+            await transitionToInvalidated(reason: reason)
+            throw BovedaError.credentialInvalidated(reason: reason)
         }
 
         guard generation == sessionGeneration else {
-            throw state == .invalidated ? BovedaError.credentialInvalidated : BovedaError.unauthorized
+            throw staleGenerationError()
         }
 
         applyTokenResponse(response)
@@ -214,16 +217,24 @@ public actor TokenStore: AuthSession {
         let maybeSecret: ClientSecret?
         do {
             maybeSecret = try await credentialStore.loadClientSecret(forProfileID: profileID)
-        } catch BovedaError.credentialInvalidated {
-            await transitionToInvalidated()
-            throw BovedaError.credentialInvalidated
+        } catch BovedaError.credentialInvalidated(let reason) {
+            await transitionToInvalidated(reason: reason)
+            throw BovedaError.credentialInvalidated(reason: reason)
         }
 
         guard let secret = maybeSecret, !secret.isEmpty else {
-            await transitionToInvalidated()
-            throw BovedaError.credentialInvalidated
+            let reason = CredentialInvalidationReason.missingCredential
+            await transitionToInvalidated(reason: reason)
+            throw BovedaError.credentialInvalidated(reason: reason)
         }
         return secret
+    }
+
+    private func staleGenerationError() -> BovedaError {
+        if case .invalidated(let reason) = state {
+            return .credentialInvalidated(reason: reason)
+        }
+        return .unauthorized()
     }
 
     private func applyTokenResponse(_ response: TokenResponse) {
@@ -242,13 +253,13 @@ public actor TokenStore: AuthSession {
         )
     }
 
-    private func transitionToInvalidated() async {
+    private func transitionToInvalidated(reason: CredentialInvalidationReason) async {
         sessionGeneration &+= 1
         inFlightRefreshTask?.cancel()
         inFlightRefreshTask = nil
         cachedToken = nil
-        state = .invalidated
+        state = .invalidated(reason)
         try? await cachePurger?.purge(profileID: profileID)
-        await onInvalidated?()
+        await onInvalidated?(reason)
     }
 }

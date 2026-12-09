@@ -292,9 +292,9 @@ public final class IdentitiesViewModel {
         case .networkUnavailable, .offlineReadOnly:
             isOffline = true
             appContext.isOffline = true
-        case .credentialInvalidated:
+        case .credentialInvalidated(let reason):
             errorMessage = error.localizedDescription
-            Task { await dependencies.onCredentialInvalidated() }
+            Task { await dependencies.onCredentialInvalidated(reason) }
         default:
             errorMessage = error.localizedDescription
         }

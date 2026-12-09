@@ -111,9 +111,9 @@ public final class VersionHistoryViewModel {
         switch error {
         case .forbidden(let reason):
             policyDeniedReason = reason
-        case .credentialInvalidated:
+        case .credentialInvalidated(let reason):
             errorMessage = error.localizedDescription
-            await dependencies.onCredentialInvalidated()
+            await dependencies.onCredentialInvalidated(reason)
         case .networkUnavailable, .offlineReadOnly:
             appContext.isOffline = true
             errorMessage = error.localizedDescription

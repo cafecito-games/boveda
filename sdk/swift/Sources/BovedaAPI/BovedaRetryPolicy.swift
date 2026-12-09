@@ -16,11 +16,12 @@ public struct BovedaRetryPolicy: Sendable, Equatable {
     /// Fractional jitter range in `0...1` applied symmetrically around the computed backoff delay.
     public let jitterFactor: Double
 
-    /// Default retry policy: up to 3 retries with 0.5s base delay, 8s cap, and 25% jitter.
+    /// Default retry policy: up to 2 retries with 2.0s base delay, 16s cap, and 25% jitter
+    /// so transient transport/5xx failures cannot exhaust a 10/min rate-limit budget in seconds.
     public static let `default` = BovedaRetryPolicy(
-        maxRetries: 3,
-        baseDelay: 0.5,
-        maxDelay: 8.0,
+        maxRetries: 2,
+        baseDelay: 2.0,
+        maxDelay: 16.0,
         maxRetryAfter: 30.0,
         jitterFactor: 0.25
     )
@@ -57,17 +58,18 @@ public struct BovedaRetryPolicy: Sendable, Equatable {
             return nil
         }
 
-        if let retryAfter {
-            guard retryAfter <= maxRetryAfter else {
-                return nil
-            }
-            return .seconds(max(0, retryAfter))
-        }
-
         let exponential = min(maxDelay, baseDelay * pow(2.0, Double(retryAttempt)))
         let clampedUnit = min(max(0, randomUnit()), 1)
         let jitterOffset = (clampedUnit * 2.0 - 1.0) * exponential * jitterFactor
         let computed = min(maxDelay, max(0, exponential + jitterOffset))
+
+        if let retryAfter {
+            guard retryAfter <= maxRetryAfter else {
+                return nil
+            }
+            return .seconds(max(retryAfter, computed))
+        }
+
         return .seconds(computed)
     }
 }

@@ -99,7 +99,7 @@ extension AppContainer {
         let initialDependencies = makeUITestingDependencies(
             environment: fakeEnvironment,
             enrollmentService: enrollment,
-            onCredentialInvalidated: {},
+            onCredentialInvalidated: { _ in },
             onProfileChanged: { _ in }
         )
 
@@ -141,7 +141,9 @@ extension AppContainer {
             authAPI: authClient,
             credentialStore: credentialStore,
             cachePurger: cacheStore,
-            onInvalidated: { [weak self] in await self?.handleCredentialInvalidated() }
+            onInvalidated: { [weak self] reason in
+                await self?.handleCredentialInvalidated(reason: reason)
+            }
         )
 
         let apiTransport = BovedaTransport(diagnostics: diagnostics)
@@ -168,7 +170,9 @@ extension AppContainer {
             profiles: profileStore,
             cachePurger: cacheStore,
             enrollmentService: enrollmentService,
-            onCredentialInvalidated: { [weak self] in await self?.handleCredentialInvalidated() },
+            onCredentialInvalidated: { [weak self] reason in
+                await self?.handleCredentialInvalidated(reason: reason)
+            },
             onProfileChanged: { [weak self] profileID in await self?.handleProfileChanged(profileID: profileID) }
         )
 
@@ -227,7 +231,7 @@ extension AppContainer {
     static func makeUITestingDependencies(
         environment: BovedaFakeEnvironment,
         enrollmentService: any EnrollmentServicing,
-        onCredentialInvalidated: @escaping @Sendable () async -> Void,
+        onCredentialInvalidated: @escaping @Sendable (CredentialInvalidationReason) async -> Void,
         onProfileChanged: @escaping @Sendable (UUID?) async -> Void
     ) -> BovedaDependencies {
         BovedaDependencies(

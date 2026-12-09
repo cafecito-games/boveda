@@ -240,7 +240,7 @@ public final class SettingsViewModel {
             whoami = nil
             authState = .unauthenticated
             appContext.reset()
-            await dependencies.onCredentialInvalidated()
+            await dependencies.onCredentialInvalidated(.deviceRevoked)
         } catch let error as BovedaError {
             handleError(error)
             throw error
@@ -304,9 +304,9 @@ private extension SettingsViewModel {
         case .networkUnavailable, .offlineReadOnly:
             isOffline = true
             appContext.isOffline = true
-        case .credentialInvalidated:
+        case .credentialInvalidated(let reason):
             errorMessage = error.localizedDescription
-            Task { await dependencies.onCredentialInvalidated() }
+            Task { await dependencies.onCredentialInvalidated(reason) }
         default:
             errorMessage = error.localizedDescription
         }

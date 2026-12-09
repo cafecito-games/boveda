@@ -264,7 +264,11 @@ extension FixtureContractTests {
             ),
             .init(filename: "error.not_found.json", statusCode: 404, expected: .notFound),
             .init(filename: "error.request_too_large.json", statusCode: 413, expected: .requestTooLarge),
-            .init(filename: "error.unauthorized.json", statusCode: 401, expected: .unauthorized),
+            .init(
+                filename: "error.unauthorized.json",
+                statusCode: 401,
+                expected: .unauthorized(detail: "unauthorized: missing bearer token")
+            ),
             .init(filename: "error.unavailable.json", statusCode: 503, expected: .serverUnavailable),
             .init(
                 filename: "error.validation.json",

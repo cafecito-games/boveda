@@ -29,6 +29,15 @@ public struct RetryMiddleware: ClientMiddleware, Sendable {
         "queryAudit",
     ]
 
+    /// Authentication operations that must never be retried on `429` rate-limit responses.
+    public static let authOperations: Set<String> = [
+        "universalLogin",
+        "oidcLogin",
+        "renewToken",
+        "revokeToken",
+        "whoami",
+    ]
+
     private let policy: BovedaRetryPolicy
     private let idempotentOperations: Set<String>
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -69,7 +78,7 @@ public struct RetryMiddleware: ClientMiddleware, Sendable {
 
             do {
                 let (response, responseBody) = try await next(request, body, baseURL)
-                guard Self.isRetryableStatusCode(response.status.code) else {
+                guard Self.isRetryableStatusCode(response.status.code, operationID: operationID) else {
                     return (response, responseBody)
                 }
 
@@ -106,8 +115,11 @@ public struct RetryMiddleware: ClientMiddleware, Sendable {
         }
     }
 
-    private static func isRetryableStatusCode(_ statusCode: Int) -> Bool {
-        statusCode == 429 || (500...599).contains(statusCode)
+    private static func isRetryableStatusCode(_ statusCode: Int, operationID: String) -> Bool {
+        if statusCode == 429 {
+            return !authOperations.contains(operationID)
+        }
+        return (500...599).contains(statusCode)
     }
 
     private static func isRetryableTransportError(_ error: any Error) -> Bool {

@@ -15,6 +15,7 @@ public struct EnrollmentFlowView: View {
     public init(
         dependencies: BovedaDependencies,
         isReEnrollment: Bool = false,
+        reEnrollmentReason: CredentialInvalidationReason? = nil,
         reEnrollmentMessage: String? = nil,
         onEnrolled: @escaping (ServerProfile) -> Void
     ) {
@@ -22,6 +23,7 @@ public struct EnrollmentFlowView: View {
             initialValue: EnrollmentViewModel(
                 enrollmentService: dependencies.enrollmentService,
                 isReEnrollment: isReEnrollment,
+                reEnrollmentReason: reEnrollmentReason,
                 reEnrollmentMessage: reEnrollmentMessage
             )
         )
@@ -67,7 +69,7 @@ public struct EnrollmentFlowView: View {
                     if viewModel.isReEnrollment {
                         BovedaBanner(
                             tone: .warning,
-                            title: "Re-enrollment required",
+                            title: viewModel.reEnrollmentBannerTitle,
                             detail: viewModel.reEnrollmentBannerMessage
                         )
                         .accessibilityIdentifier("enroll-reenroll-banner")

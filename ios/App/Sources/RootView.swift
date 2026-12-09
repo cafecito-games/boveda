@@ -61,12 +61,14 @@ struct RootView: View {
                 EnrollmentFlowView(
                     dependencies: container.dependencies,
                     isReEnrollment: container.needsReEnrollment,
+                    reEnrollmentReason: container.reEnrollmentReason,
                     reEnrollmentMessage: container.reEnrollmentMessage
                 ) { profile in
                     Task {
                         await container.handleEnrolled(profile)
                     }
                 }
+                .id(container.sessionGeneration)
             } else if horizontalSizeClass == .regular {
                 IPadRootView(container: container)
                     .id(container.sessionGeneration)

@@ -118,7 +118,7 @@ struct SecretDetailViewModelTests {
 
         let env = BovedaFakeEnvironment.seeded()
         let spySecrets = SpyingSecretsRepository(backing: env.secrets)
-        await env.biometricGate.setErrorToThrow(.unauthorized)
+        await env.biometricGate.setErrorToThrow(.unauthorized())
         let dependencies = FeatureBrowseTestFactory.makeDependencies(
             environment: env,
             secretsOverride: spySecrets

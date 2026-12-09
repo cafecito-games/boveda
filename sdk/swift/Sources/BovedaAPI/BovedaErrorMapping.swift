@@ -25,7 +25,6 @@ public enum BovedaErrorMapper {
 
     private static let staticCodeErrors: [String: BovedaError] = [
         "not_found": .notFound,
-        "unauthorized": .unauthorized,
         "already_exists": .alreadyExists,
         "folder_not_empty": .folderNotEmpty,
         "request_too_large": .requestTooLarge,
@@ -41,6 +40,8 @@ public enum BovedaErrorMapper {
             return mapped
         }
         switch normalizedCode {
+        case "unauthorized":
+            return .unauthorized(detail: message.isEmpty ? nil : message)
         case "forbidden":
             return .forbidden(reason: message)
         case "version_conflict":
@@ -63,7 +64,7 @@ public enum BovedaErrorMapper {
         case 400, 422:
             return .invalidInput(message: message)
         case 401:
-            return .unauthorized
+            return .unauthorized(detail: message.isEmpty ? nil : message)
         case 403:
             return .forbidden(reason: message)
         case 404:

@@ -150,11 +150,11 @@ public final class KeychainCredentialStore: CredentialStoreProtocol, Sendable {
                 let data = result as? Data,
                 let raw = String(data: data, encoding: .utf8)
             else {
-                throw BovedaError.credentialInvalidated
+                throw BovedaError.credentialInvalidated(reason: .missingCredential)
             }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                throw BovedaError.credentialInvalidated
+                throw BovedaError.credentialInvalidated(reason: .missingCredential)
             }
             return ClientSecret(trimmed)
 
@@ -162,10 +162,10 @@ public final class KeychainCredentialStore: CredentialStoreProtocol, Sendable {
             return nil
 
         case errSecAuthFailed, errSecDecode, errSecVerifyFailed, errSecInvalidItemRef:
-            throw BovedaError.credentialInvalidated
+            throw BovedaError.credentialInvalidated(reason: .biometricInvalidated)
 
         case errSecUserCanceled:
-            throw BovedaError.unauthorized
+            throw BovedaError.unauthorized(detail: "Biometric authentication was cancelled.")
 
         case errSecInteractionNotAllowed:
             throw BovedaError.forbidden(reason: "Unlock your device to access stored credentials.")
@@ -194,7 +194,7 @@ public final class KeychainCredentialStore: CredentialStoreProtocol, Sendable {
     private func mapWriteStatus(_ status: OSStatus) -> BovedaError {
         switch status {
         case errSecAuthFailed:
-            return .credentialInvalidated
+            return .credentialInvalidated(reason: .biometricInvalidated)
         case errSecInteractionNotAllowed:
             return .forbidden(reason: "Unlock your device to save credentials.")
         default:

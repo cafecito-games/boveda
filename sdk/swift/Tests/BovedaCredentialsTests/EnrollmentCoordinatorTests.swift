@@ -126,14 +126,28 @@ struct EnrollmentCoordinatorTests {
         #expect(try await profileStore.listProfiles().isEmpty)
         #expect(await credentialStore.saveCount == 0)
 
-        // Now allow healthz to succeed, but fail login with unauthorized.
+        // Now allow healthz to succeed, but fail login with unauthorized + server detail.
+        let detail = "unauthorized: invalid client credentials"
         await authAPI.setLoginHandler { _, _ in
-            throw BovedaError.unauthorized
+            throw BovedaError.unauthorized(detail: detail)
         }
-        await #expect(throws: BovedaError.unauthorized) {
+        await #expect(throws: BovedaError.unauthorized(detail: detail)) {
             _ = try await coordinator.enroll(from: qrJSON)
         }
         #expect(try await profileStore.listProfiles().isEmpty)
         #expect(await credentialStore.saveCount == 0)
+        #expect(await authAPI.universalLoginCount == 1)
+
+        // Fail login with 403 network_scope denial: fails on first call with exact server reason.
+        let forbiddenReason = "forbidden: identity is restricted to private listener (network_scope=private_only)"
+        await authAPI.setLoginHandler { _, _ in
+            throw BovedaError.forbidden(reason: forbiddenReason)
+        }
+        await #expect(throws: BovedaError.forbidden(reason: forbiddenReason)) {
+            _ = try await coordinator.enroll(from: qrJSON)
+        }
+        #expect(try await profileStore.listProfiles().isEmpty)
+        #expect(await credentialStore.saveCount == 0)
+        #expect(await authAPI.universalLoginCount == 2)
     }
 }
