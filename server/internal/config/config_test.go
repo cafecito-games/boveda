@@ -157,6 +157,29 @@ func TestConfigValidationFailures(t *testing.T) {
 			expectErr: "trusted_proxies",
 		},
 		{
+			name: "tailscale proxy header mode without trusted proxies",
+			mutate: func(c *config.Config) {
+				c.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
+					Enabled:           true,
+					TrustProxyHeaders: true,
+					AllowedLogins:     []string{"operator@example.com"},
+				}
+			},
+			expectErr: "trusted_proxy_cidrs",
+		},
+		{
+			name: "invalid tailscale trusted proxy entry",
+			mutate: func(c *config.Config) {
+				c.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
+					Enabled:           true,
+					TrustProxyHeaders: true,
+					TrustedProxyCIDRs: []string{"not-an-ip"},
+					AllowedLogins:     []string{"operator@example.com"},
+				}
+			},
+			expectErr: "trusted_proxy_cidrs",
+		},
+		{
 			name: "s3 missing endpoint",
 			mutate: func(c *config.Config) {
 				c.Storage.Driver = "s3"

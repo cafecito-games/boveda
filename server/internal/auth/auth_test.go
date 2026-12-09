@@ -377,10 +377,12 @@ func TestTailscaleWhoIsVerifier(t *testing.T) {
 		verifier := NewTailscaleWhoIsVerifier(config.TailscaleWhoIsConfig{
 			Enabled:           true,
 			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"127.0.0.1/32"},
 			AllowedLogins:     []string{"christian@cafecito.games"},
 		})
 
 		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
+		request.RemoteAddr = "127.0.0.1:41234"
 		request.Header.Set("Tailscale-User-Login", "Christian@Cafecito.Games")
 		request.Header.Set("Tailscale-User-Name", "Christian")
 
@@ -390,9 +392,54 @@ func TestTailscaleWhoIsVerifier(t *testing.T) {
 		assert.Equal(t, "Christian", peer.DisplayName)
 
 		deniedRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
+		deniedRequest.RemoteAddr = "127.0.0.1:41235"
 		deniedRequest.Header.Set("Tailscale-User-Login", "intruder@example.com")
 		_, err = verifier.VerifyRequest(context.Background(), deniedRequest)
 		require.ErrorIs(t, err, model.ErrForbidden)
+	})
+
+	t.Run("proxy headers from an untrusted peer are rejected", func(t *testing.T) {
+		t.Parallel()
+		verifier := NewTailscaleWhoIsVerifier(config.TailscaleWhoIsConfig{
+			Enabled:           true,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"100.64.0.1/32"},
+			AllowedLogins:     []string{"christian@cafecito.games"},
+		})
+
+		// An allowed login presented by a caller that did not come through the proxy
+		// must never authenticate, even from loopback on the same host.
+		for _, remoteAddr := range []string{"127.0.0.1:41234", "[::1]:41234", "192.0.2.10:41234", ""} {
+			request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
+			request.RemoteAddr = remoteAddr
+			request.Header.Set("Tailscale-User-Login", "christian@cafecito.games")
+			_, err := verifier.VerifyRequest(context.Background(), request)
+			require.ErrorIs(t, err, model.ErrUnauthorized, "remote address %q", remoteAddr)
+		}
+
+		// The configured proxy address still works.
+		trusted := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
+		trusted.RemoteAddr = "100.64.0.1:41234"
+		trusted.Header.Set("Tailscale-User-Login", "christian@cafecito.games")
+		peer, err := verifier.VerifyRequest(context.Background(), trusted)
+		require.NoError(t, err)
+		assert.Equal(t, "proxy_header", peer.Source)
+	})
+
+	t.Run("unparseable trusted proxy entries fail closed", func(t *testing.T) {
+		t.Parallel()
+		verifier := NewTailscaleWhoIsVerifier(config.TailscaleWhoIsConfig{
+			Enabled:           true,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"not-an-address"},
+			AllowedLogins:     []string{"christian@cafecito.games"},
+		})
+
+		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8444/v1/admin/status", nil)
+		request.RemoteAddr = "127.0.0.1:41234"
+		request.Header.Set("Tailscale-User-Login", "christian@cafecito.games")
+		_, err := verifier.VerifyRequest(context.Background(), request)
+		require.ErrorIs(t, err, model.ErrUnauthorized)
 	})
 
 	t.Run("unix socket localapi whois", func(t *testing.T) {

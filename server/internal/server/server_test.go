@@ -596,6 +596,37 @@ func TestHTTPRestartTokenRenewalRevocationRekeyAndBackupRestore(t *testing.T) {
 	assert.Equal(t, "persisted-secret-value", decodeResponse[model.SecretItem](t, body).Value)
 }
 
+func TestTailscaleProxyHeadersRejectedFromUntrustedPeer(t *testing.T) {
+	t.Parallel()
+
+	// Header mode is enabled, but the local test client is not one of the configured
+	// Tailscale Serve proxies, so a direct request carrying an allowed login must not
+	// be granted an admin identity.
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
+			Enabled:           true,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"100.64.0.1/32"},
+			AllowedLogins:     []string{"operator@example.com"},
+		}
+	})
+	client := harness.adminServer.Client()
+
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, harness.adminServer.URL+"/v1/admin/status", nil)
+	require.NoError(t, err)
+	request.Header.Set("Tailscale-User-Login", "operator@example.com")
+	request.Header.Set("Tailscale-User-Name", "Operator")
+
+	response, err := client.Do(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	assert.Contains(t,
+		[]int{http.StatusUnauthorized, http.StatusForbidden},
+		response.StatusCode,
+		"spoofed Tailscale identity headers from a direct caller must be rejected",
+	)
+}
+
 func TestRateLimitingTrustedProxyCIDRsTailscaleAndMaxBody(t *testing.T) {
 	t.Parallel()
 
@@ -606,6 +637,7 @@ func TestRateLimitingTrustedProxyCIDRsTailscaleAndMaxBody(t *testing.T) {
 		cfg.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
 			Enabled:           true,
 			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"127.0.0.1/32", "::1/128"},
 			AllowedLogins:     []string{"operator@example.com"},
 		}
 	})

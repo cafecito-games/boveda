@@ -95,12 +95,15 @@ auth:
   default_max_ttl: 2h
 
   # Optional Tailscale WhoIs auto-authentication on the private Admin Listener.
-  # When enabled via `tailscale serve` on the host, set trust_proxy_headers: true
-  # or bind-mount /var/run/tailscale/tailscaled.sock into the container.
+  # Bind-mount /var/run/tailscale/tailscaled.sock into the container to use the
+  # authenticated socket. Using `tailscale serve` headers instead requires both
+  # trust_proxy_headers: true and trusted_proxy_cidrs listing the addresses the
+  # proxy connects from; headers from any other peer are rejected.
   tailscale_whois:
     enabled: false
     socket_path: "/var/run/tailscale/tailscaled.sock"
     trust_proxy_headers: false
+    trusted_proxy_cidrs: []
     allowed_logins:
       - "operator@example.com"
 

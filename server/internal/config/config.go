@@ -88,6 +88,7 @@ type TailscaleWhoIsConfig struct {
 	Enabled           bool     `yaml:"enabled"`
 	SocketPath        string   `yaml:"socket_path"`
 	TrustProxyHeaders bool     `yaml:"trust_proxy_headers"`
+	TrustedProxyCIDRs []string `yaml:"trusted_proxy_cidrs"`
 	AllowedLogins     []string `yaml:"allowed_logins"`
 }
 
@@ -286,6 +287,19 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.TailscaleWhoIs.Enabled && len(c.Auth.TailscaleWhoIs.AllowedLogins) == 0 {
 		return errors.New("config: auth.tailscale_whois.allowed_logins must be non-empty when enabled")
+	}
+	for _, rawProxy := range c.Auth.TailscaleWhoIs.TrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(rawProxy); err != nil {
+			if _, addrErr := netip.ParseAddr(rawProxy); addrErr != nil {
+				return fmt.Errorf("config: invalid auth.tailscale_whois.trusted_proxy_cidrs entry %q", rawProxy)
+			}
+		}
+	}
+	// Identity headers are only as trustworthy as the connection that carries them, so
+	// header mode stays closed until the operator names the proxy addresses explicitly.
+	if c.Auth.TailscaleWhoIs.Enabled && c.Auth.TailscaleWhoIs.TrustProxyHeaders &&
+		len(c.Auth.TailscaleWhoIs.TrustedProxyCIDRs) == 0 {
+		return errors.New("config: auth.tailscale_whois.trusted_proxy_cidrs must be non-empty when trust_proxy_headers is true")
 	}
 	if err := c.Observe.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)

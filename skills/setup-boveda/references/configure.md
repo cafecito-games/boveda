@@ -157,7 +157,8 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 |---|---|---|
 | `auth.bootstrap_admin_token_env` | — | Env var name for the initial admin bearer token. Fails closed (`401`) if unset and no admin identity exists. Remove after bootstrapping a permanent admin identity. |
 | `auth.default_token_ttl` / `default_max_ttl` | `15m` / `2h` | Default session token lifetime and renewable ceiling (`default_token_ttl <= default_max_ttl`). |
-| `auth.tailscale_whois` | `enabled: false` | Optional admin auto-auth on the Admin Listener via `socket_path` (`/var/run/tailscale/tailscaled.sock`) or `trust_proxy_headers: true`. Requires non-empty `allowed_logins`. |
+| `auth.tailscale_whois` | `enabled: false` | Optional admin auto-auth on the Admin Listener via `socket_path` (`/var/run/tailscale/tailscaled.sock`) or `trust_proxy_headers: true`. Requires non-empty `allowed_logins`, and `trust_proxy_headers` additionally requires `trusted_proxy_cidrs`. |
+| `auth.tailscale_whois.trusted_proxy_cidrs` | `[]` | CIDRs/IPs the Tailscale Serve proxy connects from. `Tailscale-User-Login` headers are honored only from these peers; every other caller is rejected. Required when `trust_proxy_headers` is true. |
 | `audit.ring_size` / `flush_interval` / `flush_batch_size` | `2000` / `30s` / `500` | In-memory query ring + async `zstd`-compressed JSONL batch archival to storage. |
 | `log_level` / `log_format` | `info` / `text` | Logs go strictly to stderr; `log_format: "json"` is recommended for production services. |
 
@@ -223,12 +224,24 @@ auth:
     enabled: true
     socket_path: "/var/run/tailscale/tailscaled.sock"
     trust_proxy_headers: true        # set true when arriving via local `tailscale serve`
+    trusted_proxy_cidrs:             # required: addresses `tailscale serve` connects from
+      - "127.0.0.1/32"
     allowed_logins:
       - "operator@example.com"
 ```
 
 When using `systemd` hardening with direct socket WhoIs, uncomment
 `ReadOnlyPaths=/var/run/tailscale` in `boveda.service`.
+
+Prefer the authenticated tailscaled socket over header mode. With
+`trust_proxy_headers`, the asserted identity is only as trustworthy as the
+connection that carries it, so Boveda honors `Tailscale-User-Login` only from a
+peer in `trusted_proxy_cidrs` and rejects it from everyone else. Loopback
+binding alone is not a trust boundary: another local user, container, or
+compromised process on the host can connect to the Admin Listener directly.
+Configure the outer proxy to strip `Tailscale-User-*` headers from inbound
+client requests, and on a shared host isolate the backend behind a permissioned
+Unix socket or an authenticated proxy-to-backend channel.
 
 ## 5. Smoke-test the config in the foreground
 
