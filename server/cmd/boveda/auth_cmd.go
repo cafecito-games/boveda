@@ -504,6 +504,8 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				previousClientSecretSnapshot string
 				previousClientSecretBackend  credstore.BackendName
 				writtenSessionBackend        credstore.BackendName
+				hadPreviousSameBackendToken  bool
+				previousTokenSnapshot        string
 			)
 			switch {
 			case plan.sessionExchange:
@@ -551,8 +553,32 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 					}
 				}
 
-				backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken)
+				activeBackend, err := manager.ResolveWriteBackend(cmd.Context())
 				if err != nil {
+					return vaultActionError(err)
+				}
+				backendName := activeBackend.Name()
+
+				// If overwriting an existing token in the same backend, snapshot it so a failed
+				// delete or saveProfileStore can restore the original token instead of leaving
+				// profiles.json pointing at the replacement identity's token.
+				if strings.TrimSpace(previousEntry.TokenBackend) == string(backendName) {
+					snap, readErr := activeBackend.Get(cmd.Context(), credstore.ProfileTokenAccount(name))
+					if readErr != nil && !errors.Is(readErr, credstore.ErrNotFound) {
+						return vaultActionError(fmt.Errorf(
+							"snapshot existing token for profile %q in %s vault before session update: %w",
+							name,
+							backendName,
+							readErr,
+						))
+					}
+					if readErr == nil {
+						hadPreviousSameBackendToken = true
+						previousTokenSnapshot = snap
+					}
+				}
+
+				if err := activeBackend.Set(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken); err != nil {
 					return vaultActionError(err)
 				}
 				writtenSessionBackend = backendName
@@ -564,8 +590,22 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 						string(previousClientSecretBackend),
 						credstore.ProfileClientSecretAccount(name),
 					); delErr != nil {
-						if strings.TrimSpace(previousEntry.TokenBackend) != string(backendName) {
-							app.deleteProfileSecretBestEffort(cmd.Context(), manager, string(backendName), credstore.ProfileTokenAccount(name))
+						rollbackErr := app.rollbackWrittenSessionToken(
+							cmd.Context(),
+							manager,
+							writtenSessionBackend,
+							credstore.ProfileTokenAccount(name),
+							hadPreviousSameBackendToken,
+							previousTokenSnapshot,
+						)
+						if rollbackErr != nil {
+							return vaultActionError(fmt.Errorf(
+								"cannot convert profile %q to --session-only because previous client secret in %s vault could not be deleted: %w (and failed to roll back session token: %v)",
+								name,
+								previousClientSecretBackend,
+								delErr,
+								rollbackErr,
+							))
 						}
 						return vaultActionError(fmt.Errorf(
 							"cannot convert profile %q to --session-only because previous client secret in %s vault could not be deleted: %w",
@@ -610,8 +650,18 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 
 			if err := saveProfileStore(store); err != nil {
 				if plan.sessionExchange {
-					if writtenSessionBackend != "" && strings.TrimSpace(previousEntry.TokenBackend) != string(writtenSessionBackend) {
-						app.deleteProfileSecretBestEffort(cmd.Context(), manager, string(writtenSessionBackend), credstore.ProfileTokenAccount(name))
+					var rollbackFailures []string
+					if writtenSessionBackend != "" {
+						if rollbackErr := app.rollbackWrittenSessionToken(
+							cmd.Context(),
+							manager,
+							writtenSessionBackend,
+							credstore.ProfileTokenAccount(name),
+							hadPreviousSameBackendToken,
+							previousTokenSnapshot,
+						); rollbackErr != nil {
+							rollbackFailures = append(rollbackFailures, fmt.Sprintf("restore previous token in %s vault: %v", writtenSessionBackend, rollbackErr))
+						}
 					}
 					if deletedPreviousSecret && previousClientSecretBackend != "" {
 						if restoreErr := manager.SetIn(
@@ -620,8 +670,11 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 							credstore.ProfileClientSecretAccount(name),
 							previousClientSecretSnapshot,
 						); restoreErr != nil {
-							return runtimeError(fmt.Errorf("%w (and failed to restore previous client secret in %s vault: %v)", err, previousClientSecretBackend, restoreErr))
+							rollbackFailures = append(rollbackFailures, fmt.Sprintf("restore previous client secret in %s vault: %v", previousClientSecretBackend, restoreErr))
 						}
+					}
+					if len(rollbackFailures) > 0 {
+						return runtimeError(fmt.Errorf("%w (rollback errors: %s)", err, strings.Join(rollbackFailures, "; ")))
 					}
 				}
 				return runtimeError(err)
@@ -664,6 +717,24 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 	flags.BoolVar(&setDefault, "default", false, "Set this profile as the default active profile")
 	flags.BoolVar(&sessionOnly, "session-only", false, "Exchange --client-id/--client-secret for a short-lived session token without persisting the client secret")
 	return cmd
+}
+
+func (app *cliApp) rollbackWrittenSessionToken(
+	ctx context.Context,
+	manager *credstore.Manager,
+	writtenBackend credstore.BackendName,
+	account string,
+	hadPrevious bool,
+	previousToken string,
+) error {
+	if writtenBackend == "" {
+		return nil
+	}
+	if hadPrevious {
+		return manager.SetIn(ctx, writtenBackend, account, previousToken)
+	}
+	app.deleteProfileSecretBestEffort(ctx, manager, string(writtenBackend), account)
+	return nil
 }
 
 func resolveTokenResponseExpiry(response client.TokenResponse) *time.Time {

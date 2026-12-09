@@ -630,3 +630,68 @@ func TestAuthProfileSetSessionOnlyRollsBackOnSaveProfileStoreFailure(t *testing.
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	assert.Contains(t, whoamiOut, `"session-rollback-user"`)
 }
+
+func TestAuthProfileSetSessionOnlySameBackendRollbackOnSaveFailure(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root POSIX directory permissions to force saveProfileStore failure")
+	}
+
+	harness := newTestHarness(t)
+	credsA := provisionUniversalIdentity(t, harness, "session-user-a", true)
+	credsB := provisionUniversalIdentity(t, harness, "session-user-b", true)
+
+	mockKeychain := newMemoryKeyringBackend(credstore.BackendKeychain, true, "unlocked mock keychain")
+	manager, err := credstore.NewManager(credstore.Options{
+		Mode:       credstore.ModeAuto,
+		OSBackends: []credstore.Backend{mockKeychain},
+	})
+	require.NoError(t, err)
+
+	// Create an initial session-only profile for session-user-a in keychain.
+	code, _, stderr := runCLIWithManager(
+		t,
+		manager,
+		"auth", "profile", "set", "same-backend-prof",
+		"--url", harness.adminURL,
+		"--client-id", credsA.ClientID,
+		"--client-secret", credsA.ClientSecret,
+		"--session-only",
+		"--default",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+
+	originalToken := mockKeychain.items[credstore.ProfileTokenAccount("same-backend-prof")]
+	require.NotEmpty(t, originalToken)
+
+	// Make the profiles.json directory read-only so saveProfileStore fails during update.
+	profilesPath, err := userConfigPath("profiles.json")
+	require.NoError(t, err)
+	profilesDir := filepath.Dir(profilesPath)
+	require.NoError(t, os.Chmod(profilesDir, 0o500))
+	t.Cleanup(func() {
+		_ = os.Chmod(profilesDir, 0o700)
+	})
+
+	// Attempt to update the same profile on the same backend with session-user-b's credentials.
+	code, stdout, stderr := runCLIWithManager(
+		t,
+		manager,
+		"auth", "profile", "set", "same-backend-prof",
+		"--client-id", credsB.ClientID,
+		"--client-secret", credsB.ClientSecret,
+		"--session-only",
+		"--json",
+	)
+	assert.Equal(t, exitCodeFailure, code, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Empty(t, stdout)
+	assert.NotContains(t, stderr, credsB.ClientSecret)
+
+	// Restore permissions and confirm the original token for session-user-a was restored.
+	require.NoError(t, os.Chmod(profilesDir, 0o700))
+	assert.Equal(t, originalToken, mockKeychain.items[credstore.ProfileTokenAccount("same-backend-prof")])
+
+	code, whoamiOut, stderr := runCLIWithManager(t, manager, "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, whoamiOut, `"session-user-a"`)
+	assert.NotContains(t, whoamiOut, `"session-user-b"`)
+}
