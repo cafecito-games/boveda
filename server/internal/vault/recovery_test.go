@@ -522,3 +522,52 @@ func TestRestoreKeepsSealedAuditArchivesReadable(t *testing.T) {
 	assert.Equal(t, archivePlaintext, opened)
 	require.NoError(t, reopened.Close(ctx))
 }
+
+func TestRekeyAfterAnInterruptedRunStillRotatesTheDEKs(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("rekey-resume-rotates"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	const aad = "vault/projects/alpha/meta.enc"
+	sealedUnderFirstGeneration, err := vaultEngine.keyring.SealProjectObject("alpha", aad, []byte("first-generation"))
+	require.NoError(t, err)
+
+	// Interrupt a rewrap so the next run starts with a pending one.
+	store.failOnPutNumber(2)
+	_, err = vaultEngine.Rekey(ctx, admin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-interrupted", RewrapAll: true,
+	})
+	require.ErrorIs(t, err, ErrRewrapIncomplete)
+	store.clearFailures()
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	sealedUnderSecondGeneration, err := resumed.keyring.SealProjectObject("alpha", aad, []byte("second-generation"))
+	require.NoError(t, err)
+
+	// Finishing the pending rewrap must not stand in for the rotation this call asked
+	// for: reporting success without rotating would leave the operator believing the
+	// DEKs had been replaced when they had not.
+	response, err := resumed.Rekey(ctx, resumedAdmin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-resumed", RewrapAll: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "kek-resumed", response.ActiveKEKID)
+	assert.Positive(t, response.RewrappedCount)
+	assert.Equal(t, 0, resumed.keyring.RetiredGenerationCount(), "retention must be settled")
+
+	// Both earlier generations are genuinely superseded, so neither key opens an
+	// object any more.
+	_, err = resumed.keyring.OpenProjectObject("alpha", aad, sealedUnderFirstGeneration)
+	require.Error(t, err, "the first generation's DEK is still live")
+	_, err = resumed.keyring.OpenProjectObject("alpha", aad, sealedUnderSecondGeneration)
+	require.Error(t, err, "the rotation this call requested did not happen")
+
+	require.NoError(t, resumed.Close(ctx))
+	assertRecordsReadable(t, store, kekHex, records, true)
+}

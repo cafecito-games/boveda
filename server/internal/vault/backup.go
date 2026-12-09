@@ -86,12 +86,30 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	if _, err := v.keyring.Rekey(newKEK, request.NewKEKID); err != nil {
 		return model.RekeyResponse{}, fmt.Errorf("rekey keyring: %w", err)
 	}
-	// A pending rewrap is finished rather than superseded. Rotating again would make a
-	// third generation live while the store still holds objects under the first, and
-	// retention cannot grow without bound, so the run resumes under the keys the
-	// interrupted run already committed.
-	resumingRewrap := request.RewrapAll && v.keyring.RetiredGenerationCount() > 0
-	if request.RewrapAll && !resumingRewrap {
+	// A rewrap left pending by an interrupted run is finished first, under the keys
+	// that run already committed. Rotating on top of it would make a third generation
+	// live while the store still holds objects under the first, and no key generation
+	// the store still needs may be discarded.
+	//
+	// Finishing the pending work is not a substitute for what this call asked for:
+	// the requested rotation still runs afterwards, so a caller that asks to rotate
+	// always gets a rotation rather than a silent no-op reported as success.
+	if request.RewrapAll && v.keyring.RetiredGenerationCount() > 0 {
+		if err := v.persistKeyringLocked(ctx); err != nil {
+			v.keyring.RestoreState(keyringState)
+			return model.RekeyResponse{}, err
+		}
+		v.activeKEK = bytes.Clone(newKEK)
+
+		if err := v.completePendingRewrapLocked(ctx); err != nil {
+			return model.RekeyResponse{}, err
+		}
+		// The pending rewrap is settled, so this call starts from a clean keyring and
+		// a rollback to the state before it would undo work already committed.
+		keyringState = v.keyring.State()
+	}
+
+	if request.RewrapAll {
 		// Rotation retains the superseded DEKs, so the keyring persisted below can read
 		// both the old and the new generation.
 		if err := v.keyring.RotateProjectAndVaultDEKs(); err != nil {
@@ -112,19 +130,10 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 
 	rewrappedCount := 0
 	if request.RewrapAll {
-		if err := v.rewrapAllObjectsLocked(ctx); err != nil {
+		if err := v.completePendingRewrapLocked(ctx); err != nil {
 			return model.RekeyResponse{}, err
 		}
 		rewrappedCount = v.countRewrappableObjectsLocked()
-
-		// Every object now uses the active keys, so the superseded ones can go. A
-		// failure here is not fatal: the retained keys stay valid and the next rekey
-		// supersedes them.
-		if v.keyring.DropRetiredDEKs() {
-			if err := v.persistKeyringLocked(ctx); err != nil {
-				v.logKeyringRetentionWarning(ctx, err)
-			}
-		}
 	}
 
 	activeKEKID := v.keyring.ActiveKEKID()
@@ -151,6 +160,24 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 // rewrapAllObjectsLocked re-encrypts every DEK-protected object under the keyring's
 // active keys. It is safe to re-run: each write is idempotent, and objects not yet
 // rewritten stay readable through the keyring's retained generations.
+// completePendingRewrapLocked re-encrypts every object under the active keys and then
+// retires the superseded generations. Dropping them is deferred until the rewrap has
+// finished, because until then they are the only keys that open part of the store.
+//
+// A failure to persist the drop is not fatal: the retained keys stay valid and correct,
+// and the next rewrap settles them.
+func (v *Vault) completePendingRewrapLocked(ctx context.Context) error {
+	if err := v.rewrapAllObjectsLocked(ctx); err != nil {
+		return err
+	}
+	if v.keyring.DropRetiredDEKs() {
+		if err := v.persistKeyringLocked(ctx); err != nil {
+			v.logKeyringRetentionWarning(ctx, err)
+		}
+	}
+	return nil
+}
+
 func (v *Vault) rewrapAllObjectsLocked(ctx context.Context) error {
 	for _, projectSlug := range slices.Sorted(maps.Keys(v.projects)) {
 		project := v.projects[projectSlug]
