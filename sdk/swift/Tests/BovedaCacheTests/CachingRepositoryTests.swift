@@ -178,6 +178,30 @@ struct CachingSecretsRepositoryTests {
         #expect(await remote.listCallCount == 1)
     }
 
+    @Test("Legacy non-empty secret rows remain cache hits without scope state")
+    func legacySecretRowsRemainCacheHits() async throws {
+        let profileID = UUID()
+        let cache = try BovedaCacheStore.inMemory()
+        let record = Self.makeSampleSecretRecord()
+        try await cache.upsertSecretMetadata(
+            record.metadata,
+            profileID: profileID,
+            syncedAt: record.metadata.updatedAt
+        )
+        let remote = GatedSecretsRepository(inner: InMemorySecretsRepository())
+        let repository = CachingSecretsRepository(
+            remote: remote,
+            cache: cache,
+            profileID: profileID,
+            isOnline: { false }
+        )
+
+        let cached = try await repository.listSecrets(project: "app", environment: "prod")
+
+        #expect(cached.map(\.metadata.name) == ["API_KEY"])
+        #expect(await remote.listCallCount == 0)
+    }
+
     @Test("Protocol refresh bypasses an empty cached secret scope")
     func protocolRefreshBypassesEmptySecretCache() async throws {
         let remote = GatedSecretsRepository(inner: InMemorySecretsRepository())

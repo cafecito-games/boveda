@@ -77,6 +77,28 @@ struct CachingFoldersAndProjectsTests {
         #expect(await remote.listCallCount == 1)
     }
 
+    @Test("Legacy non-empty folder rows remain cache hits without scope state")
+    func legacyFolderRowsRemainCacheHits() async throws {
+        let profileID = UUID()
+        let cache = try BovedaCacheStore.inMemory()
+        let scope = CacheScope(profileID: profileID, project: "app", environment: "prod")
+        try await cache.upsertFolder(Folder(path: "/db", secretCount: 2), in: scope, syncedAt: .now)
+        let connectivity = ConnectivityState()
+        await connectivity.setOnline(false)
+        let remote = CountingFoldersRepository()
+        let repository = CachingFoldersRepository(
+            remote: remote,
+            cache: cache,
+            profileID: profileID,
+            isOnline: { await connectivity.isOnline }
+        )
+
+        let cached = try await repository.listFolders(project: "app", environment: "prod")
+
+        #expect(cached.contains { $0.path == "/db" })
+        #expect(await remote.listCallCount == 0)
+    }
+
     @Test("Protocol refresh bypasses an empty cached folder scope")
     func protocolRefreshBypassesEmptyFolderCache() async throws {
         let remote = CountingFoldersRepository()

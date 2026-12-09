@@ -9,20 +9,20 @@ extension BovedaCacheStore {
     private static let folderContentKind = "folders"
     private static let metadataContentKind = "metadata"
 
-    /// Returns `nil` for an unsynchronized scope and a possibly empty snapshot for a cache hit.
+    /// Returns `nil` for an unsynchronized empty scope and preserves non-empty legacy cache hits.
     public func cachedSecretSnapshot(in scope: CacheScope) throws -> [SecretMetadata]? {
-        guard try hasScopeState(scope, contentKind: Self.metadataContentKind) else {
-            return nil
-        }
-        return try cachedSecrets(in: scope)
+        let cached = try cachedSecrets(in: scope)
+        return try hasScopeState(scope, contentKind: Self.metadataContentKind) || !cached.isEmpty
+            ? cached
+            : nil
     }
 
-    /// Returns `nil` for an unsynchronized scope and a possibly empty snapshot for a cache hit.
+    /// Returns `nil` for an unsynchronized empty scope and preserves non-empty legacy cache hits.
     public func cachedFolderSnapshot(in scope: CacheScope) throws -> [Folder]? {
-        guard try hasScopeState(scope, contentKind: Self.folderContentKind) else {
-            return nil
-        }
-        return try cachedFolders(in: scope)
+        let cached = try cachedFolders(in: scope)
+        return try hasScopeState(scope, contentKind: Self.folderContentKind) || !cached.isEmpty
+            ? cached
+            : nil
     }
 
     internal func markSecretScopeSynced(_ scope: CacheScope, at date: Date) throws {
