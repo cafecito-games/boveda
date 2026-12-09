@@ -42,7 +42,6 @@ func lockVaultFile(vaultPath string) (func(), error) {
 		procLock.Unlock()
 		return nil, fmt.Errorf("create vault lock directory %q: %w", directory, err)
 	}
-	_ = os.Chmod(directory, 0o700)
 
 	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

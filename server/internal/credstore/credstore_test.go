@@ -1015,6 +1015,48 @@ func TestFileBackendConcurrentWritesPreserveAllEntries(t *testing.T) {
 	}
 }
 
+func TestFileBackendPreservesPreExistingParentDirectoryMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permissions do not apply on Windows")
+	}
+
+	ctx := context.Background()
+	sharedDir := filepath.Join(t.TempDir(), "shared-config")
+	require.NoError(t, os.Mkdir(sharedDir, 0o750))
+	require.NoError(t, os.Chmod(sharedDir, 0o750))
+
+	keyBytes, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	keyPath := filepath.Join(t.TempDir(), "vault.key")
+	require.NoError(t, os.WriteFile(keyPath, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o600))
+
+	vaultPath := filepath.Join(sharedDir, DefaultFileName)
+	backend := NewFileBackend(FileOptions{
+		Path:        vaultPath,
+		KeyFilePath: keyPath,
+	})
+
+	account := ProfileClientSecretAccount("shared-dir")
+	require.NoError(t, backend.Set(ctx, account, "bvd_sec_keep_dir_mode"))
+
+	dirInfo, err := os.Stat(sharedDir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), dirInfo.Mode().Perm(), "Set must not alter pre-existing parent directory permissions")
+
+	vaultInfo, err := os.Stat(vaultPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), vaultInfo.Mode().Perm())
+
+	lockInfo, err := os.Stat(vaultPath + ".lock")
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), lockInfo.Mode().Perm())
+
+	require.NoError(t, backend.Delete(ctx, account))
+	dirInfo, err = os.Stat(sharedDir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), dirInfo.Mode().Perm(), "Delete must not alter pre-existing parent directory permissions")
+}
+
 func flagValue(args []string, flag string) string {
 	for index := 0; index < len(args)-1; index++ {
 		if args[index] == flag {

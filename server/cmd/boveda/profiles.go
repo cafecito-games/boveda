@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -393,9 +392,6 @@ func saveProfileStore(store profileStore) error {
 	directory := filepath.Dir(storePath)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return fmt.Errorf("create config directory %q: %w", directory, err)
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(directory, 0o700)
 	}
 	encoded, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {

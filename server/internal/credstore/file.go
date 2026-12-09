@@ -302,9 +302,6 @@ func (f *FileBackend) saveVaultFile(vaultFile encryptedVaultFile) error {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return fmt.Errorf("create vault directory %q: %w", directory, err)
 	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(directory, 0o700)
-	}
 
 	encoded, err := json.MarshalIndent(vaultFile, "", "  ")
 	if err != nil {

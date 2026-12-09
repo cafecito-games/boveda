@@ -499,6 +499,12 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 			}
 
 			wroteSecret := false
+			var (
+				deletedPreviousSecret        bool
+				previousClientSecretSnapshot string
+				previousClientSecretBackend  credstore.BackendName
+				writtenSessionBackend        credstore.BackendName
+			)
 			switch {
 			case plan.sessionExchange:
 				var clientOptions []client.Option
@@ -517,18 +523,45 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				if accessToken == "" {
 					return runtimeError(errors.New("server response contained no access token"))
 				}
+
+				// When converting an existing profile with a vaulted long-lived client secret
+				// into --session-only mode, snapshot the previous secret first so we fail closed
+				// if the old vault is locked AND can restore it if saving profiles.json fails.
+				if prevBackendRaw := strings.TrimSpace(previousEntry.ClientSecretBackend); prevBackendRaw != "" {
+					prevBackend, parseErr := credstore.ParseBackendName(prevBackendRaw)
+					if parseErr != nil {
+						return runtimeError(fmt.Errorf(
+							"cannot convert profile %q to --session-only: unknown previous credential backend %q",
+							name,
+							prevBackendRaw,
+						))
+					}
+					snap, readErr := manager.GetFrom(cmd.Context(), prevBackend, credstore.ProfileClientSecretAccount(name))
+					if readErr != nil && !errors.Is(readErr, credstore.ErrNotFound) {
+						return vaultActionError(fmt.Errorf(
+							"cannot convert profile %q to --session-only because previous client secret in %s vault could not be deleted: %w",
+							name,
+							prevBackendRaw,
+							readErr,
+						))
+					}
+					if readErr == nil {
+						previousClientSecretSnapshot = snap
+						previousClientSecretBackend = prevBackend
+					}
+				}
+
 				backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken)
 				if err != nil {
 					return vaultActionError(err)
 				}
-				// When converting an existing profile with a vaulted long-lived client secret
-				// into --session-only mode, require deletion of that client secret to succeed
-				// BEFORE clearing ClientSecretBackend in profiles.json.
-				if strings.TrimSpace(previousEntry.ClientSecretBackend) != "" {
+				writtenSessionBackend = backendName
+
+				if previousClientSecretBackend != "" {
 					if delErr := app.deleteProfileSecretStrict(
 						cmd.Context(),
 						manager,
-						previousEntry.ClientSecretBackend,
+						string(previousClientSecretBackend),
 						credstore.ProfileClientSecretAccount(name),
 					); delErr != nil {
 						if strings.TrimSpace(previousEntry.TokenBackend) != string(backendName) {
@@ -537,10 +570,11 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 						return vaultActionError(fmt.Errorf(
 							"cannot convert profile %q to --session-only because previous client secret in %s vault could not be deleted: %w",
 							name,
-							strings.TrimSpace(previousEntry.ClientSecretBackend),
+							previousClientSecretBackend,
 							delErr,
 						))
 					}
+					deletedPreviousSecret = true
 				}
 				entry.Token = ""
 				entry.TokenBackend = string(backendName)
@@ -575,11 +609,26 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 			}
 
 			if err := saveProfileStore(store); err != nil {
+				if plan.sessionExchange {
+					if writtenSessionBackend != "" && strings.TrimSpace(previousEntry.TokenBackend) != string(writtenSessionBackend) {
+						app.deleteProfileSecretBestEffort(cmd.Context(), manager, string(writtenSessionBackend), credstore.ProfileTokenAccount(name))
+					}
+					if deletedPreviousSecret && previousClientSecretBackend != "" {
+						if restoreErr := manager.SetIn(
+							cmd.Context(),
+							previousClientSecretBackend,
+							credstore.ProfileClientSecretAccount(name),
+							previousClientSecretSnapshot,
+						); restoreErr != nil {
+							return runtimeError(fmt.Errorf("%w (and failed to restore previous client secret in %s vault: %v)", err, previousClientSecretBackend, restoreErr))
+						}
+					}
+				}
 				return runtimeError(err)
 			}
 
 			// Clean up any vault secrets that are no longer referenced by this profile.
-			if previousEntry.ClientSecretBackend != "" &&
+			if !deletedPreviousSecret && previousEntry.ClientSecretBackend != "" &&
 				(entry.ClientSecretBackend == "" || entry.ClientSecretBackend != previousEntry.ClientSecretBackend) {
 				app.deleteProfileSecretBestEffort(cmd.Context(), manager, previousEntry.ClientSecretBackend, credstore.ProfileClientSecretAccount(name))
 			}

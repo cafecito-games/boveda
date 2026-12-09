@@ -545,3 +545,88 @@ func TestAuthProfileSetSessionOnlyFailsClosedWhenOldVaultLocked(t *testing.T) {
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	assert.Contains(t, whoamiOut, `"session-convert-user"`)
 }
+
+func TestAuthProfileSetSessionOnlyRollsBackOnSaveProfileStoreFailure(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root POSIX directory permissions to force saveProfileStore failure")
+	}
+
+	harness := newTestHarness(t)
+	creds := provisionUniversalIdentity(t, harness, "session-rollback-user", true)
+
+	// Place the encrypted file vault in a separate writable directory so making the
+	// profiles.json directory read-only fails only saveProfileStore.
+	vaultPath := filepath.Join(t.TempDir(), credstore.DefaultFileName)
+	fileBackend := credstore.NewFileBackend(credstore.FileOptions{
+		Path:        vaultPath,
+		KeyFilePath: os.Getenv(envBovedaVaultKeyFile),
+	})
+	mockKeychain := newMemoryKeyringBackend(credstore.BackendKeychain, true, "unlocked mock keychain")
+
+	fileOnlyManager, err := credstore.NewManager(credstore.Options{
+		Mode:        credstore.ModeFile,
+		OSBackends:  []credstore.Backend{mockKeychain},
+		FileBackend: fileBackend,
+	})
+	require.NoError(t, err)
+
+	code, _, stderr := runCLIWithManager(
+		t,
+		fileOnlyManager,
+		"auth", "profile", "set", "rollback-prof",
+		"--url", harness.adminURL,
+		"--client-id", creds.ClientID,
+		"--client-secret", creds.ClientSecret,
+		"--default",
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+
+	// Make the profiles.json directory read-only so saveProfileStore fails atomically.
+	profilesPath, err := userConfigPath("profiles.json")
+	require.NoError(t, err)
+	profilesDir := filepath.Dir(profilesPath)
+	require.NoError(t, os.Chmod(profilesDir, 0o500))
+	t.Cleanup(func() {
+		_ = os.Chmod(profilesDir, 0o700)
+	})
+
+	autoManager, err := credstore.NewManager(credstore.Options{
+		Mode:        credstore.ModeAuto,
+		OSBackends:  []credstore.Backend{mockKeychain},
+		FileBackend: fileBackend,
+	})
+	require.NoError(t, err)
+
+	code, stdout, stderr := runCLIWithManager(
+		t,
+		autoManager,
+		"auth", "profile", "set", "rollback-prof",
+		"--client-id", creds.ClientID,
+		"--client-secret", creds.ClientSecret,
+		"--session-only",
+		"--json",
+	)
+	assert.Equal(t, exitCodeFailure, code, "stdout=%s stderr=%s", stdout, stderr)
+	assert.Empty(t, stdout)
+	assert.NotContains(t, stderr, creds.ClientSecret)
+
+	// Restore directory permissions and verify the profile and original client secret remain intact.
+	require.NoError(t, os.Chmod(profilesDir, 0o700))
+
+	store, err := loadProfileStore()
+	require.NoError(t, err)
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["rollback-prof"].ClientSecretBackend)
+	assert.False(t, store.Profiles["rollback-prof"].SessionOnly)
+
+	restoredSecret, err := fileBackend.Get(t.Context(), credstore.ProfileClientSecretAccount("rollback-prof"))
+	require.NoError(t, err, "original client secret must be restored when saveProfileStore fails")
+	assert.Equal(t, creds.ClientSecret, restoredSecret)
+
+	_, danglingToken := mockKeychain.items[credstore.ProfileTokenAccount("rollback-prof")]
+	assert.False(t, danglingToken, "newly written session token must be rolled back on saveProfileStore failure")
+
+	// Existing profile continues to authenticate cleanly.
+	code, whoamiOut, stderr := runCLIWithManager(t, autoManager, "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Contains(t, whoamiOut, `"session-rollback-user"`)
+}
