@@ -157,9 +157,18 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				)
 				_, _ = fmt.Fprintf(errOut, "Identity: %s (id=%s, url=%s)\n", identity.Name, identity.ID, resolvedURL)
 				if mintedSecret.ExpiresAt != nil {
-					_, _ = fmt.Fprintf(errOut, "Secret ID: %s (expires %s)\n", mintedSecret.SecretID, mintedSecret.ExpiresAt.UTC().Format(time.RFC3339))
+					_, _ = fmt.Fprintf(
+						errOut,
+						"Secret ID: %s (credential expires %s; the device must be re-enrolled afterward)\n",
+						mintedSecret.SecretID,
+						mintedSecret.ExpiresAt.UTC().Format(time.RFC3339),
+					)
 				} else {
-					_, _ = fmt.Fprintf(errOut, "Secret ID: %s (no expiration; pass --secret-ttl to bound unscanned QR lifetime)\n", mintedSecret.SecretID)
+					_, _ = fmt.Fprintf(
+						errOut,
+						"Secret ID: %s (no expiration; pass --secret-ttl to expire this device's credential, after which the device must be re-enrolled)\n",
+						mintedSecret.SecretID,
+					)
 				}
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), renderedQR)
 				return nil
@@ -185,7 +194,7 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 	flags.StringVar(&identityID, "id", "", "Optional explicit identity slug ID")
 	flags.StringVar(&description, "description", "", "Human-readable identity description")
 	flags.StringVar(&secretDescription, "secret-description", "device enrollment", "Label describing the minted client secret")
-	flags.StringVar(&secretTTL, "secret-ttl", "", "Expiration duration for the minted client secret (e.g. 15m, 24h, 30d)")
+	flags.StringVar(&secretTTL, "secret-ttl", "", "Expiration duration for the minted client secret; the enrolled device or host must be re-enrolled after it expires (e.g. 24h, 30d, 90d)")
 	flags.BoolVar(&isAdmin, "admin", false, "Grant admin privileges (Admin Listener only)")
 	flags.StringVar(&networkScope, "network", client.NetworkScopePrivateOnly, "Network scope (private_only or any)")
 	flags.StringSliceVar(&allowedCIDRs, "cidr", nil, "Optional allowed client CIDR or IP (repeatable)")

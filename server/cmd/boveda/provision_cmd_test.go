@@ -120,10 +120,14 @@ func TestIdentityProvisionQR(t *testing.T) {
 		}
 	}
 
-	// Stderr must carry a prominent screenshot/sharing warning and never print the secret.
+	// Stderr must carry a prominent screenshot/sharing warning, accurate credential
+	// expiration metadata, and never print the secret.
 	assert.Contains(t, stderr, "WARNING:")
 	assert.Contains(t, strings.ToLower(stderr), "screenshot")
 	assert.Contains(t, stderr, "https://vault.example.ts.net")
+	assert.Contains(t, stderr, "credential expires ")
+	assert.Contains(t, stderr, "re-enrolled")
+	assert.NotContains(t, strings.ToLower(stderr), "unscanned")
 	assert.NotContains(t, stderr, "bvd_sec_")
 
 	// Terminal-only: no files may be created in the working directory.
@@ -138,6 +142,30 @@ func TestIdentityProvisionQR(t *testing.T) {
 	require.Len(t, identity.ClientSecrets, 1)
 	require.NotNil(t, identity.ClientSecrets[0].ExpiresAt)
 	assert.WithinDuration(t, before.Add(15*time.Minute), *identity.ClientSecrets[0].ExpiresAt, time.Minute)
+}
+
+func TestIdentityProvisionQRWithoutSecretTTL(t *testing.T) {
+	harness := newTestHarness(t)
+
+	code, stdout, stderr := harness.runAdmin(
+		"",
+		"identity", "provision", "boveda-ios-persistent",
+		"--public-url", "https://vault.example.ts.net/",
+		"--qr",
+	)
+	require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
+
+	assert.NotEmpty(t, stdout)
+	assert.NotContains(t, stdout, "bvd_sec_")
+	assert.Contains(t, stderr, "no expiration; pass --secret-ttl to expire this device's credential, after which the device must be re-enrolled")
+	assert.NotContains(t, strings.ToLower(stderr), "unscanned")
+	assert.NotContains(t, stderr, "bvd_sec_")
+
+	identityOut := harness.mustAdmin("", "identity", "get", "boveda-ios-persistent", "--json")
+	var identity client.Identity
+	require.NoError(t, json.Unmarshal([]byte(identityOut), &identity))
+	require.Len(t, identity.ClientSecrets, 1)
+	assert.Nil(t, identity.ClientSecrets[0].ExpiresAt)
 }
 
 func TestIdentityProvisionDefaultTextOutput(t *testing.T) {
@@ -260,9 +288,25 @@ func TestEnrollmentPayloadAndDescribeSchema(t *testing.T) {
 		}
 	}
 	require.NotNil(t, provisionCmd, "expected `identity provision` in describe schema")
-	for _, flag := range provisionCmd.Flags {
+	var secretTTLFlag *flagSchema
+	for index := range provisionCmd.Flags {
+		flag := provisionCmd.Flags[index]
 		assert.NotContains(t, []string{"out", "out-file", "output-file"}, flag.Name, "provision must never expose a file output flag")
+		if flag.Name == "secret-ttl" {
+			secretTTLFlag = &provisionCmd.Flags[index]
+		}
 	}
+	require.NotNil(t, secretTTLFlag, "expected --secret-ttl flag in describe schema")
+	assert.Contains(t, secretTTLFlag.Usage, "minted client secret")
+	assert.Contains(t, secretTTLFlag.Usage, "re-enrolled")
+	assert.NotContains(t, strings.ToLower(secretTTLFlag.Usage), "unscanned")
+	assert.NotContains(t, secretTTLFlag.Usage, "15m")
+
+	// Verify --help output matches the accurate --secret-ttl guidance.
+	code, helpOut, helpErr := harness.run("", "identity", "provision", "--help")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", helpErr)
+	assert.Contains(t, helpOut, secretTTLFlag.Usage)
+	assert.NotContains(t, strings.ToLower(helpOut), "unscanned")
 }
 
 func TestIdentityProvisionEnrollmentURLResolution(t *testing.T) {

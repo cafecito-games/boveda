@@ -233,7 +233,8 @@ payload.
 
 The QR code is itself a bearer credential for as long as the client secret is
 valid. The command therefore prints to the terminal only, warns against
-screenshots, and supports `--secret-ttl` so an unscanned code expires. Rotation
+screenshots, and supports `--secret-ttl` to expire the minted client secret
+itself (after which the device must be re-enrolled). Rotation
 is re-enrollment: provision a new secret, revoke the old one.
 
 Because the identity is per-device, losing the phone is contained:
@@ -464,7 +465,7 @@ remains Go-only.
 | Risk | Mitigation |
 | --- | --- |
 | A lost phone holds a credential that can read and write secrets and reach the admin surface | Per-device identity, biometric-gated Keychain item, short token TTL, one-command revocation, and rekey and restore absent entirely |
-| A client secret delivered by QR is a bearer credential | Terminal-only rendering, `--secret-ttl`, screenshot warning, rotation by re-enrollment |
+| A client secret delivered by QR is a bearer credential | Terminal-only rendering, optional `--secret-ttl` credential expiration, screenshot warning, rotation by re-enrollment |
 | Minting a client secret in-app displays plaintext on a phone screen | Biometric gate, reveal-once presentation, QR hand-off instead of copy and paste |
 | Backup export places an encrypted vault copy on a phone | Biometric gate, share sheet only, never written to app storage |
 | A secret value reaching a log or crash report | `SecretValue` cannot be encoded or interpolated; redaction tests |
