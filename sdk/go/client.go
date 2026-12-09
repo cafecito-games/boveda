@@ -40,8 +40,8 @@ type Option func(*Client)
 // Empty or whitespace-only values are ignored.
 func WithBaseURL(baseURL string) Option {
 	return func(client *Client) {
-		if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
-			client.baseURL = trimmed
+		if seeded := normalizeBaseURLSeed(baseURL); seeded != "" {
+			client.baseURL = seeded
 		}
 	}
 }
@@ -124,9 +124,20 @@ type Client struct {
 	folderCache map[string]cachedFolder
 }
 
+func normalizeBaseURLSeed(baseURL string) string {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return ""
+	}
+	if normalized := strings.TrimRight(trimmed, "/"); normalized != "" {
+		return normalized
+	}
+	return trimmed
+}
+
 func newDefaultClient(baseURL string) *Client {
 	return &Client{
-		baseURL:          strings.TrimSpace(baseURL),
+		baseURL:          normalizeBaseURLSeed(baseURL),
 		httpClient:       &http.Client{},
 		requestTimeout:   defaultRequestTimeout,
 		maxAttempts:      defaultMaxAttempts,

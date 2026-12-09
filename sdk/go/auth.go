@@ -86,7 +86,7 @@ func WithOIDCJWT(identityID, rawJWT string) Option {
 //  3. The CLI profile store ($XDG_CONFIG_HOME/boveda/profiles.json or ~/.config/boveda/profiles.json),
 //     selecting the profile named by WithProfile, else BOVEDA_PROFILE, else default_profile.
 func NewFromEnv(extraOptions ...Option) (*Client, error) {
-	apiClient := newDefaultClient("")
+	apiClient := newDefaultClient(os.Getenv(envURL))
 	apiClient.applyOptions(extraOptions)
 
 	profileName := apiClient.profileName
@@ -96,10 +96,6 @@ func NewFromEnv(extraOptions ...Option) (*Client, error) {
 			profileName = envProfileName
 			explicitProfile = true
 		}
-	}
-
-	if apiClient.baseURL == "" {
-		apiClient.baseURL = strings.TrimSpace(os.Getenv(envURL))
 	}
 
 	if apiClient.authenticator == nil {

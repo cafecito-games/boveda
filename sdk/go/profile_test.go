@@ -843,6 +843,55 @@ func TestNewFromProfileAndNewWithProfile(t *testing.T) {
 		// Invalid scheme fails validation.
 		_, err = client.New("https://first.example.com", client.WithBaseURL("ftp://bad.example.com"))
 		require.Error(t, err)
+
+		// Slash-only WithBaseURL fails validation rather than being silently ignored.
+		_, err = client.New("https://first.example.com", client.WithBaseURL("///"))
+		require.Error(t, err)
+	})
+
+	t.Run("caller options inspect normalized BaseURL in NewFromEnv and New", func(t *testing.T) {
+		clearAllBovedaEnv(t)
+		server := newWhoAmIServer(t, "endpoint-override-tok", "endpoint-override-id")
+		defer server.Close()
+
+		t.Setenv("BOVEDA_URL", server.URL+"///")
+		t.Setenv("BOVEDA_TOKEN", "env-fallback-tok")
+
+		var seenInNewFromEnv string
+		endpointAwareOption := func(apiClient *client.Client) {
+			seenInNewFromEnv = apiClient.BaseURL()
+			if apiClient.BaseURL() == server.URL {
+				client.WithToken("endpoint-override-tok")(apiClient)
+			}
+		}
+
+		apiClient, err := client.NewFromEnv(
+			endpointAwareOption,
+			client.WithHTTPClient(server.Client()),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, server.URL, seenInNewFromEnv)
+		who, err := apiClient.WhoAmI(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "endpoint-override-id", who.IdentityID)
+
+		var seenAfterWithBaseURL string
+		overrideClient, err := client.NewFromEnv(
+			client.WithBaseURL("https://override.example.com///"),
+			func(apiClient *client.Client) {
+				seenAfterWithBaseURL = apiClient.BaseURL()
+			},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "https://override.example.com", seenAfterWithBaseURL)
+		assert.Equal(t, "https://override.example.com", overrideClient.BaseURL())
+
+		var seenInNew string
+		_, err = client.New("https://direct.example.com///", func(apiClient *client.Client) {
+			seenInNew = apiClient.BaseURL()
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://direct.example.com", seenInNew)
 	})
 
 	t.Run("NewFromEnv with WithProfileFile loads default_profile from custom path", func(t *testing.T) {
