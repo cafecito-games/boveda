@@ -49,6 +49,8 @@ type Server struct {
 	telemetry       *telemetry.Telemetry
 	trustedProxies  []netip.Prefix
 	workloadLimiter *ipRateLimiter
+	adminLimiter    *ipRateLimiter
+	authLimiter     *ipRateLimiter
 
 	workloadInFlight atomic.Int64
 	adminInFlight    atomic.Int64
@@ -89,6 +91,8 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger, optio
 		logger:          logger,
 		trustedProxies:  trustedProxies,
 		workloadLimiter: newIPRateLimiter(cfg.Server.RateLimitPerMin, nil),
+		adminLimiter:    newIPRateLimiter(cfg.Server.AdminRateLimitPerMin, nil),
+		authLimiter:     newIPRateLimiter(cfg.Server.AuthRateLimitPerMin, nil),
 	}
 	for _, option := range options {
 		if option != nil {
@@ -124,7 +128,8 @@ func (s *Server) CollectMetrics(ctx context.Context, tel *telemetry.Telemetry) {
 	if !tel.Enabled() {
 		return
 	}
-	tel.RecordGauge(ctx, "boveda.http.ratelimit.tracked_clients", float64(s.workloadLimiter.trackedClients()), "", nil)
+	trackedClients := s.workloadLimiter.trackedClients() + s.adminLimiter.trackedClients() + s.authLimiter.trackedClients()
+	tel.RecordGauge(ctx, "boveda.http.ratelimit.tracked_clients", float64(trackedClients), "", nil)
 	s.vault.CollectMetrics(ctx, tel)
 }
 

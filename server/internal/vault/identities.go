@@ -130,7 +130,7 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 	var oidcConfig *model.OIDCConfig
 	if authType == model.AuthTypeOIDC {
 		var err error
-		oidcConfig, err = normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
+		oidcConfig, err = v.normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
 		if err != nil {
 			return model.Identity{}, err
 		}
@@ -248,7 +248,7 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 		if updated.AuthType != model.AuthTypeOIDC {
 			return model.Identity{}, fmt.Errorf("%w: cannot set oidc config on %s identity", model.ErrInvalidInput, updated.AuthType)
 		}
-		normalizedOIDC, err := normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
+		normalizedOIDC, err := v.normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
 		if err != nil {
 			return model.Identity{}, err
 		}
@@ -332,7 +332,7 @@ func (v *Vault) CreateClientSecret(
 	if err != nil {
 		return model.CreateClientSecretResponse{}, err
 	}
-	hash, err := crypto.HashSecret(plaintextSecret)
+	hash, err := crypto.HashSecretContext(ctx, plaintextSecret)
 	if err != nil {
 		return model.CreateClientSecretResponse{}, fmt.Errorf("hash client secret: %w", err)
 	}
@@ -606,6 +606,19 @@ func validateTTLBounds(tokenTTLSeconds, maxTTLSeconds int) error {
 		return fmt.Errorf("%w: token_ttl_seconds (%d) cannot exceed max_ttl_seconds (%d)", model.ErrInvalidInput, tokenTTLSeconds, maxTTLSeconds)
 	}
 	return nil
+}
+
+func (v *Vault) normalizeOIDCConfig(raw *model.OIDCConfig, defaultAudience string) (*model.OIDCConfig, error) {
+	normalized, err := normalizeOIDCConfig(raw, defaultAudience)
+	if err != nil {
+		return nil, err
+	}
+	if v.oidcVerifier != nil {
+		if err := v.oidcVerifier.ValidateEndpoints(normalized.Issuer, normalized.JWKSURL); err != nil {
+			return nil, fmt.Errorf("%w: %v", model.ErrInvalidInput, err)
+		}
+	}
+	return normalized, nil
 }
 
 func normalizeOIDCConfig(raw *model.OIDCConfig, defaultAudience string) (*model.OIDCConfig, error) {

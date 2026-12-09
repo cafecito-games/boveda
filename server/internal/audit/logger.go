@@ -26,18 +26,29 @@ import (
 )
 
 const (
-	defaultRingSize        = 2000
-	defaultFlushInterval   = 30 * time.Second
-	defaultFlushBatchSize  = 500
-	defaultQueryLimit      = 100
-	maxQueryLimit          = 1000
-	maxDetailLength        = 1024
-	maxPerDayListWindow    = 31
-	auditKeyPrefix         = "audit/"
-	auditArchiveSuffix     = ".jsonl.zst"
+	defaultRingSize       = 2000
+	defaultFlushInterval  = 30 * time.Second
+	defaultFlushBatchSize = 500
+	defaultQueryLimit     = 100
+	maxQueryLimit         = 1000
+	maxDetailLength       = 1024
+	maxPerDayListWindow   = 31
+	auditKeyPrefix        = "audit/"
+	auditArchiveSuffix    = ".jsonl.zst"
+	archiveDayLayout      = "2006-01-02"
+	// sealedArchiveSuffix marks an archive that is encrypted and authenticated under
+	// the audit DEK. Archives written before encryption was introduced carry only
+	// auditArchiveSuffix and are still read, as plaintext, so existing history stays
+	// queryable.
+	sealedArchiveSuffix    = ".jsonl.zst.enc"
 	auditContentType       = "application/zstd"
+	sealedAuditContentType = "application/octet-stream"
 	backgroundFlushTimeout = 15 * time.Second
 	maxScannerLineBytes    = 4 << 20 // 4 MiB
+	// maxArchiveDecompressedBytes bounds how much one audit archive may expand to.
+	// Batches are capped at flushBatchSize events, so a larger archive is not one
+	// this logger wrote.
+	maxArchiveDecompressedBytes = 64 << 20 // 64 MiB
 )
 
 var (
@@ -45,6 +56,38 @@ var (
 	bovedaTokenPattern = regexp.MustCompile(`\bbvd_tok_[A-Za-z0-9._~+/=-]+`)
 	bovedaSecPattern   = regexp.MustCompile(`\bbvd_sec_[A-Za-z0-9._~+/=-]+`)
 )
+
+// ArchiveSealer encrypts and authenticates audit archives. Implementations bind the
+// archive's object key into the additional authenticated data, so an archive cannot be
+// moved to another key or date prefix and still authenticate.
+type ArchiveSealer interface {
+	SealArchive(objectKey string, plaintext []byte) ([]byte, error)
+	OpenArchive(objectKey string, blob []byte) ([]byte, error)
+	// SealedArchivesFrom reports the UTC day from which this vault seals every
+	// archive it writes, and whether that day is known. Readers refuse an unsealed
+	// archive dated on or after it.
+	SealedArchivesFrom() (time.Time, bool)
+}
+
+// ErrUnsealedArchive is returned for a plaintext archive dated on or after the day this
+// vault began sealing. Accepting one would let anyone who can write to the audit prefix
+// forge history simply by using the legacy object-key suffix.
+var ErrUnsealedArchive = errors.New("unsealed audit archive is dated on or after the sealing cutover")
+
+// ErrArchiveSealerRequired is returned when a durable store is configured without an
+// ArchiveSealer. Archiving fails closed rather than writing audit history in the clear.
+var ErrArchiveSealerRequired = errors.New("audit archiving requires an archive sealer")
+
+// LoggerOption customizes a Logger.
+type LoggerOption func(*Logger)
+
+// WithArchiveSealer sets the sealer used to encrypt archives before they are stored and
+// to authenticate them when they are read back.
+func WithArchiveSealer(sealer ArchiveSealer) LoggerOption {
+	return func(logger *Logger) {
+		logger.sealer = sealer
+	}
+}
 
 // BlobStore is the minimal object storage contract used by the audit logger to archive and read batches.
 type BlobStore interface {
@@ -63,6 +106,7 @@ type Hooks struct {
 // and asynchronously flushes zstd-compressed JSONL batches to durable object storage.
 type Logger struct {
 	store          BlobStore
+	sealer         ArchiveSealer
 	ringSize       int
 	flushInterval  time.Duration
 	flushBatchSize int
@@ -92,8 +136,10 @@ func (l *Logger) SetHooks(hooks Hooks) {
 	l.mu.Unlock()
 }
 
-// NewLogger creates an audit logger backed by an optional BlobStore.
-func NewLogger(store BlobStore, ringSize int, flushInterval time.Duration, flushBatchSize int) *Logger {
+// NewLogger creates an audit logger backed by an optional BlobStore. When a store is
+// configured, WithArchiveSealer must be supplied as well: archiving fails closed
+// otherwise rather than writing audit history unencrypted.
+func NewLogger(store BlobStore, ringSize int, flushInterval time.Duration, flushBatchSize int, options ...LoggerOption) *Logger {
 	if ringSize <= 0 {
 		ringSize = defaultRingSize
 	}
@@ -104,7 +150,7 @@ func NewLogger(store BlobStore, ringSize int, flushInterval time.Duration, flush
 		flushBatchSize = defaultFlushBatchSize
 	}
 	maxPendingSize := max(ringSize*4, flushBatchSize*4, 10000)
-	return &Logger{
+	logger := &Logger{
 		store:          store,
 		ringSize:       ringSize,
 		flushInterval:  flushInterval,
@@ -114,6 +160,12 @@ func NewLogger(store BlobStore, ringSize int, flushInterval time.Duration, flush
 		stopChannel:    make(chan struct{}),
 		flushTrigger:   make(chan struct{}, 1),
 	}
+	for _, option := range options {
+		if option != nil {
+			option(logger)
+		}
+	}
+	return logger
 }
 
 // Start launches the background periodic flush loop until ctx is canceled or Close is called.
@@ -258,6 +310,12 @@ func (l *Logger) Flush(ctx context.Context) error {
 	}
 	slices.Sort(dateKeys)
 
+	if l.sealer == nil {
+		l.requeuePending(batch)
+		flushErr = ErrArchiveSealerRequired
+		return flushErr
+	}
+
 	for groupIndex, dayKey := range dateKeys {
 		events := groupsByDate[dayKey]
 		compressed, err := encodeBatch(events)
@@ -278,15 +336,25 @@ func (l *Logger) Flush(ctx context.Context) error {
 			dayKey,
 			latestTimestamp.Format("20060102T150405Z"),
 			randomHex(6),
-			auditArchiveSuffix,
+			sealedArchiveSuffix,
 		)
 
-		if err := l.store.Put(ctx, objectKey, compressed, auditContentType); err != nil {
+		// Seal under the archive's own object key, so the stored bytes reveal nothing
+		// about actors, secret paths, or outcomes, and any mutation or relocation of
+		// the archive fails authentication when it is read back.
+		sealed, err := l.sealer.SealArchive(objectKey, compressed)
+		if err != nil {
+			l.requeuePending(collectRemaining(dateKeys[groupIndex:], groupsByDate))
+			flushErr = fmt.Errorf("audit flush seal %q: %w", objectKey, err)
+			return flushErr
+		}
+
+		if err := l.store.Put(ctx, objectKey, sealed, sealedAuditContentType); err != nil {
 			l.requeuePending(collectRemaining(dateKeys[groupIndex:], groupsByDate))
 			flushErr = fmt.Errorf("audit flush put %q: %w", objectKey, err)
 			return flushErr
 		}
-		totalBytes += len(compressed)
+		totalBytes += len(sealed)
 	}
 
 	flushedAt := time.Now().UTC()
@@ -388,7 +456,7 @@ func (l *Logger) Query(ctx context.Context, filter model.AuditFilter) ([]model.A
 				}
 				return nil, fmt.Errorf("audit query get %q: %w", key, err)
 			}
-			events, err := decodeBatch(rawData)
+			events, err := l.decodeArchive(key, rawData)
 			if err != nil {
 				return nil, fmt.Errorf("audit query decode %q: %w", key, err)
 			}
@@ -485,7 +553,7 @@ func (l *Logger) listArchiveKeys(ctx context.Context, filter model.AuditFilter) 
 					return nil, err
 				}
 				for _, key := range keys {
-					if strings.HasSuffix(key, auditArchiveSuffix) {
+					if isArchiveKey(key) {
 						collected = append(collected, key)
 					}
 				}
@@ -508,7 +576,7 @@ func (l *Logger) listArchiveKeys(ctx context.Context, filter model.AuditFilter) 
 
 	filtered := make([]string, 0, len(allKeys))
 	for _, key := range allKeys {
-		if !strings.HasSuffix(key, auditArchiveSuffix) {
+		if !isArchiveKey(key) {
 			continue
 		}
 		if keyDay, ok := parseArchiveDayStart(key); ok {
@@ -544,8 +612,80 @@ func encodeBatch(events []model.AuditEvent) ([]byte, error) {
 	return encoder.EncodeAll(rawBuffer.Bytes(), make([]byte, 0, rawBuffer.Len()/2)), nil
 }
 
+// decodeArchive authenticates and decodes one archive. A sealed archive requires the
+// sealer and fails closed without it, so a tampered or forged archive yields an error
+// rather than events. Plaintext archives written before encryption was introduced are
+// still read, identified by their object key suffix.
+// isArchiveKey reports whether key names an audit archive, sealed or legacy plaintext.
+func isArchiveKey(key string) bool {
+	return strings.HasSuffix(key, sealedArchiveSuffix) || strings.HasSuffix(key, auditArchiveSuffix)
+}
+
+func (l *Logger) decodeArchive(objectKey string, rawData []byte) ([]model.AuditEvent, error) {
+	if strings.HasSuffix(objectKey, sealedArchiveSuffix) {
+		if l.sealer == nil {
+			return nil, ErrArchiveSealerRequired
+		}
+		compressed, err := l.sealer.OpenArchive(objectKey, rawData)
+		if err != nil {
+			return nil, fmt.Errorf("authenticate sealed archive: %w", err)
+		}
+		return decodeBatch(compressed)
+	}
+	if err := l.checkUnsealedArchiveAllowed(objectKey); err != nil {
+		return nil, err
+	}
+	return decodeBatch(rawData)
+}
+
+// checkUnsealedArchiveAllowed reports whether a plaintext archive predates the day this
+// vault began sealing, which is the only case in which one is genuine. An archive whose
+// object key carries no parsable date is not one this logger wrote.
+func (l *Logger) checkUnsealedArchiveAllowed(objectKey string) error {
+	if l.sealer == nil {
+		return nil
+	}
+	cutover, known := l.sealer.SealedArchivesFrom()
+	if !known {
+		return nil
+	}
+	archiveDay, err := archiveDayFromKey(objectKey)
+	if err != nil {
+		return fmt.Errorf("%w: %q: %v", ErrUnsealedArchive, objectKey, err)
+	}
+	if !archiveDay.Before(cutover) {
+		return fmt.Errorf("%w: %q is dated %s, cutover %s",
+			ErrUnsealedArchive, objectKey,
+			archiveDay.Format(archiveDayLayout), cutover.Format(archiveDayLayout),
+		)
+	}
+	return nil
+}
+
+// archiveDayFromKey reads the YYYY/MM/DD path components an archive's object key
+// carries, as flush writes them.
+func archiveDayFromKey(objectKey string) (time.Time, error) {
+	rest, found := strings.CutPrefix(objectKey, auditKeyPrefix)
+	if !found {
+		return time.Time{}, fmt.Errorf("object key lacks the %q prefix", auditKeyPrefix)
+	}
+	components := strings.Split(rest, "/")
+	if len(components) < 4 {
+		return time.Time{}, errors.New("object key carries no YYYY/MM/DD date path")
+	}
+	day, err := time.Parse(archiveDayLayout, strings.Join(components[:3], "-"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("object key date path is not a date: %w", err)
+	}
+	return day.UTC(), nil
+}
+
 func decodeBatch(compressed []byte) ([]model.AuditEvent, error) {
-	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	decoder, err := zstd.NewReader(
+		nil,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(maxArchiveDecompressedBytes),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("create zstd decoder: %w", err)
 	}

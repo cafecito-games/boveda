@@ -71,6 +71,77 @@ func TestHealthAndReady(t *testing.T) {
 	assert.Equal(t, client.ListenerAdmin, ready.Listener)
 }
 
+func TestResponseBodiesAreBounded(t *testing.T) {
+	const limit = 2048
+
+	// Count what the client reads, so the assertion measures its buffering rather
+	// than socket buffers, and serve a body one byte past the limit.
+	counter := &countingBodyTransport{}
+	apiClient, err := client.New(
+		"https://boveda.example.com",
+		client.WithHTTPClient(&http.Client{Transport: counter}),
+		client.WithMaxResponseBytes(limit),
+		client.WithMaxAttempts(1),
+	)
+	require.NoError(t, err)
+
+	_, err = apiClient.Health(context.Background())
+	require.ErrorIs(t, err, client.ErrResponseTooLarge)
+	assert.LessOrEqual(t, counter.bytesRead.Load(), int64(limit+1), "read past limit+1 bytes")
+
+	// A body at the limit still parses.
+	payload := append([]byte(`{"status":"ok","listener":"workload","version":"`), bytes.Repeat([]byte("v"), 64)...)
+	payload = append(payload, []byte(`"}`)...)
+	exact := &fixedBodyTransport{payload: payload}
+	exactClient, err := client.New(
+		"https://boveda.example.com",
+		client.WithHTTPClient(&http.Client{Transport: exact}),
+		client.WithMaxResponseBytes(int64(len(payload))),
+	)
+	require.NoError(t, err)
+	health, err := exactClient.Health(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "ok", health.Status)
+}
+
+type countingBodyTransport struct {
+	bytesRead atomic.Int64
+}
+
+func (t *countingBodyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(&countingEndlessBody{transport: t}),
+		Request:    request,
+	}, nil
+}
+
+type countingEndlessBody struct {
+	transport *countingBodyTransport
+}
+
+func (b *countingEndlessBody) Read(buffer []byte) (int, error) {
+	for index := range buffer {
+		buffer[index] = ' '
+	}
+	b.transport.bytesRead.Add(int64(len(buffer)))
+	return len(buffer), nil
+}
+
+type fixedBodyTransport struct {
+	payload []byte
+}
+
+func (t *fixedBodyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(t.payload)),
+		Request:    request,
+	}, nil
+}
+
 func TestUniversalAuthAndRefreshOnUnauthorized(t *testing.T) {
 	var loginCalls atomic.Int32
 	var whoAmICalls atomic.Int32

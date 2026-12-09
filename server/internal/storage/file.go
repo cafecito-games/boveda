@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,13 +24,25 @@ const (
 
 // FileStore persists objects as files on a local filesystem with atomic writes and path traversal checks.
 type FileStore struct {
-	rootDirectory string
-	baseDirectory string
-	prefix        string
+	rootDirectory  string
+	baseDirectory  string
+	prefix         string
+	maxObjectBytes int64
+}
+
+// FileOption customizes a FileStore instance.
+type FileOption func(*FileStore)
+
+// WithFileMaxObjectBytes bounds how many bytes a single Get will read. Values of zero
+// or less select DefaultMaxObjectBytes.
+func WithFileMaxObjectBytes(limit int64) FileOption {
+	return func(store *FileStore) {
+		store.maxObjectBytes = resolveMaxObjectBytes(limit)
+	}
 }
 
 // NewFileStore creates a FileStore rooted at rootDirectory with an optional logical prefix.
-func NewFileStore(rootDirectory, prefix string) (*FileStore, error) {
+func NewFileStore(rootDirectory, prefix string, options ...FileOption) (*FileStore, error) {
 	if strings.TrimSpace(rootDirectory) == "" {
 		return nil, errors.New("file storage root directory is required")
 	}
@@ -51,11 +64,18 @@ func NewFileStore(rootDirectory, prefix string) (*FileStore, error) {
 		baseDirectory = filepath.Join(absoluteRoot, filepath.FromSlash(normalizedPrefix))
 	}
 
-	return &FileStore{
-		rootDirectory: absoluteRoot,
-		baseDirectory: baseDirectory,
-		prefix:        normalizedPrefix,
-	}, nil
+	store := &FileStore{
+		rootDirectory:  absoluteRoot,
+		baseDirectory:  baseDirectory,
+		prefix:         normalizedPrefix,
+		maxObjectBytes: DefaultMaxObjectBytes,
+	}
+	for _, option := range options {
+		if option != nil {
+			option(store)
+		}
+	}
+	return store, nil
 }
 
 // Driver returns "file".
@@ -83,12 +103,24 @@ func (f *FileStore) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(targetPath)
+	file, err := os.Open(targetPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrObjectNotFound
 		}
 		return nil, fmt.Errorf("read storage object %q: %w", key, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	limit := resolveMaxObjectBytes(f.maxObjectBytes)
+	// Read one byte past the limit so an oversized object is reported without
+	// buffering all of it.
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read storage object %q: %w", key, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: %q exceeds %d bytes", ErrObjectTooLarge, key, limit)
 	}
 	return data, nil
 }

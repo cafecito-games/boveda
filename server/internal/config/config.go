@@ -19,24 +19,32 @@ import (
 )
 
 const (
-	defaultWorkloadListen    = "127.0.0.1:8443"
-	defaultAdminListen       = "127.0.0.1:8444"
-	defaultRateLimitPerMin   = 120
-	defaultMaxBodyBytes      = 4 << 20 // 4 MiB
-	defaultVersionLimit      = 25
-	defaultShutdownTimeout   = 15 * time.Second
-	defaultTokenTTL          = 15 * time.Minute
-	defaultMaxTTL            = 2 * time.Hour
-	defaultAuditRingSize     = 2000
-	defaultAuditFlushEvery   = 30 * time.Second
-	defaultAuditFlushBatch   = 500
-	defaultAgentRenewRatio   = 0.7
-	defaultAgentRetryEvery   = 5 * time.Second
-	defaultAgentReqTimeout   = 15 * time.Second
-	defaultAgentSinkMode     = 0o640
-	defaultTailscaleSocket   = "/var/run/tailscale/tailscaled.sock"
-	defaultObserveMetricsInt = 30 * time.Second
-	requiredMasterKeyByteLen = 32
+	defaultWorkloadListen      = "127.0.0.1:8443"
+	defaultAdminListen         = "127.0.0.1:8444"
+	defaultRateLimitPerMin     = 120
+	defaultAuthRateLimitPerMin = 10
+	// defaultAdminRateLimitPerMin is higher than the workload budget because a single
+	// operator client drives batch work over the admin listener: an import, an export,
+	// or a folder walk issues many requests in quick succession from one address. The
+	// expensive endpoints on this listener are the authentication routes, and those
+	// have their own, much tighter budget.
+	defaultAdminRateLimitPerMin = 600
+	defaultMaxBodyBytes         = 4 << 20  // 4 MiB
+	defaultMaxObjectBytes       = 64 << 20 // 64 MiB
+	defaultVersionLimit         = 25
+	defaultShutdownTimeout      = 15 * time.Second
+	defaultTokenTTL             = 15 * time.Minute
+	defaultMaxTTL               = 2 * time.Hour
+	defaultAuditRingSize        = 2000
+	defaultAuditFlushEvery      = 30 * time.Second
+	defaultAuditFlushBatch      = 500
+	defaultAgentRenewRatio      = 0.7
+	defaultAgentRetryEvery      = 5 * time.Second
+	defaultAgentReqTimeout      = 15 * time.Second
+	defaultAgentSinkMode        = 0o640
+	defaultTailscaleSocket      = "/var/run/tailscale/tailscaled.sock"
+	defaultObserveMetricsInt    = 30 * time.Second
+	requiredMasterKeyByteLen    = 32
 )
 
 // Config is the root server configuration loaded from boveda.yaml.
@@ -58,6 +66,8 @@ type ServerConfig struct {
 	TrustedProxies       []string      `yaml:"trusted_proxies"`
 	AllowAdminOnWorkload bool          `yaml:"allow_admin_on_workload"`
 	RateLimitPerMin      int           `yaml:"rate_limit_per_min"`
+	AuthRateLimitPerMin  int           `yaml:"auth_rate_limit_per_min"`
+	AdminRateLimitPerMin int           `yaml:"admin_rate_limit_per_min"`
 	MaxBodyBytes         int64         `yaml:"max_body_bytes"`
 	DefaultVersionLimit  int           `yaml:"default_version_limit"`
 	ShutdownTimeout      time.Duration `yaml:"shutdown_timeout"`
@@ -76,6 +86,7 @@ type StorageConfig struct {
 	SecretKeyEnv     string `yaml:"secret_key_env"`
 	VirtualHostStyle bool   `yaml:"virtual_host_style"`
 	FileDir          string `yaml:"file_dir"`
+	MaxObjectBytes   int64  `yaml:"max_object_bytes"`
 
 	KEKFile string `yaml:"kek_file"`
 	KEKEnv  string `yaml:"kek_env"`
@@ -88,15 +99,25 @@ type TailscaleWhoIsConfig struct {
 	Enabled           bool     `yaml:"enabled"`
 	SocketPath        string   `yaml:"socket_path"`
 	TrustProxyHeaders bool     `yaml:"trust_proxy_headers"`
+	TrustedProxyCIDRs []string `yaml:"trusted_proxy_cidrs"`
 	AllowedLogins     []string `yaml:"allowed_logins"`
 }
 
-// AuthConfig configures token lifetimes, bootstrap admin credentials, and optional Tailscale WhoIs.
+// OIDCDiscoveryConfig configures how OIDC issuer discovery and JWKS retrieval are constrained.
+type OIDCDiscoveryConfig struct {
+	// AllowInsecureIssuers permits plaintext http:// issuer and JWKS URLs. Intended for
+	// local development against a test provider; leave false in production.
+	AllowInsecureIssuers bool `yaml:"allow_insecure_issuers"`
+}
+
+// AuthConfig configures token lifetimes, bootstrap admin credentials, OIDC discovery
+// constraints, and optional Tailscale WhoIs.
 type AuthConfig struct {
 	BootstrapAdminToken    string               `yaml:"bootstrap_admin_token"`
 	BootstrapAdminTokenEnv string               `yaml:"bootstrap_admin_token_env"`
 	DefaultTokenTTL        time.Duration        `yaml:"default_token_ttl"`
 	DefaultMaxTTL          time.Duration        `yaml:"default_max_ttl"`
+	OIDC                   OIDCDiscoveryConfig  `yaml:"oidc"`
 	TailscaleWhoIs         TailscaleWhoIsConfig `yaml:"tailscale_whois"`
 }
 
@@ -179,8 +200,17 @@ func (c *Config) ApplyDefaults() {
 	if c.Server.RateLimitPerMin <= 0 {
 		c.Server.RateLimitPerMin = defaultRateLimitPerMin
 	}
+	if c.Server.AdminRateLimitPerMin <= 0 {
+		c.Server.AdminRateLimitPerMin = defaultAdminRateLimitPerMin
+	}
+	if c.Server.AuthRateLimitPerMin <= 0 {
+		c.Server.AuthRateLimitPerMin = defaultAuthRateLimitPerMin
+	}
 	if c.Server.MaxBodyBytes <= 0 {
 		c.Server.MaxBodyBytes = defaultMaxBodyBytes
+	}
+	if c.Storage.MaxObjectBytes <= 0 {
+		c.Storage.MaxObjectBytes = defaultMaxObjectBytes
 	}
 	if c.Server.DefaultVersionLimit <= 0 {
 		c.Server.DefaultVersionLimit = defaultVersionLimit
@@ -286,6 +316,19 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.TailscaleWhoIs.Enabled && len(c.Auth.TailscaleWhoIs.AllowedLogins) == 0 {
 		return errors.New("config: auth.tailscale_whois.allowed_logins must be non-empty when enabled")
+	}
+	for _, rawProxy := range c.Auth.TailscaleWhoIs.TrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(rawProxy); err != nil {
+			if _, addrErr := netip.ParseAddr(rawProxy); addrErr != nil {
+				return fmt.Errorf("config: invalid auth.tailscale_whois.trusted_proxy_cidrs entry %q", rawProxy)
+			}
+		}
+	}
+	// Identity headers are only as trustworthy as the connection that carries them, so
+	// header mode stays closed until the operator names the proxy addresses explicitly.
+	if c.Auth.TailscaleWhoIs.Enabled && c.Auth.TailscaleWhoIs.TrustProxyHeaders &&
+		len(c.Auth.TailscaleWhoIs.TrustedProxyCIDRs) == 0 {
+		return errors.New("config: auth.tailscale_whois.trusted_proxy_cidrs must be non-empty when trust_proxy_headers is true")
 	}
 	if err := c.Observe.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)

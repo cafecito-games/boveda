@@ -27,8 +27,18 @@ server:
   # Keep false in production so admin routes stay strictly isolated to admin_listen.
   allow_admin_on_workload: false
 
-  # Per-client-IP request budget per minute on the workload listener.
+  # Per-client-IP request budget per minute, enforced on both listeners.
   rate_limit_per_min: 120
+
+  # Per-client-IP budget on the admin listener. Higher than the workload budget
+  # because batch operations (import, export, folder walks) drive many requests from
+  # one operator address.
+  admin_rate_limit_per_min: 600
+
+  # Tighter per-client-IP budget for the public credential-verification routes
+  # (/v1/auth/universal/login, /v1/auth/oidc/login), which each cost an Argon2id
+  # derivation. Enforced on both listeners in addition to rate_limit_per_min.
+  auth_rate_limit_per_min: 10
 
   # Maximum HTTP request body size in bytes (default 4 MiB).
   max_body_bytes: 4194304
@@ -54,6 +64,11 @@ storage:
   access_key_env: "BOVEDA_S3_ACCESS_KEY"
   secret_key_env: "BOVEDA_S3_SECRET_KEY"
 
+  # Maximum bytes a single object read will buffer. A stored object larger than this
+  # is refused rather than loaded, so a compromised or hostile object store cannot
+  # exhaust server memory (default 64 MiB).
+  max_object_bytes: 67108864
+
   # Path-style addressing works reliably across Linode Object Storage / Ceph RGW and MinIO.
   # Set true if your provider requires virtual-hosted-style bucket URLs.
   virtual_host_style: false
@@ -77,13 +92,28 @@ auth:
   default_token_ttl: 15m
   default_max_ttl: 2h
 
+  # OIDC issuer discovery and JWKS retrieval constraints. Issuer and JWKS URLs must
+  # use https, discovery metadata must declare the configured issuer exactly, redirects
+  # must stay on their original origin, and link-local/cloud-metadata destinations are
+  # refused after name resolution. Private and loopback addresses stay reachable so a
+  # self-hosted identity provider keeps working.
+  oidc:
+    allow_insecure_issuers: false  # development only: permits plaintext http:// issuers
+
   # Optional Tailscale WhoIs auto-authentication on the private Admin Listener.
   # When enabled, requests arriving via tailscale serve or direct tailnet peer are
   # verified against the local tailscaled socket (or trusted tailscale serve headers).
+  #
+  # Prefer the authenticated tailscaled socket. trust_proxy_headers accepts an
+  # identity asserted by `Tailscale-User-Login`, which is only as trustworthy as the
+  # connection carrying it, so it requires trusted_proxy_cidrs: the addresses the
+  # proxy itself connects from. Headers from any other peer are rejected, and the
+  # outer proxy must strip these headers from client requests.
   tailscale_whois:
     enabled: false
     socket_path: "/var/run/tailscale/tailscaled.sock"
     trust_proxy_headers: false
+    trusted_proxy_cidrs: []
     allowed_logins:
       - "operator@example.com"
 

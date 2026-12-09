@@ -14,7 +14,7 @@ on:
       - ".golangci.yml"
       - ".go-header.yml"
       - "Dockerfile*"
-      - ".github/workflows/pr-checks.yml"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -34,9 +34,10 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'pull_request'
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Check changed paths
@@ -64,7 +65,7 @@ jobs:
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
-              server/*|sdk/go/*|api/*|go.work|go.work.sum|Taskfile.yml|.golangci.yml|.go-header.yml|Dockerfile*|.github/workflows/pr-checks.yml)
+              server/*|sdk/go/*|api/*|go.work|go.work.sum|Taskfile.yml|.golangci.yml|.go-header.yml|Dockerfile*|.github/workflows/*)
                 go_changed="true"
                 break
                 ;;
@@ -83,23 +84,25 @@ jobs:
         if: needs.changes.outputs.go != 'true'
         run: echo "No Go or release pipeline files changed; skipping Build & Vet."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.changes.outputs.go == 'true'
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         id: go-mod-cache
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
@@ -115,7 +118,7 @@ jobs:
           (cd sdk/go && go mod download)
           (cd server && go mod download)
 
-      - uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
         if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
@@ -141,7 +144,15 @@ jobs:
         if: needs.changes.outputs.go == 'true'
         run: task check:release-order
 
-      - uses: actions/cache/save@v6
+      - name: Vulnerability scan (govulncheck)
+        if: needs.changes.outputs.go == 'true'
+        run: task vulncheck
+
+      - name: Workflow supply-chain gate
+        if: needs.changes.outputs.go == 'true'
+        run: task workflows:check
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: >-
           always() && needs.changes.outputs.go == 'true'
           && steps.go-mod-download.outcome == 'success'
@@ -151,7 +162,7 @@ jobs:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
 
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
@@ -168,23 +179,25 @@ jobs:
         if: needs.changes.outputs.go != 'true'
         run: echo "No Go or release pipeline files changed; skipping Test (race)."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.changes.outputs.go == 'true'
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
@@ -195,7 +208,7 @@ jobs:
             go-build-${{ runner.os }}-build-vet-${{ hashFiles('**/go.sum') }}-
             go-build-${{ runner.os }}-build-vet-
 
-      - uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
         if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
@@ -205,7 +218,7 @@ jobs:
         if: needs.changes.outputs.go == 'true'
         run: task test:race
 
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
@@ -233,20 +246,22 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: server/go.mod
           cache: false
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-integration-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -256,7 +271,7 @@ jobs:
             go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-
             go-build-${{ runner.os }}-race-
 
-      - uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -269,7 +284,7 @@ jobs:
           BOVEDA_TEST_S3_SECRET_KEY: test
         run: task test:integration
 
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
@@ -313,23 +328,25 @@ jobs:
         if: needs.changes.outputs.go != 'true'
         run: echo "No Go or release pipeline files changed; skipping Lint."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.changes.outputs.go == 'true'
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
           cache: false
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs.go == 'true'
         with:
           path: ~/.cache/go-build
@@ -338,13 +355,13 @@ jobs:
             go-build-${{ runner.os }}-lint-${{ hashFiles('**/go.sum') }}-
             go-build-${{ runner.os }}-lint-
 
-      - uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
         if: needs.changes.outputs.go == 'true'
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: needs.changes.outputs.go == 'true'
         with:
           version: v2.11
@@ -362,7 +379,7 @@ jobs:
         if: needs.changes.outputs.go == 'true'
         run: task lint
 
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: always() && needs.changes.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
@@ -379,12 +396,13 @@ jobs:
         if: needs.changes.outputs.go != 'true'
         run: echo "No Go or release pipeline files changed; skipping Release Snapshot."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.changes.outputs.go == 'true'
         with:
+          persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: needs.changes.outputs.go == 'true'
         with:
           go-version-file: server/go.mod
@@ -393,13 +411,13 @@ jobs:
             server/go.sum
             sdk/go/go.sum
 
-      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         if: needs.changes.outputs.go == 'true'
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: needs.changes.outputs.go == 'true'
 
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         if: needs.changes.outputs.go == 'true'
         with:
           distribution: goreleaser

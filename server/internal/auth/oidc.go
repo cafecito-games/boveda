@@ -46,6 +46,7 @@ const (
 // OIDCVerifier validates OIDC JWTs using cached JWKS discovered via OpenID Connect metadata.
 type OIDCVerifier struct {
 	httpClient *http.Client
+	policy     OIDCEndpointPolicy
 	mutex      sync.RWMutex
 	cache      map[string]*jwksCacheEntry
 	now        func() time.Time
@@ -102,14 +103,17 @@ type GitHubOIDCOptions struct {
 	AllowBroad   bool
 }
 
-// NewOIDCVerifier constructs an OIDCVerifier with a default HTTP timeout when httpClient is nil.
-func NewOIDCVerifier(httpClient *http.Client) *OIDCVerifier {
+// NewOIDCVerifier constructs an OIDCVerifier that contacts discovery and JWKS endpoints
+// under policy. When httpClient is nil a client is built that refuses blocked
+// destinations at connect time and keeps redirects on their original origin.
+func NewOIDCVerifier(httpClient *http.Client, policy OIDCEndpointPolicy) *OIDCVerifier {
 	client := httpClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultOIDCHTTPClient}
+		client = newOIDCHTTPClient(policy)
 	}
 	return &OIDCVerifier{
 		httpClient: client,
+		policy:     policy,
 		cache:      make(map[string]*jwksCacheEntry),
 		now:        time.Now,
 	}
@@ -494,6 +498,9 @@ func (v *OIDCVerifier) fetchAndCacheJWKS(
 			return nil, err
 		}
 		jwksURL = discoveredURL
+	} else if _, err := v.policy.ValidateEndpointURL("oidc.jwks_url", jwksURL); err != nil {
+		v.recordRefreshAttempt(cacheKey, now)
+		return nil, err
 	}
 
 	keys, err := v.fetchJWKS(ctx, jwksURL)
@@ -525,7 +532,12 @@ func (v *OIDCVerifier) recordRefreshAttempt(cacheKey string, attemptTime time.Ti
 }
 
 func (v *OIDCVerifier) discoverJWKSURL(ctx context.Context, issuer string) (string, error) {
-	discoveryURL := strings.TrimRight(strings.TrimSpace(issuer), "/") + "/.well-known/openid-configuration"
+	trimmedIssuer := strings.TrimSpace(issuer)
+	if _, err := v.policy.ValidateEndpointURL("oidc.issuer", trimmedIssuer); err != nil {
+		return "", err
+	}
+
+	discoveryURL := strings.TrimRight(trimmedIssuer, "/") + "/.well-known/openid-configuration"
 	body, err := v.httpGetJSON(ctx, discoveryURL)
 	if err != nil {
 		return "", fmt.Errorf("fetch openid-configuration: %w", err)
@@ -534,12 +546,21 @@ func (v *OIDCVerifier) discoverJWKSURL(ctx context.Context, issuer string) (stri
 	if err := json.Unmarshal(body, &metadata); err != nil {
 		return "", fmt.Errorf("decode openid-configuration: %w", err)
 	}
-	jwksURL := strings.TrimSpace(metadata.JWKSURI)
-	parsed, err := url.Parse(jwksURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("invalid jwks_uri %q in openid-configuration", metadata.JWKSURI)
+
+	// Bind the document to the issuer it claims to describe. Without this, metadata
+	// served from the configured URL could hand out signing keys for a different issuer.
+	if strings.TrimSpace(metadata.Issuer) != trimmedIssuer {
+		return "", fmt.Errorf(
+			"openid-configuration issuer mismatch: document declares %q, configured issuer is %q",
+			strings.TrimSpace(metadata.Issuer),
+			trimmedIssuer,
+		)
 	}
-	return jwksURL, nil
+
+	if _, err := v.policy.ValidateEndpointURL("jwks_uri", metadata.JWKSURI); err != nil {
+		return "", fmt.Errorf("invalid jwks_uri in openid-configuration: %w", err)
+	}
+	return strings.TrimSpace(metadata.JWKSURI), nil
 }
 
 func (v *OIDCVerifier) fetchJWKS(ctx context.Context, jwksURL string) ([]parsedJWK, error) {

@@ -17,12 +17,13 @@ import (
 
 func (app *cliApp) newRunCommand() *cobra.Command {
 	var (
-		project      string
-		env          string
-		folderPath   string
-		recursive    bool
-		prefix       string
-		noInheritEnv bool
+		project          string
+		env              string
+		folderPath       string
+		recursive        bool
+		prefix           string
+		noInheritEnv     bool
+		allowUnsafeNames bool
 	)
 
 	cmd := &cobra.Command{
@@ -53,16 +54,27 @@ func (app *cliApp) newRunCommand() *cobra.Command {
 			})
 
 			injected := make(map[string]string, len(secrets))
+			injectedKeys := make([]string, 0, len(secrets))
 			for _, item := range secrets {
 				rawBytes, decodeErr := item.RawBytes()
 				if decodeErr != nil {
 					return runtimeError(fmt.Errorf("decode secret %q: %w", item.Name, decodeErr))
 				}
 				envKey := prefix + item.Name
+				if _, duplicate := injected[envKey]; duplicate {
+					return runtimeError(fmt.Errorf("environment variable name %q is produced by more than one secret", envKey))
+				}
 				injected[envKey] = string(rawBytes)
+				injectedKeys = append(injectedKeys, envKey)
+			}
+			if err := validateEnvironmentKeys(injectedKeys, allowUnsafeNames); err != nil {
+				return runtimeError(err)
 			}
 
 			childEnv := buildChildEnvironment(noInheritEnv, injected)
+			for _, overridden := range overriddenInheritedKeys(noInheritEnv, injected) {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "boveda run: secret %q overrides the inherited environment variable\n", overridden)
+			}
 			child := exec.CommandContext(cmd.Context(), args[0], args[1:]...)
 			child.Env = childEnv
 			child.Stdin = cmd.InOrStdin()
@@ -91,7 +103,33 @@ func (app *cliApp) newRunCommand() *cobra.Command {
 	flags.BoolVar(&recursive, "recursive", false, "Include secrets from nested subfolders")
 	flags.StringVar(&prefix, "prefix", "", "Optional prefix prepended to injected environment variable names")
 	flags.BoolVar(&noInheritEnv, "no-inherit-env", false, "Do not inherit the parent process environment")
+	flags.BoolVar(
+		&allowUnsafeNames,
+		allowUnsafeEnvironmentNamesFlag,
+		false,
+		"Allow injecting loader and runtime control variables such as LD_PRELOAD or NODE_OPTIONS (unsafe; off by default)",
+	)
 	return cmd
+}
+
+// overriddenInheritedKeys lists injected names that shadow a variable the parent
+// process already exported, so the operator can see the substitution on stderr.
+func overriddenInheritedKeys(noInheritEnv bool, injected map[string]string) []string {
+	if noInheritEnv {
+		return nil
+	}
+	var overridden []string
+	for _, entry := range os.Environ() {
+		key, _, hasEquals := strings.Cut(entry, "=")
+		if !hasEquals {
+			continue
+		}
+		if _, replaced := injected[key]; replaced {
+			overridden = append(overridden, key)
+		}
+	}
+	slices.Sort(overridden)
+	return overridden
 }
 
 func buildChildEnvironment(noInheritEnv bool, injected map[string]string) []string {

@@ -161,12 +161,30 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		}
 	}
 
+	// Audit archives are encrypted under a dedicated DEK that DEK rotation leaves
+	// alone, because archives are immutable and are never re-encrypted. Generate it on
+	// first use and persist the keyring so the key survives a restart.
+	// The creation day doubles as the cutover from which unsealed archives are refused.
+	if _, created, auditKeyErr := keyring.EnsureAuditDEK(time.Now().UTC()); auditKeyErr != nil {
+		return nil, fmt.Errorf("initialize audit archive key: %w", auditKeyErr)
+	} else if created {
+		encodedKeyring, marshalErr := keyring.Marshal()
+		if marshalErr != nil {
+			return nil, fmt.Errorf("marshal keyring with audit key: %w", marshalErr)
+		}
+		if putErr := store.Put(ctx, model.KeyringObjectKey, encodedKeyring, jsonContentType); putErr != nil {
+			return nil, fmt.Errorf("persist audit archive key: %w", putErr)
+		}
+	}
+
 	privateKey, publicKey, _ := keyring.SigningKeys()
 	tokenSigner := auth.NewTokenSigner(privateKey, publicKey)
 
 	oidcVerifier := options.OIDCVerifier
 	if oidcVerifier == nil {
-		oidcVerifier = auth.NewOIDCVerifier(nil)
+		oidcVerifier = auth.NewOIDCVerifier(nil, auth.OIDCEndpointPolicy{
+			AllowInsecureHTTP: cfg.Auth.OIDC.AllowInsecureIssuers,
+		})
 	}
 
 	tailscaleVerifier := options.TailscaleVerifier
@@ -184,6 +202,7 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		cfg.Audit.RingSize,
 		cfg.Audit.FlushInterval,
 		cfg.Audit.FlushBatchSize,
+		audit.WithArchiveSealer(keyring),
 	)
 	auditCtx, auditCancel := context.WithCancel(context.Background())
 
@@ -534,7 +553,7 @@ func (v *Vault) LoginUniversal(
 		if secretRecord.ExpiresAt != nil && !now.Before(*secretRecord.ExpiresAt) {
 			continue
 		}
-		matched, verifyErr := crypto.VerifySecret(request.ClientSecret, secretRecord.Hash)
+		matched, verifyErr := crypto.VerifySecretContext(spanCtx, request.ClientSecret, secretRecord.Hash)
 		if verifyErr == nil && matched {
 			secretMatched = true
 			break

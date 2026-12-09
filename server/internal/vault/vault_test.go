@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -507,7 +508,7 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 	vaultEngine, err := Open(ctx, Options{
 		Config:       cfg,
 		Store:        store,
-		OIDCVerifier: auth.NewOIDCVerifier(issuerServer.Client()),
+		OIDCVerifier: auth.NewOIDCVerifier(issuerServer.Client(), auth.OIDCEndpointPolicy{AllowInsecureHTTP: true}),
 	})
 	require.NoError(t, err, "Open")
 	defer func() { _ = vaultEngine.Close(ctx) }()
@@ -534,6 +535,32 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 	assert.Equal(t, model.NetworkScopeAny, oidcIdentity.NetworkScope)
 	require.NotNil(t, oidcIdentity.OIDC)
 	assert.Equal(t, "https://boveda.cafecito.games", oidcIdentity.OIDC.Audience)
+
+	// An issuer or JWKS URL the endpoint policy refuses is rejected when the identity
+	// is written, not at first login. This vault runs with the development policy, so
+	// only a non-http(s) scheme is out of bounds here.
+	_, err = vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "bad-issuer-scheme",
+		Name:     "Bad Issuer",
+		AuthType: model.AuthTypeOIDC,
+		OIDC: &model.OIDCConfig{
+			Provider: "generic",
+			Issuer:   "file:///etc/passwd",
+		},
+	})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+
+	_, err = vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "bad-jwks-url",
+		Name:     "Bad JWKS",
+		AuthType: model.AuthTypeOIDC,
+		OIDC: &model.OIDCConfig{
+			Provider: "generic",
+			Issuer:   issuerServer.URL,
+			JWKSURL:  "gopher://idp.example.com/jwks",
+		},
+	})
+	require.ErrorIs(t, err, model.ErrInvalidInput)
 
 	nowUnix := time.Now().UTC().Unix()
 	validJWT := signJWT(map[string]any{
@@ -685,4 +712,32 @@ func TestIdentityRevocationDisabledCIDRsAndListOnlyPermissions(t *testing.T) {
 		ClientSecret: secondSecret.ClientSecret,
 	}, model.ListenerWorkload, "198.51.100.12", "req-disabled")
 	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized for disabled identity")
+}
+
+func TestRestoreRefusesOversizedDecompressedBundle(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := storage.NewMemoryStore("bomb")
+	kekHex := testKEKHex(t)
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	defer func() { _ = encoder.Close() }()
+
+	// A small bundle that expands past the decompression ceiling must be refused
+	// instead of buffered. It is sealed under the live KEK so the size check, not the
+	// AEAD, is what rejects it.
+	compressed := encoder.EncodeAll(make([]byte, maxBackupDecompressedBytes+1), nil)
+	require.Less(t, len(compressed), 1<<20, "the test input should be small relative to what it expands to")
+
+	kek, err := config.DecodeMasterKey(kekHex)
+	require.NoError(t, err)
+	sealed, err := crypto.Seal(kek, vaultEngine.keyring.ActiveKEKID(), []byte(backupAAD), compressed)
+	require.NoError(t, err)
+
+	err = vaultEngine.RestoreBackup(ctx, admin, sealed)
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+	assert.Contains(t, err.Error(), "decompress backup bundle")
 }

@@ -415,7 +415,7 @@ func TestHTTPOIDCLoginAuditAndSimulate(t *testing.T) {
 		return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
 	}
 
-	harness := newTestHarness(t, nil, "", auth.NewOIDCVerifier(jwksServer.Client()), nil)
+	harness := newTestHarness(t, nil, "", auth.NewOIDCVerifier(jwksServer.Client(), auth.OIDCEndpointPolicy{AllowInsecureHTTP: true}), nil)
 	client := harness.workloadServer.Client()
 
 	resp, body := doJSONRequest(t, client, http.MethodPost, harness.adminServer.URL+"/v1/admin/identities", testBootstrapToken, model.CreateIdentityRequest{
@@ -596,6 +596,91 @@ func TestHTTPRestartTokenRenewalRevocationRekeyAndBackupRestore(t *testing.T) {
 	assert.Equal(t, "persisted-secret-value", decodeResponse[model.SecretItem](t, body).Value)
 }
 
+func TestAuthenticationRoutesRateLimitedOnBothListeners(t *testing.T) {
+	t.Parallel()
+
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.RateLimitPerMin = 1000
+		cfg.Server.AuthRateLimitPerMin = 2
+	})
+
+	for _, listener := range []struct {
+		name    string
+		baseURL string
+	}{
+		{name: "workload", baseURL: harness.workloadServer.URL},
+		{name: "admin", baseURL: harness.adminServer.URL},
+	} {
+		t.Run(listener.name, func(t *testing.T) {
+			client := harness.workloadServer.Client()
+			limited := false
+			for attempt := 1; attempt <= 6; attempt++ {
+				response, _ := doJSONRequest(t, client, http.MethodPost, listener.baseURL+"/v1/auth/universal/login", "", model.LoginUniversalRequest{
+					ClientID:     "bvd_cid_missing",
+					ClientSecret: "bvd_sec_wrong",
+				})
+				if response.StatusCode == http.StatusTooManyRequests {
+					limited = true
+					break
+				}
+			}
+			assert.True(t, limited, "repeated invalid Universal Auth attempts must be rate limited on the %s listener", listener.name)
+		})
+	}
+}
+
+func TestNonAuthenticationRoutesRateLimitedOnAdminListener(t *testing.T) {
+	t.Parallel()
+
+	// The admin listener has its own budget, higher than the workload one so that a
+	// single operator client can drive an import or export without being throttled.
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.AdminRateLimitPerMin = 3
+	})
+	client := harness.adminServer.Client()
+
+	limited := false
+	for attempt := 1; attempt <= 8; attempt++ {
+		response, _ := doJSONRequest(t, client, http.MethodGet, harness.adminServer.URL+"/v1/admin/status", testBootstrapToken, nil)
+		if response.StatusCode == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+	}
+	assert.True(t, limited, "the admin listener must enforce the general per-source rate limit")
+}
+
+func TestTailscaleProxyHeadersRejectedFromUntrustedPeer(t *testing.T) {
+	t.Parallel()
+
+	// Header mode is enabled, but the local test client is not one of the configured
+	// Tailscale Serve proxies, so a direct request carrying an allowed login must not
+	// be granted an admin identity.
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
+			Enabled:           true,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"100.64.0.1/32"},
+			AllowedLogins:     []string{"operator@example.com"},
+		}
+	})
+	client := harness.adminServer.Client()
+
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, harness.adminServer.URL+"/v1/admin/status", nil)
+	require.NoError(t, err)
+	request.Header.Set("Tailscale-User-Login", "operator@example.com")
+	request.Header.Set("Tailscale-User-Name", "Operator")
+
+	response, err := client.Do(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	assert.Contains(t,
+		[]int{http.StatusUnauthorized, http.StatusForbidden},
+		response.StatusCode,
+		"spoofed Tailscale identity headers from a direct caller must be rejected",
+	)
+}
+
 func TestRateLimitingTrustedProxyCIDRsTailscaleAndMaxBody(t *testing.T) {
 	t.Parallel()
 
@@ -606,6 +691,7 @@ func TestRateLimitingTrustedProxyCIDRsTailscaleAndMaxBody(t *testing.T) {
 		cfg.Auth.TailscaleWhoIs = config.TailscaleWhoIsConfig{
 			Enabled:           true,
 			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: []string{"127.0.0.1/32", "::1/128"},
 			AllowedLogins:     []string{"operator@example.com"},
 		}
 	})
@@ -840,4 +926,22 @@ func TestHTTPAdminCRUDAndAllowAdminOnWorkload(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode, "POST revoke-tokens")
 	resp, _ = doJSONRequest(t, client, http.MethodDelete, harness.adminServer.URL+"/v1/admin/identities/temp-id", testBootstrapToken, nil)
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode, "DELETE identity")
+}
+
+func TestAdminListenerBudgetIsIndependentOfTheWorkloadBudget(t *testing.T) {
+	t.Parallel()
+
+	// A tight workload budget must not throttle batch admin work, which a single
+	// operator address drives at a much higher request rate.
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.RateLimitPerMin = 2
+		cfg.Server.AdminRateLimitPerMin = 50
+	})
+	client := harness.adminServer.Client()
+
+	for attempt := 1; attempt <= 12; attempt++ {
+		response, _ := doJSONRequest(t, client, http.MethodGet, harness.adminServer.URL+"/v1/admin/status", testBootstrapToken, nil)
+		require.NotEqual(t, http.StatusTooManyRequests, response.StatusCode,
+			"admin request %d was throttled by the workload budget", attempt)
+	}
 }

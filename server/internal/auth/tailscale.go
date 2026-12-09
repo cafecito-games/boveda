@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -36,9 +37,11 @@ type TailscalePeer struct {
 // TailscaleWhoIsVerifier verifies incoming Admin Listener peers using either trusted
 // Tailscale Serve proxy headers or the local tailscaled Unix socket WhoIs API.
 type TailscaleWhoIsVerifier struct {
-	config     config.TailscaleWhoIsConfig
-	httpClient *http.Client
-	allowed    map[string]struct{}
+	config         config.TailscaleWhoIsConfig
+	httpClient     *http.Client
+	allowed        map[string]struct{}
+	trustedProxies []netip.Prefix
+	proxyParseErr  error
 }
 
 type tailscaleWhoIsResponse struct {
@@ -80,11 +83,68 @@ func newTailscaleWhoIsVerifier(tailscaleConfig config.TailscaleWhoIsConfig, http
 			allowed[normalized] = struct{}{}
 		}
 	}
+	trustedProxies, proxyParseErr := parseTrustedProxyPrefixes(tailscaleConfig.TrustedProxyCIDRs)
 	return &TailscaleWhoIsVerifier{
-		config:     tailscaleConfig,
-		httpClient: httpClient,
-		allowed:    allowed,
+		config:         tailscaleConfig,
+		httpClient:     httpClient,
+		allowed:        allowed,
+		trustedProxies: trustedProxies,
+		proxyParseErr:  proxyParseErr,
 	}
+}
+
+func parseTrustedProxyPrefixes(entries []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, entry := range entries {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(trimmed); err == nil {
+			prefixes = append(prefixes, netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()))
+			continue
+		}
+		addr, err := netip.ParseAddr(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tailscale trusted_proxy_cidrs entry %q", entry)
+		}
+		unmapped := addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+	}
+	return prefixes, nil
+}
+
+// peerIsTrustedProxy reports whether the direct TCP peer of request is one of the
+// configured Tailscale Serve proxies. Only RemoteAddr is consulted: forwarding headers
+// are attacker-controlled and cannot establish that the request traversed the proxy.
+func (v *TailscaleWhoIsVerifier) peerIsTrustedProxy(remoteAddr string) bool {
+	addr, ok := parsePeerAddr(remoteAddr)
+	if !ok {
+		return false
+	}
+	for _, prefix := range v.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePeerAddr(remoteAddr string) (netip.Addr, bool) {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = host
+	}
+	trimmed = strings.TrimPrefix(trimmed, "[")
+	trimmed = strings.TrimSuffix(trimmed, "]")
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 // Enabled reports whether Tailscale WhoIs verification is enabled.
@@ -105,8 +165,18 @@ func (v *TailscaleWhoIsVerifier) VerifyRequest(ctx context.Context, request *htt
 	}
 
 	if v.config.TrustProxyHeaders {
+		if v.proxyParseErr != nil {
+			return TailscalePeer{}, fmt.Errorf("%w: %v", model.ErrUnauthorized, v.proxyParseErr)
+		}
 		login := strings.TrimSpace(request.Header.Get("Tailscale-User-Login"))
 		if login != "" {
+			if !v.peerIsTrustedProxy(request.RemoteAddr) {
+				return TailscalePeer{}, fmt.Errorf(
+					"%w: tailscale identity headers rejected from untrusted peer %q",
+					model.ErrUnauthorized,
+					request.RemoteAddr,
+				)
+			}
 			displayName := strings.TrimSpace(request.Header.Get("Tailscale-User-Name"))
 			if !v.isAllowed(login, nil) {
 				return TailscalePeer{}, fmt.Errorf("%w: tailscale login %q is not in allowed_logins", model.ErrForbidden, login)

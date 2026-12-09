@@ -134,7 +134,9 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 | `public_url` | — | Canonical public HTTPS URL; also used as the default OIDC `audience` claim for GitHub Actions. |
 | `trusted_proxies` | `[]` | CIDRs/IPs trusted to pass `X-Forwarded-For` / `X-Real-IP` for rate limits, audit logs, and `allowed_cidrs`. |
 | `allow_admin_on_workload` | `false` | **Keep `false` in production** so `/v1/admin/*` stays unmounted (`404`) on `:8443`. |
-| `rate_limit_per_min` | `120` | Per-client-IP request budget per minute on the Workload Listener. |
+| `rate_limit_per_min` | `120` | Per-client-IP request budget per minute, enforced on both the Workload and Admin Listeners. |
+| `admin_rate_limit_per_min` | `600` | Per-client-IP budget on the admin listener. Higher than `rate_limit_per_min` because one operator address drives batch work (import, export, folder walks). |
+| `auth_rate_limit_per_min` | `10` | Tighter per-client-IP budget for `/v1/auth/universal/login` and `/v1/auth/oidc/login` on both listeners. Each attempt costs an Argon2id derivation. |
 | `max_body_bytes` | `4194304` (4 MiB) | Maximum HTTP request body size. |
 | `default_version_limit` | `25` | Retained versions per secret before oldest versions are pruned. |
 | `shutdown_timeout` | `15s` | Graceful drain + final audit flush budget on `SIGINT`/`SIGTERM`. |
@@ -149,6 +151,7 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 | `virtual_host_style` | `false` | `false` = path-style (Linode/MinIO/R2); `true` = virtual-hosted-style. |
 | `file_dir` | — | Required when `driver: "file"`. Must be writable by the service user (or uid `65532` in Docker). |
 | `kek_file` / `kek_env` | — | 32-byte Master Key (64 hex chars or base64). Startup fails closed if missing or unreadable. |
+| `max_object_bytes` | `67108864` (64 MiB) | Maximum bytes a single object read buffers. A larger stored object is refused with a typed error instead of being loaded. |
 | `kek_id` | `kek-v1` | Key identifier recorded in `vault/meta/keyring.enc` (increment on `boveda admin rekey`). |
 
 ### `auth`, `audit`, and logging
@@ -157,7 +160,9 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 |---|---|---|
 | `auth.bootstrap_admin_token_env` | — | Env var name for the initial admin bearer token. Fails closed (`401`) if unset and no admin identity exists. Remove after bootstrapping a permanent admin identity. |
 | `auth.default_token_ttl` / `default_max_ttl` | `15m` / `2h` | Default session token lifetime and renewable ceiling (`default_token_ttl <= default_max_ttl`). |
-| `auth.tailscale_whois` | `enabled: false` | Optional admin auto-auth on the Admin Listener via `socket_path` (`/var/run/tailscale/tailscaled.sock`) or `trust_proxy_headers: true`. Requires non-empty `allowed_logins`. |
+| `auth.oidc.allow_insecure_issuers` | `false` | Development only: permits plaintext `http://` OIDC issuer and JWKS URLs. With the default, issuer and JWKS URLs must use https, discovery metadata must declare the configured issuer exactly, redirects must stay on their original origin, and link-local/cloud-metadata destinations are refused after DNS resolution. Private and loopback addresses remain reachable for self-hosted providers. |
+| `auth.tailscale_whois` | `enabled: false` | Optional admin auto-auth on the Admin Listener via `socket_path` (`/var/run/tailscale/tailscaled.sock`) or `trust_proxy_headers: true`. Requires non-empty `allowed_logins`, and `trust_proxy_headers` additionally requires `trusted_proxy_cidrs`. |
+| `auth.tailscale_whois.trusted_proxy_cidrs` | `[]` | CIDRs/IPs the Tailscale Serve proxy connects from. `Tailscale-User-Login` headers are honored only from these peers; every other caller is rejected. Required when `trust_proxy_headers` is true. |
 | `audit.ring_size` / `flush_interval` / `flush_batch_size` | `2000` / `30s` / `500` | In-memory query ring + async `zstd`-compressed JSONL batch archival to storage. |
 | `log_level` / `log_format` | `info` / `text` | Logs go strictly to stderr; `log_format: "json"` is recommended for production services. |
 
@@ -223,12 +228,24 @@ auth:
     enabled: true
     socket_path: "/var/run/tailscale/tailscaled.sock"
     trust_proxy_headers: true        # set true when arriving via local `tailscale serve`
+    trusted_proxy_cidrs:             # required: addresses `tailscale serve` connects from
+      - "127.0.0.1/32"
     allowed_logins:
       - "operator@example.com"
 ```
 
 When using `systemd` hardening with direct socket WhoIs, uncomment
 `ReadOnlyPaths=/var/run/tailscale` in `boveda.service`.
+
+Prefer the authenticated tailscaled socket over header mode. With
+`trust_proxy_headers`, the asserted identity is only as trustworthy as the
+connection that carries it, so Boveda honors `Tailscale-User-Login` only from a
+peer in `trusted_proxy_cidrs` and rejects it from everyone else. Loopback
+binding alone is not a trust boundary: another local user, container, or
+compromised process on the host can connect to the Admin Listener directly.
+Configure the outer proxy to strip `Tailscale-User-*` headers from inbound
+client requests, and on a shared host isolate the backend behind a permissioned
+Unix socket or an authenticated proxy-to-backend channel.
 
 ## 5. Smoke-test the config in the foreground
 

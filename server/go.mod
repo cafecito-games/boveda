@@ -1,6 +1,6 @@
 module github.com/cafecito-games/boveda/server
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/cafecito-games/boveda/sdk/go v0.1.0

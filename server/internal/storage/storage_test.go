@@ -4,6 +4,7 @@
 package storage_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,6 +159,80 @@ func TestFileStore(t *testing.T) {
 	info, err := os.Stat(storedPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+func TestObjectReadsAreBounded(t *testing.T) {
+	const limit = 1024
+
+	t.Run("file store", func(t *testing.T) {
+		directory := t.TempDir()
+		store, err := storage.NewFromConfig(config.StorageConfig{
+			Driver:         "file",
+			FileDir:        directory,
+			MaxObjectBytes: limit,
+		})
+		require.NoError(t, err)
+
+		atLimit := bytes.Repeat([]byte("a"), limit)
+		require.NoError(t, store.Put(context.Background(), "vault/at-limit.enc", atLimit, "application/octet-stream"))
+		readBack, err := store.Get(context.Background(), "vault/at-limit.enc")
+		require.NoError(t, err)
+		assert.Len(t, readBack, limit)
+
+		// One byte past the limit is refused with a typed error, not truncated.
+		require.NoError(t, store.Put(context.Background(), "vault/over-limit.enc", bytes.Repeat([]byte("a"), limit+1), "application/octet-stream"))
+		_, err = store.Get(context.Background(), "vault/over-limit.enc")
+		require.ErrorIs(t, err, storage.ErrObjectTooLarge)
+	})
+
+	t.Run("s3 store", func(t *testing.T) {
+		// Count what the client actually reads from the response body, so the
+		// assertion measures buffering by this code rather than socket buffers.
+		counter := &countingReaderTransport{payloadByte: 'a'}
+		store, err := storage.NewS3Store(
+			config.StorageConfig{
+				Endpoint:       "https://s3.example.com",
+				Bucket:         "bucket",
+				AccessKey:      "access",
+				SecretKey:      "secret",
+				MaxObjectBytes: limit,
+			},
+			storage.WithHTTPClient(&http.Client{Transport: counter}),
+		)
+		require.NoError(t, err)
+
+		_, err = store.Get(context.Background(), "vault/huge.enc")
+		require.ErrorIs(t, err, storage.ErrObjectTooLarge)
+		assert.LessOrEqual(t, counter.bytesRead.Load(), int64(limit+1), "read past limit+1 bytes")
+	})
+}
+
+// countingReaderTransport answers every GET with an endless body and records how many
+// bytes the caller read from it.
+type countingReaderTransport struct {
+	payloadByte byte
+	bytesRead   atomic.Int64
+}
+
+func (t *countingReaderTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+		Body:       io.NopCloser(&countingEndlessReader{transport: t}),
+		Request:    request,
+	}, nil
+}
+
+type countingEndlessReader struct {
+	transport *countingReaderTransport
+}
+
+func (r *countingEndlessReader) Read(buffer []byte) (int, error) {
+	for index := range buffer {
+		buffer[index] = r.transport.payloadByte
+	}
+	r.transport.bytesRead.Add(int64(len(buffer)))
+	return len(buffer), nil
 }
 
 func TestNewFromConfigRejectsUnsupportedDriver(t *testing.T) {

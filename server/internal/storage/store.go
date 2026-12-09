@@ -16,6 +16,20 @@ import (
 // ErrObjectNotFound is returned when a requested object key does not exist in storage.
 var ErrObjectNotFound = errors.New("storage object not found")
 
+// ErrObjectTooLarge is returned when a stored object exceeds the configured read limit.
+var ErrObjectTooLarge = errors.New("storage object exceeds the configured size limit")
+
+// DefaultMaxObjectBytes bounds how many bytes a single Get will buffer when the
+// configuration does not set storage.max_object_bytes.
+const DefaultMaxObjectBytes int64 = 64 << 20 // 64 MiB
+
+func resolveMaxObjectBytes(configured int64) int64 {
+	if configured <= 0 {
+		return DefaultMaxObjectBytes
+	}
+	return configured
+}
+
 // ObjectInfo describes metadata for a stored object returned by List.
 type ObjectInfo struct {
 	Key          string
@@ -42,7 +56,7 @@ func NewFromConfig(cfg config.StorageConfig) (Store, error) {
 	case "", "s3":
 		return NewS3Store(cfg)
 	case "file":
-		return NewFileStore(cfg.FileDir, cfg.Prefix)
+		return NewFileStore(cfg.FileDir, cfg.Prefix, WithFileMaxObjectBytes(cfg.MaxObjectBytes))
 	case "memory":
 		return NewMemoryStore(cfg.Prefix), nil
 	default:
