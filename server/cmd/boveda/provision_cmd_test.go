@@ -396,3 +396,39 @@ func newTestHarnessWithoutPublicURL(t *testing.T) *testHarness {
 		vaultEngine:    vaultEngine,
 	}
 }
+
+func TestAuthEnrollProvisionedCredential(t *testing.T) {
+	harness := newTestHarness(t)
+	enrollment := harness.mustAdmin("", "identity", "provision", "workstation",
+		"--public-url", harness.adminURL, "--json")
+	var payload enrollmentPayload
+	require.NoError(t, json.Unmarshal([]byte(enrollment), &payload))
+
+	filePath := t.TempDir() + "/enrollment.json"
+	require.NoError(t, os.WriteFile(filePath, []byte(enrollment), 0o600))
+	code, stdout, stderr := harness.run("", "auth", "enroll", "--from-file", filePath, "--json")
+	require.Equal(t, exitCodeOK, code, "%s", stderr)
+	assert.NotContains(t, stdout, payload.ClientSecret)
+	assert.Empty(t, stderr)
+
+	code, stdout, stderr = harness.run("", "auth", "whoami", "--json")
+	require.Equal(t, exitCodeOK, code, "%s", stderr)
+	var caller client.WhoAmIResponse
+	require.NoError(t, json.Unmarshal([]byte(stdout), &caller))
+	assert.Equal(t, payload.IdentityID, caller.IdentityID)
+	assert.Equal(t, "admin", caller.Listener)
+
+	payload.URL = harness.workloadURL
+	rejected, err := json.Marshal(payload)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filePath, rejected, 0o600))
+	code, stdout, stderr = harness.run("", "auth", "enroll", "--from-file", filePath,
+		"--name", "rejected", "--default", "--json")
+	require.Equal(t, exitCodeAuth, code, "%s", stderr)
+	assert.Empty(t, stdout)
+	assert.NotContains(t, stderr, payload.ClientSecret)
+	store, err := loadProfileStore()
+	require.NoError(t, err)
+	assert.Equal(t, payload.IdentityID, store.DefaultProfile)
+	assert.NotContains(t, store.Profiles, "rejected")
+}
