@@ -34,18 +34,19 @@ type exportOutFileResult struct {
 
 func (app *cliApp) newExportCommand() *cobra.Command {
 	var (
-		project      string
-		env          string
-		folderPath   string
-		recursive    bool
-		format       string
-		section      string
-		keyTransform string
-		mergeFile    string
-		outFile      string
-		modeFlag     string
-		forceStdout  bool
-		allowTracked bool
+		project          string
+		env              string
+		folderPath       string
+		recursive        bool
+		format           string
+		section          string
+		keyTransform     string
+		mergeFile        string
+		outFile          string
+		modeFlag         string
+		forceStdout      bool
+		allowTracked     bool
+		allowUnsafeNames bool
 	)
 
 	cmd := &cobra.Command{
@@ -111,6 +112,24 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 					Key:   transformExportKey(item.Name, selectedTransform),
 					Value: string(rawBytes),
 				})
+			}
+
+			// dotenv and shell output becomes environment variable names in a shell or
+			// loader, so their keys must be valid identifiers. JSON and INI keys are
+			// quoted or escaped by their own renderers.
+			keys := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				keys = append(keys, entry.Key)
+			}
+			switch selectedFormat {
+			case "dotenv", "shell":
+				if err := validateEnvironmentKeys(keys, allowUnsafeNames); err != nil {
+					return runtimeError(err)
+				}
+			case "ini":
+				if err := validateINIKeys(keys); err != nil {
+					return runtimeError(err)
+				}
 			}
 
 			var rendered []byte
@@ -185,6 +204,12 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 	flags.StringVar(&modeFlag, "mode", "0600", "Octal file permissions used with --out-file")
 	flags.BoolVar(&forceStdout, "stdout", false, "Write formatted export to stdout instead of --out-file")
 	flags.BoolVar(&allowTracked, "allow-tracked", false, "Allow writing to a git-tracked path (unsafe; off by default)")
+	flags.BoolVar(
+		&allowUnsafeNames,
+		allowUnsafeEnvironmentNamesFlag,
+		false,
+		"Allow dotenv and shell keys that control loading or runtime behavior, such as LD_PRELOAD (unsafe; off by default)",
+	)
 	return cmd
 }
 

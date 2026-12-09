@@ -565,6 +565,110 @@ theme=dark
 	}
 }
 
+func TestUnsafeSecretNamesAreNotInjectedAsEnvironmentKeys(t *testing.T) {
+	harness := newTestHarness(t)
+
+	harness.mustAdmin("", "project", "create", "envsafety", "--env", "dev", "--json")
+	for name, value := range map[string]string{
+		"LD_PRELOAD":   "/tmp/evil.so",
+		"SAFE_TOKEN":   "ok",
+		"SPLIT=SECOND": "injected",
+		"BAD;echo pwned": "injected",
+	} {
+		harness.mustAdmin("", "secret", "set",
+			"--project", "envsafety", "--env", "dev", "--path", "/",
+			"--value", value, name, "--json",
+		)
+	}
+
+	// `boveda run` must refuse rather than hand a loader control variable to the child.
+	code, _, stderr := harness.runAdmin("", "run",
+		"--project", "envsafety", "--env", "dev", "--path", "/",
+		"--", "sh", "-c", "true",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "run must refuse unsafe environment names")
+	assert.Contains(t, stderr, "not a valid identifier")
+
+	// Shell export is sourced by an operator's shell, so an unquotable name must not
+	// reach the output at all.
+	code, stdout, stderr := harness.runAdmin("", "export",
+		"--project", "envsafety", "--env", "dev", "--path", "/", "--format", "shell",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "shell export must refuse unsafe environment names")
+	assert.NotContains(t, stdout, "echo pwned")
+	assert.Contains(t, stderr, "not a valid identifier")
+
+	code, _, stderr = harness.runAdmin("", "export",
+		"--project", "envsafety", "--env", "dev", "--path", "/", "--format", "dotenv",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "dotenv export must refuse unsafe environment names")
+	assert.Contains(t, stderr, "not a valid identifier")
+
+	// INI rejects a name that would be re-read as a shorter key.
+	code, _, stderr = harness.runAdmin("", "export",
+		"--project", "envsafety", "--env", "dev", "--path", "/", "--format", "ini", "--section", "app",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "ini export must refuse keys containing \"=\"")
+	assert.Contains(t, stderr, "changes how the line is parsed")
+
+	// JSON keys are quoted by the encoder, so that format stays usable.
+	jsonOut := harness.mustAdmin("", "export",
+		"--project", "envsafety", "--env", "dev", "--path", "/", "--format", "json",
+	)
+	var exported map[string]string
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &exported))
+	assert.Equal(t, "/tmp/evil.so", exported["LD_PRELOAD"])
+
+	// With only syntactically valid names left, the deny list is what blocks LD_PRELOAD,
+	// and the explicit override lets a deliberate operator through.
+	harness.mustAdmin("", "secret", "delete", "--project", "envsafety", "--env", "dev", "--path", "/", "SPLIT=SECOND", "--json")
+	harness.mustAdmin("", "secret", "delete", "--project", "envsafety", "--env", "dev", "--path", "/", "BAD;echo pwned", "--json")
+
+	code, _, stderr = harness.runAdmin("", "run",
+		"--project", "envsafety", "--env", "dev", "--path", "/",
+		"--", "sh", "-c", "true",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "LD_PRELOAD must be denied by default")
+	assert.Contains(t, stderr, "dynamic loading")
+
+	if runtime.GOOS != "windows" {
+		runOut := harness.mustAdmin("", "run",
+			"--project", "envsafety", "--env", "dev", "--path", "/",
+			"--allow-unsafe-env-names",
+			"--", "sh", "-c", "printf '%s|%s' \"$LD_PRELOAD\" \"$SAFE_TOKEN\"",
+		)
+		assert.Equal(t, "/tmp/evil.so|ok", runOut)
+	}
+
+	// A prefix never rescues an invalid name, and it cannot make an unsafe one safe.
+	code, _, stderr = harness.runAdmin("", "run",
+		"--project", "envsafety", "--env", "dev", "--path", "/",
+		"--prefix", "BVD-",
+		"--", "sh", "-c", "true",
+	)
+	assert.NotEqual(t, exitCodeOK, code, "an invalid prefix must be rejected")
+	assert.Contains(t, stderr, "not a valid identifier")
+}
+
+func TestRecursiveSecretNameCollisionIsRejected(t *testing.T) {
+	harness := newTestHarness(t)
+
+	harness.mustAdmin("", "project", "create", "collide", "--env", "dev", "--json")
+	harness.mustAdmin("", "folder", "create", "--project", "collide", "--env", "dev", "/one", "--json")
+	harness.mustAdmin("", "folder", "create", "--project", "collide", "--env", "dev", "/two", "--json")
+	harness.mustAdmin("", "secret", "set", "--project", "collide", "--env", "dev", "--path", "/one", "--value", "first", "TOKEN", "--json")
+	harness.mustAdmin("", "secret", "set", "--project", "collide", "--env", "dev", "--path", "/two", "--value", "second", "TOKEN", "--json")
+
+	// Two folders holding the same name would silently collapse into one variable, so
+	// the ambiguity is reported instead of resolved arbitrarily.
+	code, _, stderr := harness.runAdmin("", "run",
+		"--project", "collide", "--env", "dev", "--path", "/", "--recursive",
+		"--", "sh", "-c", "true",
+	)
+	assert.NotEqual(t, exitCodeOK, code)
+	assert.Contains(t, stderr, "more than one secret")
+}
+
 func TestAuditAdminBackupRestoreRekeyAndImport(t *testing.T) {
 	harness := newTestHarness(t)
 

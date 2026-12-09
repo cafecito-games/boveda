@@ -8,6 +8,7 @@
 4. **Restrict permissions when writing files:** Always pass `--out-file <path> --mode 0600` and verify `git ls-files --error-unmatch <path>` fails (not tracked by git).
 5. **Pass values via file or stdin, never argv:** Use `boveda secret set <name> --from-file <path>` or pipe via `--stdin` so values never appear in shell history or `ps`.
 6. **Verify caller scope first:** Run `boveda auth whoami --json` before attempting writes, and run `boveda identity policy check` after changing any identity policy.
+7. **Keep secret names usable as environment variables:** `boveda run` and `boveda export --format dotenv|shell` require names matching `[A-Za-z_][A-Za-z0-9_]*` and refuse loader or runtime control names (`LD_*`, `DYLD_*`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `PATH`, and similar), because a principal who can write a secret would otherwise choose what an operator's child process loads. `--allow-unsafe-env-names` waives the deny list, never the syntax rule. Names that collide after `--prefix`, `--recursive`, or `--key-transform` are reported rather than silently collapsed; use `--format json` for names that are not valid identifiers.
 
 ## Network Scope: `private_only` vs `any`
 

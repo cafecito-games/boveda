@@ -43,8 +43,8 @@ Exit codes: `0` success, `1` runtime/API failure, `2` usage/flag error, `3` auth
 | `boveda identity policy set\|check` | Admin | Set policy rules or dry-run `(action, project, env, path, listener, source_ip)` |
 | `boveda identity snippet <id>` | Admin | Generate ready-to-paste snippets (`--format github-actions-curl`, `github-actions-cli`, etc.) |
 | `boveda identity revoke-tokens <id>` | Admin | Immediately invalidate all active tokens for an identity (`revoked_before`) |
-| `boveda run --project <p> --env <e> --path </...> -- <cmd...>` | Workload / Admin | Inject secrets into child process env without writing files (`--recursive`) |
-| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, `--out-file`, `--mode`) |
+| `boveda run --project <p> --env <e> --path </...> -- <cmd...>` | Workload / Admin | Inject secrets into child process env without writing files (`--recursive`, `--allow-unsafe-env-names`) |
+| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, `--out-file`, `--mode`, `--allow-unsafe-env-names`) |
 | `boveda audit list` | Admin | Query audit log (`--since`, `--until`, `--actor`, `--project`, `--action`, `--outcome`, `--limit`) |
 | `boveda admin status\|rekey\|backup\|restore` | Admin | Vault health, KEK rotation (`--rewrap-all`), encrypted snapshot backup/restore |
 | `boveda import infisical` | Admin | Import projects/envs/folders from Infisical (`--dry-run`, `--verify`) |
