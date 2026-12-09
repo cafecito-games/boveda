@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/assets/mascot.svg" alt="Boveda mascot: a friendly bank vault" width="168">
+<img src="docs/assets/mascot.svg" alt="Bóveda mascot: a friendly bank vault" width="168">
 
-# Boveda
+# Bóveda
 
 **Minimal self-hosted secrets.**<br>
 One static binary. Zero database. S3-backed.
@@ -19,7 +19,7 @@ One static binary. Zero database. S3-backed.
 
 ---
 
-**Boveda** is a minimal, zero-database, single-binary secret manager, local token-broker daemon
+**Bóveda** is a minimal, zero-database, single-binary secret manager, local token-broker daemon
 (`boveda agent`), CLI, interactive TUI, and Go SDK written in pure Go by
 [Cafecito Games](https://github.com/cafecito-games).
 
@@ -52,7 +52,7 @@ Cloudflare R2, or MinIO.
 ## Demo
 
 <p align="center">
-  <img src="demo/boveda-demo.gif" alt="Boveda demo: CLI secret injection, GitHub OIDC dry-run, split-listener defense, and interactive TUI" width="100%">
+  <img src="demo/boveda-demo.gif" alt="Bóveda demo: CLI secret injection, GitHub OIDC dry-run, split-listener defense, and interactive TUI" width="100%">
 </p>
 
 Metadata-only listing, zero-`.env` `boveda run` injection, GitHub OIDC claim simulation, allow/deny
@@ -69,7 +69,7 @@ demo/record.sh                         # re-record the .cast and .gif
 
 See [demo/README.md](demo/README.md) for the seed script, storyboard, and recording options.
 
-## Why Boveda
+## Why Bóveda
 
 | | What you get |
 | --- | --- |
@@ -135,7 +135,7 @@ for the public Workload Listener (`127.0.0.1:8443`) and `tailscale serve --https
 for the private Admin Listener.
 
 The provider-free [`linux-host` OpenTofu module](deploy/tofu/modules/linux-host) renders the hardened
-Boveda cloud-init bootstrap. The opinionated [`Linode deployment`](deploy/tofu/linode) reuses it and
+Bóveda cloud-init bootstrap. The opinionated [`Linode deployment`](deploy/tofu/linode) reuses it and
 adds compute, a default-deny Cloud Firewall, DNS, and a versioned Object Storage bucket. Runtime
 credentials and the host-generated KEK stay out of OpenTofu state and cloud-init metadata.
 
@@ -230,7 +230,7 @@ permissions:
   contents: read
 
 steps:
-  - name: Fetch secrets from Boveda
+  - name: Fetch secrets from Bóveda
     uses: cafecito-games/boveda/action@action/v1
     with:
       url: https://boveda.example.com
@@ -242,7 +242,7 @@ steps:
         signing_key: certs/signing.p8
 ```
 
-The action exchanges a GitHub OIDC JWT (or Universal Auth fallback) for a short-lived Boveda token, masks single-line, multiline PEM, and base64/decoded values before exporting to `GITHUB_ENV` or writing mode-`0600` files inside `$RUNNER_TEMP`, and automatically revokes the session token and deletes temp files in its `post:` hook. Generate a ready-to-paste workflow step for any identity with `boveda identity snippet <id>` (or `--format github-actions-cli` / `--format github-actions-curl`). See [action/README.md](action/README.md) for all inputs, outputs, and examples.
+The action exchanges a GitHub OIDC JWT (or Universal Auth fallback) for a short-lived Bóveda token, masks single-line, multiline PEM, and base64/decoded values before exporting to `GITHUB_ENV` or writing mode-`0600` files inside `$RUNNER_TEMP`, and automatically revokes the session token and deletes temp files in its `post:` hook. Generate a ready-to-paste workflow step for any identity with `boveda identity snippet <id>` (or `--format github-actions-cli` / `--format github-actions-curl`). See [action/README.md](action/README.md) for all inputs, outputs, and examples.
 
 ## Security Model
 
@@ -305,7 +305,7 @@ as `nonroot` (`65532:65532`), so a root-owned `0400` bind-mounted `master.kek` (
 data directory) fails to open unless chowned to `65532:65532` (or passed via `BOVEDA_KEK` in `.env`
 with `kek_env: BOVEDA_KEK`). Losing `master.kek` permanently locks the S3 vault.
 
-**Raise the stop timeout above 10 seconds.** On `SIGTERM`, Boveda stops its listeners and flushes
+**Raise the stop timeout above 10 seconds.** On `SIGTERM`, Bóveda stops its listeners and flushes
 buffered audit batches to S3 with a 15-second internal budget. Docker's default 10-second grace
 period can `SIGKILL` mid-flush. Always pass `--stop-timeout 30` (compose: `stop_grace_period: 30s`).
 
@@ -374,7 +374,7 @@ Install the standalone Go SDK module:
 go get github.com/cafecito-games/boveda/sdk/go
 ```
 
-Embed Boveda directly in Go tools (`uzirctl`, CLIs, services) with automatic retries, single `401`
+Embed Bóveda directly in Go tools (`uzirctl`, CLIs, services) with automatic retries, single `401`
 re-authentication, broker sink reloading, Universal Auth, and GitHub OIDC auto-detection:
 
 ```go
@@ -390,7 +390,7 @@ c, err := client.New(
 
 Both `boveda serve` and `boveda agent` integrate natively with the zero-dependency
 [Observe Go SDK](https://github.com/cafecito-games/observe/tree/main/sdk/go) (`observe:` in
-`boveda.yaml` / `agent.yaml`). When enabled, Boveda exports:
+`boveda.yaml` / `agent.yaml`). When enabled, Bóveda exports:
 
 - **Structured logs (`log/slog` via `slogobserve`)**: fans out to stderr and Observe with automatic
   `trace_id`/`span_id` correlation across HTTP access logs, mirrored vault audit events, startup
@@ -445,7 +445,7 @@ npx skills add cafecito-games/boveda --skill setup-boveda    # just the server i
 | Skill | What it does |
 | --- | --- |
 | [`boveda`](skills/boveda) | Manage secrets, folders, projects, and machine identities safely, interactively guide GitHub OIDC and policy setup, inject secrets via `boveda run`, and migrate from Infisical. |
-| [`setup-boveda`](skills/setup-boveda) | Install and stand up a Boveda server: pick an install route, generate the Master Key (KEK) and bootstrap token, configure S3/local storage + Caddy TLS + Tailscale Admin Listener, run under `systemd`/`launchd`/Docker, and verify split-listener isolation end to end. |
+| [`setup-boveda`](skills/setup-boveda) | Install and stand up a Bóveda server: pick an install route, generate the Master Key (KEK) and bootstrap token, configure S3/local storage + Caddy TLS + Tailscale Admin Listener, run under `systemd`/`launchd`/Docker, and verify split-listener isolation end to end. |
 
 ### Connect a machine to an existing server
 
@@ -492,9 +492,9 @@ Remove your transfer copy after the target machine verifies enrollment.
 Give your coding agent this prompt, substituting the local file path and, if you
 changed it, the enrolled identity ID:
 
-> Connect this machine to our existing Boveda server. If Boveda is missing or its CLI lacks
+> Connect this machine to our existing Bóveda server. If Bóveda is missing or its CLI lacks
 > `auth enroll`, install a release for this OS and architecture using the installation
-> instructions in the Boveda README. Use the enrollment file at
+> instructions in the Bóveda README. Use the enrollment file at
 > `/path/to/workstation.enrollment.json` without displaying its contents. Run
 > `boveda auth enroll --from-file /path/to/workstation.enrollment.json --default --json`
 > and verify the connection with `boveda --profile workstation auth whoami --json`.
@@ -512,7 +512,7 @@ existing default. After verification, remove the transferred enrollment file.
 Paste this into Claude Code, Codex, Cursor, or any agent with shell access:
 
 ```text
-Set up a self-hosted Boveda secret manager on this machine.
+Set up a self-hosted Bóveda secret manager on this machine.
 
 First read the setup skill and the reference files it links to, all under the same directory:
 https://raw.githubusercontent.com/cafecito-games/boveda/main/skills/setup-boveda/SKILL.md
@@ -545,7 +545,7 @@ task build            # static CGO_ENABLED=0 build
 task test             # full unit test suite, uncached
 task test:race        # unit tests with race detector
 task test:integration # LocalStack S3 integration tests (requires Docker or BOVEDA_TEST_S3_ENDPOINT)
-task demo:up          # start the integrated LocalStack S3 + Boveda + Caddy + Agent demo stack
+task demo:up          # start the integrated LocalStack S3 + Bóveda + Caddy + Agent demo stack
 task demo:down        # stop the demo stack and remove volumes
 task format           # gofmt + go mod tidy
 task action:build     # bundle official GitHub Action into action/dist/
@@ -559,7 +559,7 @@ exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runti
 ## Documentation
 
 - [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
-- [docs/uzir-migration.md](docs/uzir-migration.md) — step-by-step operator and agent runbook for migrating `cafecito-games/uzir` from Infisical to Boveda.
+- [docs/uzir-migration.md](docs/uzir-migration.md) — step-by-step operator and agent runbook for migrating `cafecito-games/uzir` from Infisical to Bóveda.
 - [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, and hardened systemd units.
 - [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, and `GOWORK=off` gate.
 
