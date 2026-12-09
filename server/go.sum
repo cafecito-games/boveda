@@ -1,7 +1,7 @@
 github.com/aymanbagabas/go-osc52/v2 v2.0.1 h1:HwpRHbFMcZLEVr42D4p7XBqjyuxQH5SMiErDT4WkJ2k=
 github.com/aymanbagabas/go-osc52/v2 v2.0.1/go.mod h1:uYgXzlJ7ZpABp8OJ+exZzJJhRNQ2ASbcXHWsFqH8hp8=
-github.com/cafecito-games/boveda/sdk/go v0.2.1 h1:AIVLFpOPahLytjyoBE8xH8vZAAHVV353ZTOvWRhTSaw=
-github.com/cafecito-games/boveda/sdk/go v0.2.1/go.mod h1:VWTHCdk/gollA4hKJv4dgTWQsivRhYiHs9hQjOfEcds=
+github.com/cafecito-games/boveda/sdk/go v0.3.0 h1:o5IoRvhu9ctt1dSOdEV+DhpxoZf9+iypJ+C7ijZlb2c=
+github.com/cafecito-games/boveda/sdk/go v0.3.0/go.mod h1:VWTHCdk/gollA4hKJv4dgTWQsivRhYiHs9hQjOfEcds=
 github.com/cafecito-games/observe/sdk/go v0.2.0 h1:Y/Q4ZaSsobvfkqs7q7TdzOtP5NH+hJ+knfYno9r7NM8=
 github.com/cafecito-games/observe/sdk/go v0.2.0/go.mod h1:tSlLGE+ptFckT3W1YTTtQWlFbge9nTgrSFnN2/4rQXg=
 github.com/charmbracelet/bubbletea v1.3.11 h1:WwUn0joW0ZisQUYyXsBHcl2LJTOzq9vSevGgDLe0KXk=
