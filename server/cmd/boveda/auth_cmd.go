@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
 )
 
 func (app *cliApp) newAuthCommand() *cobra.Command {
@@ -25,6 +26,11 @@ func (app *cliApp) newAuthCommand() *cobra.Command {
 		Use:   "auth",
 		Short: "Authenticate, inspect caller identity, revoke tokens, and manage named profiles",
 		Long: "Authenticate against Boveda, inspect caller identity, revoke tokens, and manage named profiles.\n\n" +
+			"Profile client secrets and tokens are stored in the local credential vault (OS keyring by default\n" +
+			"with XChaCha20-Poly1305 encrypted-file fallback; inspect or configure via `boveda auth vault`),\n" +
+			"never in plaintext in profiles.json. Pass --session-only to `boveda auth enroll` or\n" +
+			"`boveda auth profile set` to exchange a client secret for a short-lived session token without\n" +
+			"persisting the long-lived client secret.\n\n" +
 			"Universal Auth logins performed implicitly by CLI commands cache the minted session token\n" +
 			"per profile, server URL, and credential fingerprint in token-cache.json alongside profiles.json\n" +
 			"(mode 0600) until near expiry, and re-authenticate automatically if the server returns HTTP 401.\n" +
@@ -38,6 +44,7 @@ func (app *cliApp) newAuthCommand() *cobra.Command {
 		app.newAuthWhoAmICommand(),
 		app.newAuthRevokeCommand(),
 		app.newAuthProfileCommand(),
+		app.newAuthVaultCommand(),
 	)
 
 	return authCmd
@@ -70,7 +77,8 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				return usageError("cannot specify both --universal and --oidc")
 			}
 
-			apiClient, connection, err := app.buildClient(false)
+			resolveProfileSecrets := !useOIDC && (strings.TrimSpace(clientID) == "" || strings.TrimSpace(clientSecret) == "")
+			apiClient, connection, err := app.buildClientWithOptions(false, resolveProfileSecrets)
 			if err != nil {
 				return err
 			}
@@ -267,10 +275,16 @@ func (app *cliApp) newAuthRevokeCommand() *cobra.Command {
 			if err := apiClient.RevokeToken(cmd.Context()); err != nil {
 				if client.IsUnauthorized(err) {
 					app.clearCachedTokenForConnection(connection)
+					if connection.sessionOnlyProfile {
+						app.clearSessionOnlyProfileToken(cmd.Context(), connection.credentialProfile, connection.tokenBackend)
+					}
 				}
 				return apiError(err)
 			}
 			app.clearCachedTokenForConnection(connection)
+			if connection.sessionOnlyProfile {
+				app.clearSessionOnlyProfileToken(cmd.Context(), connection.credentialProfile, connection.tokenBackend)
+			}
 			if app.jsonOutput {
 				return app.writeJSON(cmd, map[string]any{"revoked": true})
 			}
@@ -278,6 +292,29 @@ func (app *cliApp) newAuthRevokeCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func (app *cliApp) clearSessionOnlyProfileToken(ctx context.Context, profileName, tokenBackend string) {
+	if strings.TrimSpace(profileName) == "" {
+		return
+	}
+	store, err := loadProfileStore()
+	if err != nil {
+		return
+	}
+	manager, _, err := app.credentialManager(store)
+	if err == nil {
+		app.deleteProfileSecretBestEffort(ctx, manager, tokenBackend, credstore.ProfileTokenAccount(profileName))
+	}
+	entry, exists := store.Profiles[profileName]
+	if !exists || !entry.SessionOnly {
+		return
+	}
+	entry.Token = ""
+	entry.TokenBackend = ""
+	entry.TokenExpiresAt = nil
+	store.Profiles[profileName] = entry
+	_ = saveProfileStore(store)
 }
 
 func (app *cliApp) newAuthProfileCommand() *cobra.Command {
@@ -360,14 +397,32 @@ func (app *cliApp) newAuthProfileListCommand() *cobra.Command {
 func summarizeProfileAuth(profile sanitizedProfile) string {
 	base := "none"
 	switch {
+	case profile.SessionOnly && profile.HasToken:
+		if profile.TokenBackend != "" {
+			base = fmt.Sprintf("session-only (vault:%s)", profile.TokenBackend)
+		} else {
+			base = "session-only"
+		}
+	case profile.SessionOnly:
+		base = "session-only (logged out)"
 	case profile.HasToken:
-		base = "token"
+		if profile.TokenBackend != "" {
+			base = fmt.Sprintf("token (vault:%s)", profile.TokenBackend)
+		} else {
+			base = "token"
+		}
 	case strings.TrimSpace(profile.TokenFile) != "":
 		base = "token-file:" + strings.TrimSpace(profile.TokenFile)
 	case strings.TrimSpace(profile.ClientID) != "":
 		base = "universal:" + strings.TrimSpace(profile.ClientID)
+		if profile.ClientSecretBackend != "" {
+			base += fmt.Sprintf(" (vault:%s)", profile.ClientSecretBackend)
+		}
 	case profile.HasClientSecret:
 		base = "universal"
+		if profile.ClientSecretBackend != "" {
+			base += fmt.Sprintf(" (vault:%s)", profile.ClientSecretBackend)
+		}
 	case strings.TrimSpace(profile.IdentityID) != "":
 		base = "oidc:" + strings.TrimSpace(profile.IdentityID)
 	case strings.TrimSpace(profile.Audience) != "":
@@ -395,6 +450,7 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 		identityID   string
 		audience     string
 		setDefault   bool
+		sessionOnly  bool
 	)
 
 	cmd := &cobra.Command{
@@ -403,7 +459,10 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 		Long: "Create or update a named client profile.\n\n" +
 			"Authentication methods (--token-file, --token, --client-id/--client-secret, --identity-id/--audience)\n" +
 			"are mutually exclusive: setting a new authentication method clears any previously stored credentials\n" +
-			"from other methods while preserving unrelated fields such as --url and default status.",
+			"from other methods while preserving unrelated fields such as --url and default status.\n\n" +
+			"Client secrets and static tokens are stored in the local credential vault rather than plaintext\n" +
+			"profiles.json. Pass --session-only with --client-id and --client-secret to exchange the client secret\n" +
+			"for a short-lived session token and store only the session token.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
@@ -427,9 +486,66 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				ClientSecret: profileFlagUpdate{set: cmd.Flags().Changed("client-secret"), value: clientSecret},
 				IdentityID:   profileFlagUpdate{set: cmd.Flags().Changed("identity-id"), value: identityID},
 				Audience:     profileFlagUpdate{set: cmd.Flags().Changed("audience"), value: audience},
+				SessionOnly:  sessionOnly,
 			}
-			if err := applyProfileUpdate(&entry, update); err != nil {
+			plan, err := applyProfileUpdate(&entry, update)
+			if err != nil {
 				return err
+			}
+
+			manager, _, err := app.credentialManager(store)
+			if err != nil {
+				return usageError("%v", err)
+			}
+
+			wroteSecret := false
+			switch {
+			case plan.sessionExchange:
+				var clientOptions []client.Option
+				if app.httpClient != nil {
+					clientOptions = append(clientOptions, client.WithHTTPClient(app.httpClient))
+				}
+				apiClient, err := client.New(entry.URL, clientOptions...)
+				if err != nil {
+					return usageError("%v", err)
+				}
+				tokenResponse, err := apiClient.LoginUniversal(cmd.Context(), plan.sessionClientID, plan.sessionSecret)
+				if err != nil {
+					return apiError(err)
+				}
+				accessToken := strings.TrimSpace(tokenResponse.AccessToken)
+				if accessToken == "" {
+					return runtimeError(errors.New("server response contained no access token"))
+				}
+				backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken)
+				if err != nil {
+					return vaultActionError(err)
+				}
+				entry.Token = ""
+				entry.TokenBackend = string(backendName)
+				entry.SessionOnly = true
+				entry.TokenExpiresAt = resolveTokenResponseExpiry(tokenResponse)
+				wroteSecret = true
+
+			case plan.storeClientSecret != "":
+				backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileClientSecretAccount(name), plan.storeClientSecret)
+				if err != nil {
+					return vaultActionError(err)
+				}
+				entry.ClientSecret = ""
+				entry.ClientSecretBackend = string(backendName)
+				wroteSecret = true
+
+			case plan.storeToken != "":
+				backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), plan.storeToken)
+				if err != nil {
+					return vaultActionError(err)
+				}
+				entry.Token = ""
+				entry.TokenBackend = string(backendName)
+				entry.SessionOnly = false
+				entry.TokenExpiresAt = nil
+				wroteSecret = true
 			}
 
 			store.Profiles[name] = entry
@@ -440,7 +556,18 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 			if err := saveProfileStore(store); err != nil {
 				return runtimeError(err)
 			}
-			if previousEntry != entry {
+
+			// Clean up any vault secrets that are no longer referenced by this profile.
+			if previousEntry.ClientSecretBackend != "" &&
+				(entry.ClientSecretBackend == "" || entry.ClientSecretBackend != previousEntry.ClientSecretBackend) {
+				app.deleteProfileSecretBestEffort(cmd.Context(), manager, previousEntry.ClientSecretBackend, credstore.ProfileClientSecretAccount(name))
+			}
+			if previousEntry.TokenBackend != "" &&
+				(entry.TokenBackend == "" || entry.TokenBackend != previousEntry.TokenBackend) {
+				app.deleteProfileSecretBestEffort(cmd.Context(), manager, previousEntry.TokenBackend, credstore.ProfileTokenAccount(name))
+			}
+
+			if wroteSecret || !profilesEqual(previousEntry, entry) {
 				app.clearCachedTokensForProfile(name)
 			}
 
@@ -465,7 +592,35 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 	flags.StringVar(&identityID, "identity-id", "", "OIDC identity ID")
 	flags.StringVar(&audience, "audience", "", "OIDC audience override")
 	flags.BoolVar(&setDefault, "default", false, "Set this profile as the default active profile")
+	flags.BoolVar(&sessionOnly, "session-only", false, "Exchange --client-id/--client-secret for a short-lived session token without persisting the client secret")
 	return cmd
+}
+
+func resolveTokenResponseExpiry(response client.TokenResponse) *time.Time {
+	expiresAt := response.ExpiresAt
+	if !expiresAt.IsZero() {
+		expiresAt = expiresAt.UTC()
+	}
+	maxExpiresAt := response.MaxExpiresAt
+	if !maxExpiresAt.IsZero() {
+		maxExpiresAt = maxExpiresAt.UTC()
+	}
+	if expiresAt.IsZero() {
+		parsedExp, parsedMaxExp := parseTokenClaimsExpiry(strings.TrimSpace(response.AccessToken))
+		expiresAt = parsedExp
+		if maxExpiresAt.IsZero() {
+			maxExpiresAt = parsedMaxExp
+		}
+	}
+	effective := expiresAt
+	if !maxExpiresAt.IsZero() && (effective.IsZero() || maxExpiresAt.Before(effective)) {
+		effective = maxExpiresAt
+	}
+	if effective.IsZero() {
+		return nil
+	}
+	utc := effective.UTC()
+	return &utc
 }
 
 func (app *cliApp) newAuthProfileUseCommand() *cobra.Command {
@@ -510,7 +665,8 @@ func (app *cliApp) newAuthProfileRemoveCommand() *cobra.Command {
 			if err != nil {
 				return runtimeError(err)
 			}
-			if _, exists := store.Profiles[name]; !exists {
+			existing, exists := store.Profiles[name]
+			if !exists {
 				return &cliError{
 					exitCode: exitCodeNotFound,
 					message:  fmt.Sprintf("profile %q not found", name),
@@ -522,6 +678,10 @@ func (app *cliApp) newAuthProfileRemoveCommand() *cobra.Command {
 			}
 			if err := saveProfileStore(store); err != nil {
 				return runtimeError(err)
+			}
+			if manager, _, mgrErr := app.credentialManager(store); mgrErr == nil {
+				app.deleteProfileSecretBestEffort(cmd.Context(), manager, existing.ClientSecretBackend, credstore.ProfileClientSecretAccount(name))
+				app.deleteProfileSecretBestEffort(cmd.Context(), manager, existing.TokenBackend, credstore.ProfileTokenAccount(name))
 			}
 			app.clearCachedTokensForProfile(name)
 			if app.jsonOutput {

@@ -117,6 +117,10 @@ func buildDescribeSchema(root *cobra.Command) describeSchema {
 			envBovedaOIDCJWT,
 			envBovedaKEK,
 			envBootstrapAdminToken,
+			envBovedaVaultBackend,
+			envBovedaVaultPassphrase,
+			envBovedaVaultPassphraseFile,
+			envBovedaVaultKeyFile,
 		},
 		GlobalFlags: globalFlags,
 		PolicyActions: []string{

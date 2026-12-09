@@ -54,6 +54,7 @@ func newRateLimitedHarness(t *testing.T, authRateLimitPerMin int, tokenTTL time.
 	} {
 		t.Setenv(key, "")
 	}
+	isolateVaultEnv(t)
 
 	kekBytes, err := crypto.GenerateKey()
 	require.NoError(t, err, "generate test KEK")
@@ -564,6 +565,7 @@ func TestJSONErrorOutputOnRateLimit429(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
+	isolateVaultEnv(t)
 
 	var stdout, stderr bytes.Buffer
 	code := runCLI(

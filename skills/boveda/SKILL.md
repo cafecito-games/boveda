@@ -20,6 +20,8 @@ boveda auth enroll --from-file "$ENROLLMENT_FILE" --json
 boveda --profile "$ENROLLED_PROFILE" auth whoami --json
 ```
 
+Enrolled client secrets are stored in the local credential vault (default `auto`: OS keyring — macOS Keychain with per-binary ACL, Linux Secret Service/KWallet, Windows Credential Manager — with an `XChaCha20-Poly1305` encrypted-file fallback, never plaintext in `profiles.json`). Pass `--session-only` to `boveda auth enroll` or `boveda auth profile set` to exchange the client secret for a short-lived session token and avoid persisting the long-lived client secret altogether. Use `boveda auth vault status --json` to inspect active backends and `boveda auth vault migrate --json` to migrate any legacy plaintext profile credentials.
+
 Use the profile name returned by enrollment for `ENROLLED_PROFILE`. Clear conflicting
 `BOVEDA_*` connection overrides for the verification command. Pass `--default` to enroll
 when the user wants this profile to become the default. Report the verified identity

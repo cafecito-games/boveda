@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,19 +17,24 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
 )
 
 const maxEnrollmentFileBytes = 64 << 10
 
 func (app *cliApp) newAuthEnrollCommand() *cobra.Command {
 	var filePath, profileName string
-	var setDefault bool
+	var setDefault, sessionOnly bool
 
 	cmd := &cobra.Command{
 		Use:   "enroll",
 		Short: "Verify an enrollment file and save a client profile",
-		Long:  "Import a JSON file produced by boveda identity provision --json. The file contains a client secret.",
-		Args:  cobra.NoArgs,
+		Long: "Import a JSON file produced by boveda identity provision --json. The file contains a client secret.\n\n" +
+			"By default, the client secret is stored in the local credential vault (OS keyring with\n" +
+			"XChaCha20-Poly1305 encrypted-file fallback) and never written in plaintext to profiles.json.\n" +
+			"Pass --session-only to exchange the client secret for a short-lived session token and store\n" +
+			"only the session token without persisting the client secret.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			payload, err := readEnrollmentFile(filePath)
 			if err != nil {
@@ -39,12 +45,6 @@ func (app *cliApp) newAuthEnrollCommand() *cobra.Command {
 			if name == "" {
 				name = payload.IdentityID
 			}
-			entry := clientProfile{
-				Name:         name,
-				URL:          payload.URL,
-				ClientID:     payload.ClientID,
-				ClientSecret: payload.ClientSecret,
-			}
 
 			httpClient := http.Client{}
 			if app.httpClient != nil {
@@ -53,48 +53,191 @@ func (app *cliApp) newAuthEnrollCommand() *cobra.Command {
 			httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			}
-			apiClient, err := client.New(entry.URL, client.WithHTTPClient(&httpClient),
-				client.WithUniversalAuth(entry.ClientID, entry.ClientSecret))
-			if err != nil {
-				return usageError("invalid server URL in enrollment file")
-			}
-			caller, err := apiClient.WhoAmI(cmd.Context())
-			if err != nil {
-				return apiError(err)
-			}
-			if caller.IdentityID != payload.IdentityID {
-				return usageError("authenticated identity does not match the enrollment file")
-			}
 
 			store, err := loadProfileStore()
 			if err != nil {
 				return runtimeError(err)
 			}
-			if existing, exists := store.Profiles[name]; exists && existing != entry {
-				return usageError("profile %q already exists with different settings; choose another --name", name)
-			}
-			store.Profiles[name] = entry
-			if setDefault || store.DefaultProfile == "" {
-				store.DefaultProfile = name
-			}
-			if err := saveProfileStore(store); err != nil {
-				return runtimeError(err)
+			manager, _, err := app.credentialManager(store)
+			if err != nil {
+				return usageError("%v", err)
 			}
 
-			isDefault := store.DefaultProfile == name
-			if app.jsonOutput {
-				return app.writeJSON(cmd, entry.sanitized(isDefault))
+			if sessionOnly {
+				return app.enrollSessionOnly(cmd, &httpClient, &store, manager, payload, name, setDefault)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Enrolled profile %q (default=%t)\n", name, isDefault)
-			return nil
+			return app.enrollUniversalSecret(cmd, &httpClient, &store, manager, payload, name, setDefault)
 		},
 	}
 
 	cmd.Flags().StringVar(&filePath, "from-file", "", "Path to the JSON enrollment file")
 	cmd.Flags().StringVar(&profileName, "name", "", "Local profile name (defaults to the enrolled identity ID)")
 	cmd.Flags().BoolVar(&setDefault, "default", false, "Set the enrolled profile as the default")
+	cmd.Flags().BoolVar(&sessionOnly, "session-only", false, "Exchange the enrollment client secret for a short-lived session token without persisting the client secret")
 	_ = cmd.MarkFlagRequired("from-file")
 	return cmd
+}
+
+func (app *cliApp) enrollUniversalSecret(
+	cmd *cobra.Command,
+	httpClient *http.Client,
+	store *profileStore,
+	manager *credstore.Manager,
+	payload enrollmentPayload,
+	name string,
+	setDefault bool,
+) error {
+	apiClient, err := client.New(payload.URL, client.WithHTTPClient(httpClient),
+		client.WithUniversalAuth(payload.ClientID, payload.ClientSecret))
+	if err != nil {
+		return usageError("invalid server URL in enrollment file")
+	}
+	caller, err := apiClient.WhoAmI(cmd.Context())
+	if err != nil {
+		return apiError(err)
+	}
+	if caller.IdentityID != payload.IdentityID {
+		return usageError("authenticated identity does not match the enrollment file")
+	}
+
+	var previousBackend string
+	if existing, exists := store.Profiles[name]; exists {
+		matches, matchErr := app.enrolledUniversalProfileMatches(*store, name, existing, payload)
+		if matchErr != nil {
+			return vaultActionError(matchErr)
+		}
+		if !matches {
+			return usageError("profile %q already exists with different settings; choose another --name", name)
+		}
+		previousBackend = existing.ClientSecretBackend
+	}
+
+	backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileClientSecretAccount(name), payload.ClientSecret)
+	if err != nil {
+		return vaultActionError(err)
+	}
+
+	entry := clientProfile{
+		Name:                name,
+		URL:                 payload.URL,
+		ClientID:            payload.ClientID,
+		ClientSecretBackend: string(backendName),
+	}
+	store.Profiles[name] = entry
+	if setDefault || store.DefaultProfile == "" {
+		store.DefaultProfile = name
+	}
+	if err := saveProfileStore(*store); err != nil {
+		return runtimeError(err)
+	}
+	if previousBackend != "" && previousBackend != string(backendName) {
+		app.deleteProfileSecretBestEffort(cmd.Context(), manager, previousBackend, credstore.ProfileClientSecretAccount(name))
+	}
+
+	isDefault := store.DefaultProfile == name
+	if app.jsonOutput {
+		return app.writeJSON(cmd, entry.sanitized(isDefault))
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Enrolled profile %q (default=%t, vault=%s)\n", name, isDefault, backendName)
+	return nil
+}
+
+func (app *cliApp) enrollSessionOnly(
+	cmd *cobra.Command,
+	httpClient *http.Client,
+	store *profileStore,
+	manager *credstore.Manager,
+	payload enrollmentPayload,
+	name string,
+	setDefault bool,
+) error {
+	loginClient, err := client.New(payload.URL, client.WithHTTPClient(httpClient))
+	if err != nil {
+		return usageError("invalid server URL in enrollment file")
+	}
+	tokenResponse, err := loginClient.LoginUniversal(cmd.Context(), payload.ClientID, payload.ClientSecret)
+	if err != nil {
+		return apiError(err)
+	}
+	accessToken := strings.TrimSpace(tokenResponse.AccessToken)
+	if accessToken == "" {
+		return runtimeError(errors.New("server response contained no access token"))
+	}
+
+	verifyClient, err := client.New(payload.URL, client.WithHTTPClient(httpClient), client.WithToken(accessToken))
+	if err != nil {
+		return usageError("invalid server URL in enrollment file")
+	}
+	caller, err := verifyClient.WhoAmI(cmd.Context())
+	if err != nil {
+		return apiError(err)
+	}
+	if caller.IdentityID != payload.IdentityID {
+		return usageError("authenticated identity does not match the enrollment file")
+	}
+
+	var previousTokenBackend string
+	if existing, exists := store.Profiles[name]; exists {
+		compatible := existing.SessionOnly &&
+			existing.URL == payload.URL &&
+			strings.TrimSpace(existing.TokenFile) == "" &&
+			strings.TrimSpace(existing.ClientID) == "" &&
+			!existing.hasClientSecret() &&
+			strings.TrimSpace(existing.IdentityID) == "" &&
+			strings.TrimSpace(existing.Audience) == ""
+		if !compatible {
+			return usageError("profile %q already exists with different settings; choose another --name", name)
+		}
+		previousTokenBackend = existing.TokenBackend
+	}
+
+	backendName, err := manager.SetActive(cmd.Context(), credstore.ProfileTokenAccount(name), accessToken)
+	if err != nil {
+		return vaultActionError(err)
+	}
+
+	entry := clientProfile{
+		Name:           name,
+		URL:            payload.URL,
+		TokenBackend:   string(backendName),
+		SessionOnly:    true,
+		TokenExpiresAt: resolveTokenResponseExpiry(tokenResponse),
+	}
+	store.Profiles[name] = entry
+	if setDefault || store.DefaultProfile == "" {
+		store.DefaultProfile = name
+	}
+	if err := saveProfileStore(*store); err != nil {
+		return runtimeError(err)
+	}
+	if previousTokenBackend != "" && previousTokenBackend != string(backendName) {
+		app.deleteProfileSecretBestEffort(cmd.Context(), manager, previousTokenBackend, credstore.ProfileTokenAccount(name))
+	}
+	app.clearCachedTokensForProfile(name)
+
+	isDefault := store.DefaultProfile == name
+	if app.jsonOutput {
+		return app.writeJSON(cmd, entry.sanitized(isDefault))
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Enrolled session-only profile %q (default=%t, vault=%s)\n", name, isDefault, backendName)
+	return nil
+}
+
+func (app *cliApp) enrolledUniversalProfileMatches(store profileStore, name string, existing clientProfile, payload enrollmentPayload) (bool, error) {
+	if existing.URL != payload.URL ||
+		existing.ClientID != payload.ClientID ||
+		existing.SessionOnly ||
+		strings.TrimSpace(existing.TokenFile) != "" ||
+		strings.TrimSpace(existing.IdentityID) != "" ||
+		strings.TrimSpace(existing.Audience) != "" ||
+		existing.hasToken() {
+		return false, nil
+	}
+	existingSecret, err := app.loadProfileClientSecret(store, name, existing)
+	if err != nil {
+		return false, err
+	}
+	return existingSecret == payload.ClientSecret, nil
 }
 
 func readEnrollmentFile(filePath string) (enrollmentPayload, error) {

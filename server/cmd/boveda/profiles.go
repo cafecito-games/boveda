@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 )
 
 type profileAuthMethod string
@@ -22,42 +24,75 @@ const (
 )
 
 type clientProfile struct {
-	Name         string `json:"name"`
-	URL          string `json:"url,omitempty"`
-	TokenFile    string `json:"token_file,omitempty"`
-	ClientID     string `json:"client_id,omitempty"`
-	ClientSecret string `json:"client_secret,omitempty"`
-	IdentityID   string `json:"identity_id,omitempty"`
-	Audience     string `json:"audience,omitempty"`
-	Token        string `json:"token,omitempty"`
+	Name                string     `json:"name"`
+	URL                 string     `json:"url,omitempty"`
+	TokenFile           string     `json:"token_file,omitempty"`
+	ClientID            string     `json:"client_id,omitempty"`
+	ClientSecret        string     `json:"client_secret,omitempty"`
+	ClientSecretBackend string     `json:"client_secret_backend,omitempty"`
+	IdentityID          string     `json:"identity_id,omitempty"`
+	Audience            string     `json:"audience,omitempty"`
+	Token               string     `json:"token,omitempty"`
+	TokenBackend        string     `json:"token_backend,omitempty"`
+	SessionOnly         bool       `json:"session_only,omitempty"`
+	TokenExpiresAt      *time.Time `json:"token_expires_at,omitempty"`
 }
 
 type sanitizedProfile struct {
-	Name            string   `json:"name"`
-	URL             string   `json:"url,omitempty"`
-	TokenFile       string   `json:"token_file,omitempty"`
-	ClientID        string   `json:"client_id,omitempty"`
-	HasClientSecret bool     `json:"has_client_secret,omitempty"`
-	IdentityID      string   `json:"identity_id,omitempty"`
-	Audience        string   `json:"audience,omitempty"`
-	HasToken        bool     `json:"has_token,omitempty"`
-	Default         bool     `json:"default,omitempty"`
-	Warnings        []string `json:"warnings,omitempty"`
+	Name                string     `json:"name"`
+	URL                 string     `json:"url,omitempty"`
+	TokenFile           string     `json:"token_file,omitempty"`
+	ClientID            string     `json:"client_id,omitempty"`
+	HasClientSecret     bool       `json:"has_client_secret,omitempty"`
+	ClientSecretBackend string     `json:"client_secret_backend,omitempty"`
+	IdentityID          string     `json:"identity_id,omitempty"`
+	Audience            string     `json:"audience,omitempty"`
+	HasToken            bool       `json:"has_token,omitempty"`
+	TokenBackend        string     `json:"token_backend,omitempty"`
+	SessionOnly         bool       `json:"session_only,omitempty"`
+	TokenExpiresAt      *time.Time `json:"token_expires_at,omitempty"`
+	Default             bool       `json:"default,omitempty"`
+	Warnings            []string   `json:"warnings,omitempty"`
+}
+
+func (profile clientProfile) hasPlaintextClientSecret() bool {
+	return strings.TrimSpace(profile.ClientSecret) != ""
+}
+
+func (profile clientProfile) hasPlaintextToken() bool {
+	return strings.TrimSpace(profile.Token) != ""
+}
+
+func (profile clientProfile) hasClientSecret() bool {
+	return profile.hasPlaintextClientSecret() || strings.TrimSpace(profile.ClientSecretBackend) != ""
+}
+
+func (profile clientProfile) hasToken() bool {
+	return profile.hasPlaintextToken() || strings.TrimSpace(profile.TokenBackend) != ""
 }
 
 func (profile clientProfile) sanitized(isDefault bool) sanitizedProfile {
-	sanitized := sanitizedProfile{
-		Name:            profile.Name,
-		URL:             profile.URL,
-		TokenFile:       profile.TokenFile,
-		ClientID:        profile.ClientID,
-		HasClientSecret: strings.TrimSpace(profile.ClientSecret) != "",
-		IdentityID:      profile.IdentityID,
-		Audience:        profile.Audience,
-		HasToken:        strings.TrimSpace(profile.Token) != "",
-		Default:         isDefault,
+	var expiresCopy *time.Time
+	if profile.TokenExpiresAt != nil && !profile.TokenExpiresAt.IsZero() {
+		utc := profile.TokenExpiresAt.UTC()
+		expiresCopy = &utc
 	}
-	sanitized.Warnings = sanitized.authWarnings()
+	sanitized := sanitizedProfile{
+		Name:                profile.Name,
+		URL:                 profile.URL,
+		TokenFile:           profile.TokenFile,
+		ClientID:            profile.ClientID,
+		HasClientSecret:     profile.hasClientSecret(),
+		ClientSecretBackend: strings.TrimSpace(profile.ClientSecretBackend),
+		IdentityID:          profile.IdentityID,
+		Audience:            profile.Audience,
+		HasToken:            profile.hasToken(),
+		TokenBackend:        strings.TrimSpace(profile.TokenBackend),
+		SessionOnly:         profile.SessionOnly,
+		TokenExpiresAt:      expiresCopy,
+		Default:             isDefault,
+	}
+	sanitized.Warnings = sanitized.authWarnings(profile.hasPlaintextClientSecret() || profile.hasPlaintextToken())
 	return sanitized
 }
 
@@ -78,39 +113,48 @@ func (profile sanitizedProfile) storedAuthMethods() []profileAuthMethod {
 	return methods
 }
 
-func (profile sanitizedProfile) authWarnings() []string {
+func (profile sanitizedProfile) authWarnings(hasPlaintext bool) []string {
+	var warnings []string
 	methods := profile.storedAuthMethods()
-	if len(methods) <= 1 {
-		return nil
-	}
-	names := make([]string, 0, len(methods))
-	for _, method := range methods {
-		names = append(names, string(method))
-	}
-	profileName := strings.TrimSpace(profile.Name)
-	if profileName == "" {
-		profileName = "<name>"
-	}
-	return []string{
-		fmt.Sprintf(
+	if len(methods) > 1 {
+		names := make([]string, 0, len(methods))
+		for _, method := range methods {
+			names = append(names, string(method))
+		}
+		profileName := strings.TrimSpace(profile.Name)
+		if profileName == "" {
+			profileName = "<name>"
+		}
+		warnings = append(warnings, fmt.Sprintf(
 			"stores multiple authentication methods (%s); re-run 'boveda auth profile set %s' with a single auth method to clear stale credentials",
 			strings.Join(names, ", "),
 			profileName,
-		),
+		))
 	}
+	if hasPlaintext {
+		warnings = append(warnings, "stores plaintext credentials in profiles.json; run 'boveda auth vault migrate' to move them into the credential vault")
+	}
+	return warnings
 }
 
 func (profile *clientProfile) clearAuth() {
 	profile.Token = ""
+	profile.TokenBackend = ""
+	profile.SessionOnly = false
+	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.ClientID = ""
 	profile.ClientSecret = ""
+	profile.ClientSecretBackend = ""
 	profile.IdentityID = ""
 	profile.Audience = ""
 }
 
 func (profile *clientProfile) clearNonUniversalAuth() {
 	profile.Token = ""
+	profile.TokenBackend = ""
+	profile.SessionOnly = false
+	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.IdentityID = ""
 	profile.Audience = ""
@@ -118,9 +162,36 @@ func (profile *clientProfile) clearNonUniversalAuth() {
 
 func (profile *clientProfile) clearNonOIDCAuth() {
 	profile.Token = ""
+	profile.TokenBackend = ""
+	profile.SessionOnly = false
+	profile.TokenExpiresAt = nil
 	profile.TokenFile = ""
 	profile.ClientID = ""
 	profile.ClientSecret = ""
+	profile.ClientSecretBackend = ""
+}
+
+func profilesEqual(left, right clientProfile) bool {
+	if left.Name != right.Name ||
+		left.URL != right.URL ||
+		left.TokenFile != right.TokenFile ||
+		left.ClientID != right.ClientID ||
+		left.ClientSecret != right.ClientSecret ||
+		left.ClientSecretBackend != right.ClientSecretBackend ||
+		left.IdentityID != right.IdentityID ||
+		left.Audience != right.Audience ||
+		left.Token != right.Token ||
+		left.TokenBackend != right.TokenBackend ||
+		left.SessionOnly != right.SessionOnly {
+		return false
+	}
+	if left.TokenExpiresAt == nil && right.TokenExpiresAt == nil {
+		return true
+	}
+	if left.TokenExpiresAt == nil || right.TokenExpiresAt == nil {
+		return false
+	}
+	return left.TokenExpiresAt.Equal(*right.TokenExpiresAt)
 }
 
 type profileFlagUpdate struct {
@@ -136,9 +207,18 @@ type profileUpdate struct {
 	ClientSecret profileFlagUpdate
 	IdentityID   profileFlagUpdate
 	Audience     profileFlagUpdate
+	SessionOnly  bool
 }
 
-func applyProfileUpdate(entry *clientProfile, update profileUpdate) error {
+type profileUpdatePlan struct {
+	storeClientSecret string
+	storeToken        string
+	sessionExchange   bool
+	sessionClientID   string
+	sessionSecret     string
+}
+
+func applyProfileUpdate(entry *clientProfile, update profileUpdate) (profileUpdatePlan, error) {
 	var selectedMethods []profileAuthMethod
 	var authFlags []string
 
@@ -170,25 +250,53 @@ func applyProfileUpdate(entry *clientProfile, update profileUpdate) error {
 	}
 
 	if len(selectedMethods) > 1 {
-		return usageError(
+		return profileUpdatePlan{}, usageError(
 			"conflicting authentication flags (%s): a profile can only use one authentication method",
 			strings.Join(authFlags, ", "),
 		)
 	}
 
+	if update.SessionOnly {
+		if len(selectedMethods) != 1 || selectedMethods[0] != profileAuthUniversal {
+			return profileUpdatePlan{}, usageError("--session-only requires --client-id and --client-secret")
+		}
+		clientIDValue := strings.TrimSpace(update.ClientID.value)
+		clientSecretValue := strings.TrimSpace(update.ClientSecret.value)
+		if !update.ClientID.set || clientIDValue == "" {
+			return profileUpdatePlan{}, usageError("--session-only requires a non-empty --client-id")
+		}
+		if !update.ClientSecret.set || clientSecretValue == "" {
+			return profileUpdatePlan{}, usageError("--session-only requires a non-empty --client-secret")
+		}
+		if update.URL.set {
+			entry.URL = strings.TrimSpace(update.URL.value)
+		}
+		if strings.TrimSpace(entry.URL) == "" {
+			return profileUpdatePlan{}, usageError("--session-only requires --url (or an existing profile URL)")
+		}
+		entry.clearAuth()
+		entry.SessionOnly = true
+		return profileUpdatePlan{
+			sessionExchange: true,
+			sessionClientID: clientIDValue,
+			sessionSecret:   clientSecretValue,
+		}, nil
+	}
+
+	var plan profileUpdatePlan
 	if len(selectedMethods) == 1 {
 		switch selectedMethods[0] {
 		case profileAuthToken:
 			tokenValue := strings.TrimSpace(update.Token.value)
 			if tokenValue == "" {
-				return usageError("--token cannot be empty")
+				return profileUpdatePlan{}, usageError("--token cannot be empty")
 			}
 			entry.clearAuth()
-			entry.Token = tokenValue
+			plan.storeToken = tokenValue
 		case profileAuthTokenFile:
 			tokenFileValue := strings.TrimSpace(update.TokenFile.value)
 			if tokenFileValue == "" {
-				return usageError("--token-file cannot be empty")
+				return profileUpdatePlan{}, usageError("--token-file cannot be empty")
 			}
 			entry.clearAuth()
 			entry.TokenFile = tokenFileValue
@@ -196,26 +304,27 @@ func applyProfileUpdate(entry *clientProfile, update profileUpdate) error {
 			clientIDValue := strings.TrimSpace(update.ClientID.value)
 			clientSecretValue := strings.TrimSpace(update.ClientSecret.value)
 			if update.ClientID.set && clientIDValue == "" {
-				return usageError("--client-id cannot be empty")
+				return profileUpdatePlan{}, usageError("--client-id cannot be empty")
 			}
 			if update.ClientSecret.set && clientSecretValue == "" {
-				return usageError("--client-secret cannot be empty")
+				return profileUpdatePlan{}, usageError("--client-secret cannot be empty")
 			}
 			entry.clearNonUniversalAuth()
 			if update.ClientID.set {
 				entry.ClientID = clientIDValue
 			}
 			if update.ClientSecret.set {
-				entry.ClientSecret = clientSecretValue
+				entry.ClientSecret = ""
+				plan.storeClientSecret = clientSecretValue
 			}
 		case profileAuthOIDC:
 			identityIDValue := strings.TrimSpace(update.IdentityID.value)
 			audienceValue := strings.TrimSpace(update.Audience.value)
 			if update.IdentityID.set && identityIDValue == "" {
-				return usageError("--identity-id cannot be empty")
+				return profileUpdatePlan{}, usageError("--identity-id cannot be empty")
 			}
 			if update.Audience.set && !update.IdentityID.set && strings.TrimSpace(entry.IdentityID) == "" {
-				return usageError("--audience requires --identity-id or an existing OIDC profile")
+				return profileUpdatePlan{}, usageError("--audience requires --identity-id or an existing OIDC profile")
 			}
 			entry.clearNonOIDCAuth()
 			if update.IdentityID.set {
@@ -230,11 +339,12 @@ func applyProfileUpdate(entry *clientProfile, update profileUpdate) error {
 	if update.URL.set {
 		entry.URL = strings.TrimSpace(update.URL.value)
 	}
-	return nil
+	return plan, nil
 }
 
 type profileStore struct {
 	DefaultProfile string                   `json:"default_profile,omitempty"`
+	VaultBackend   string                   `json:"vault_backend,omitempty"`
 	Profiles       map[string]clientProfile `json:"profiles"`
 }
 
@@ -279,6 +389,13 @@ func saveProfileStore(store profileStore) error {
 	}
 	if store.Profiles == nil {
 		store.Profiles = make(map[string]clientProfile)
+	}
+	directory := filepath.Dir(storePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create config directory %q: %w", directory, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(directory, 0o700)
 	}
 	encoded, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {

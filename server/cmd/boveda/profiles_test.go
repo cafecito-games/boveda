@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,7 +15,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
+	"github.com/cafecito-games/boveda/server/internal/crypto"
 )
+
+func isolateVaultEnv(t *testing.T) {
+	t.Helper()
+	keyBytes, err := crypto.GenerateKey()
+	require.NoError(t, err, "generate test vault key")
+	keyFile := filepath.Join(t.TempDir(), "vault.key")
+	require.NoError(t, os.WriteFile(keyFile, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o600))
+
+	t.Setenv(envBovedaVaultBackend, string(credstore.ModeFile))
+	t.Setenv(envBovedaVaultKeyFile, keyFile)
+	t.Setenv(envBovedaVaultPassphrase, "")
+	t.Setenv(envBovedaVaultPassphraseFile, "")
+}
 
 func isolateProfileEnv(t *testing.T) {
 	t.Helper()
@@ -32,6 +48,29 @@ func isolateProfileEnv(t *testing.T) {
 		envBovedaOIDCJWT,
 	} {
 		t.Setenv(key, "")
+	}
+	isolateVaultEnv(t)
+}
+
+func loadVaultSecretForTest(t *testing.T, profileName, field string) string {
+	t.Helper()
+	store, err := loadProfileStore()
+	require.NoError(t, err)
+	app := newCLIApp(strings.NewReader(""), &strings.Builder{}, &strings.Builder{})
+	entry, exists := store.Profiles[profileName]
+	require.True(t, exists, "profile %q missing", profileName)
+	switch field {
+	case "client_secret":
+		secret, err := app.loadProfileClientSecret(store, profileName, entry)
+		require.NoError(t, err)
+		return secret
+	case "token":
+		token, err := app.loadProfileToken(store, profileName, entry)
+		require.NoError(t, err)
+		return token
+	default:
+		t.Fatalf("unexpected secret field %q", field)
+		return ""
 	}
 }
 
@@ -137,7 +176,9 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	assert.Equal(t, "host", store.DefaultProfile)
 	assert.Equal(t, "https://boveda.example.com", store.Profiles["host"].URL)
 	assert.Empty(t, store.Profiles["host"].TokenFile)
-	assert.Equal(t, "bvd_cs_only_secret", store.Profiles["host"].ClientSecret)
+	assert.Empty(t, store.Profiles["host"].ClientSecret, "client secret must not be stored in plaintext in profiles.json")
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["host"].ClientSecretBackend)
+	assert.Equal(t, "bvd_cs_only_secret", loadVaultSecretForTest(t, "host", "client_secret"))
 
 	// Set --client-id on existing universal profile: preserves client_secret.
 	code, _, stderr = runProfileCLI(
@@ -149,7 +190,9 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	store, err = loadProfileStore()
 	require.NoError(t, err)
 	assert.Equal(t, "cid-host", store.Profiles["host"].ClientID)
-	assert.Equal(t, "bvd_cs_only_secret", store.Profiles["host"].ClientSecret)
+	assert.Empty(t, store.Profiles["host"].ClientSecret)
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["host"].ClientSecretBackend)
+	assert.Equal(t, "bvd_cs_only_secret", loadVaultSecretForTest(t, "host", "client_secret"))
 
 	// Rotate --client-secret: preserves client_id.
 	code, _, stderr = runProfileCLI(
@@ -161,7 +204,8 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	store, err = loadProfileStore()
 	require.NoError(t, err)
 	assert.Equal(t, "cid-host", store.Profiles["host"].ClientID)
-	assert.Equal(t, "bvd_cs_rotated", store.Profiles["host"].ClientSecret)
+	assert.Empty(t, store.Profiles["host"].ClientSecret)
+	assert.Equal(t, "bvd_cs_rotated", loadVaultSecretForTest(t, "host", "client_secret"))
 
 	// Switch to --token-file then back to --client-id + --client-secret.
 	code, _, stderr = runProfileCLI(t, "auth", "profile", "set", "host", "--token-file", "/run/boveda/new-token")
@@ -177,7 +221,8 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, store.Profiles["host"].TokenFile)
 	assert.Equal(t, "cid-new", store.Profiles["host"].ClientID)
-	assert.Equal(t, "bvd_cs_new", store.Profiles["host"].ClientSecret)
+	assert.Empty(t, store.Profiles["host"].ClientSecret)
+	assert.Equal(t, "bvd_cs_new", loadVaultSecretForTest(t, "host", "client_secret"))
 
 	// Switch to OIDC with audience: clears client_id and client_secret.
 	code, _, stderr = runProfileCLI(
@@ -191,6 +236,7 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, store.Profiles["host"].ClientID)
 	assert.Empty(t, store.Profiles["host"].ClientSecret)
+	assert.Empty(t, store.Profiles["host"].ClientSecretBackend)
 	assert.Equal(t, "ci-runner", store.Profiles["host"].IdentityID)
 	assert.Equal(t, "https://boveda.example.com", store.Profiles["host"].Audience)
 
@@ -209,7 +255,9 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	store, err = loadProfileStore()
 	require.NoError(t, err)
-	assert.Equal(t, "bvd_tok_static", store.Profiles["host"].Token)
+	assert.Empty(t, store.Profiles["host"].Token, "static token must not be stored in plaintext in profiles.json")
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["host"].TokenBackend)
+	assert.Equal(t, "bvd_tok_static", loadVaultSecretForTest(t, "host", "token"))
 	assert.Empty(t, store.Profiles["host"].IdentityID)
 	assert.Empty(t, store.Profiles["host"].Audience)
 
@@ -220,7 +268,9 @@ func TestAuthProfileSetSwitchesBetweenAuthMethods(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "host", store.DefaultProfile)
 	assert.Equal(t, "https://updated.example.com", store.Profiles["host"].URL)
-	assert.Equal(t, "bvd_tok_static", store.Profiles["host"].Token)
+	assert.Empty(t, store.Profiles["host"].Token)
+	assert.Equal(t, string(credstore.BackendFile), store.Profiles["host"].TokenBackend)
+	assert.Equal(t, "bvd_tok_static", loadVaultSecretForTest(t, "host", "token"))
 }
 
 func TestAuthProfileSetRejectsConflictingAndInvalidAuthFlags(t *testing.T) {
@@ -325,7 +375,9 @@ func TestAuthProfileSetRejectsConflictingAndInvalidAuthFlags(t *testing.T) {
 			store, err := loadProfileStore()
 			require.NoError(t, err)
 			assert.Equal(t, "cid-keep", store.Profiles["work"].ClientID)
-			assert.Equal(t, "bvd_cs_keep", store.Profiles["work"].ClientSecret)
+			assert.Empty(t, store.Profiles["work"].ClientSecret)
+			assert.Equal(t, string(credstore.BackendFile), store.Profiles["work"].ClientSecretBackend)
+			assert.Equal(t, "bvd_cs_keep", loadVaultSecretForTest(t, "work", "client_secret"))
 			assert.Empty(t, store.Profiles["work"].TokenFile)
 		})
 	}
