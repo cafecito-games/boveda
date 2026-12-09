@@ -636,6 +636,77 @@ func (k *Keyring) AdoptAuditDEKFrom(other *Keyring) bool {
 	return true
 }
 
+// RetentionState is the set of superseded DEK generations a keyring holds. Capturing it
+// lets a caller restore exactly that set later, rather than discarding every generation
+// including ones it did not add.
+type RetentionState struct {
+	vaultDEKs   [][]byte
+	projectDEKs map[string][][]byte
+}
+
+// RetentionState captures the generations k currently retains.
+func (k *Keyring) RetentionState() RetentionState {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	state := RetentionState{
+		vaultDEKs:   cloneGenerations(k.data.RetiredVaultDEKs),
+		projectDEKs: make(map[string][][]byte, len(k.data.RetiredProjectDEKs)),
+	}
+	for project, generations := range k.data.RetiredProjectDEKs {
+		state.projectDEKs[project] = cloneGenerations(generations)
+	}
+	return state
+}
+
+// SetRetentionState replaces k's retained generations with exactly those in state,
+// reporting whether anything changed. Callers use it to give back the generations they
+// borrowed while leaving the ones the keyring arrived with in place.
+func (k *Keyring) SetRetentionState(state RetentionState) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	restoredVaultDEKs := cloneGenerations(state.vaultDEKs)
+	restoredProjectDEKs := make(map[string][][]byte, len(state.projectDEKs))
+	for project, generations := range state.projectDEKs {
+		if len(generations) == 0 {
+			continue
+		}
+		restoredProjectDEKs[project] = cloneGenerations(generations)
+	}
+
+	if retentionEqual(k.data.RetiredVaultDEKs, restoredVaultDEKs) &&
+		projectRetentionEqual(k.data.RetiredProjectDEKs, restoredProjectDEKs) {
+		return false
+	}
+	k.data.RetiredVaultDEKs = restoredVaultDEKs
+	k.data.RetiredProjectDEKs = restoredProjectDEKs
+	return true
+}
+
+func retentionEqual(left, right [][]byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if !bytes.Equal(left[index], right[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func projectRetentionEqual(left, right map[string][][]byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for project, generations := range left {
+		if !retentionEqual(generations, right[project]) {
+			return false
+		}
+	}
+	return true
+}
+
 // DropRetiredDEKs discards every retained generation. Callers invoke it only after every
 // object has been re-encrypted under the active keys and that write has been persisted.
 func (k *Keyring) DropRetiredDEKs() bool {

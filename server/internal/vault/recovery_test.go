@@ -571,3 +571,45 @@ func TestRekeyAfterAnInterruptedRunStillRotatesTheDEKs(t *testing.T) {
 	require.NoError(t, resumed.Close(ctx))
 	assertRecordsReadable(t, store, kekHex, records, true)
 }
+
+func TestRestoreOfABundleCapturedMidRewrapKeepsItsOwnGenerations(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("restore-mixed-bundle"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	// A backup taken while a rewrap is pending legitimately contains objects under two
+	// generations, and a keyring that retains both.
+	store.failOnPutNumber(2)
+	_, err := vaultEngine.Rekey(ctx, admin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-interrupted", RewrapAll: true,
+	})
+	require.ErrorIs(t, err, ErrRewrapIncomplete)
+	store.clearFailures()
+	require.Positive(t, vaultEngine.keyring.RetiredGenerationCount())
+
+	bundle, err := vaultEngine.ExportBackup(ctx, admin)
+	require.NoError(t, err)
+
+	// Restoring it must not discard the generations the bundle itself depends on: the
+	// objects it writes back include ones encrypted under them.
+	require.NoError(t, vaultEngine.RestoreBackup(ctx, admin, bundle))
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+
+	// A later rewrap settles the bundle's generations as usual.
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	_, err = resumed.Rekey(ctx, resumedAdmin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-settled", RewrapAll: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, resumed.keyring.RetiredGenerationCount())
+	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}

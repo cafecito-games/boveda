@@ -380,6 +380,11 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 		return fmt.Errorf("list existing vault objects before restore: %w", err)
 	}
 
+	// A bundle exported while a rewrap was pending legitimately contains objects under
+	// more than one generation, and a keyring that retains all of them. Those are the
+	// bundle's own keys, not keys borrowed for this restore, so they must survive it.
+	snapshotRetention := restoredKeyring.RetentionState()
+
 	// Carry the live generation's DEKs into the restored keyring as retained keys, so
 	// the keyring persisted below can read both the objects already in the store and
 	// the ones this restore writes. This runs before the commit point, so a keyring
@@ -424,9 +429,11 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 		}
 	}
 
-	// The store now matches the snapshot exactly, so the keys carried over from the
-	// previous generation are no longer needed.
-	if restoredKeyring.DropRetiredDEKs() {
+	// The store now matches the snapshot exactly, so the keys borrowed from the
+	// previous generation are no longer needed. Only those are given back: dropping
+	// every generation would take the bundle's own retained keys with them and leave
+	// the objects this restore just wrote under them unreadable.
+	if restoredKeyring.SetRetentionState(snapshotRetention) {
 		if err := v.persistKeyringLocked(ctx); err != nil {
 			v.logKeyringRetentionWarning(ctx, err)
 		}
