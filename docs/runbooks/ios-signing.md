@@ -61,14 +61,20 @@ Complete these steps once before enabling automated TestFlight uploads for Boved
      task ios:match:setup
      ```
    - Verify the new `profiles/appstore/AppStore_games.cafecito.platform.boveda.mobileprovision` commit landed in `cafecito-games/ios-certificates`.
-5. **Run the First TestFlight Upload & Verify**
+5. **Create the `ios-release` Environment and Load Its Secrets**
+   - Go to **Settings -> Environments -> New environment** and name it `ios-release`.
+   - Add the secrets from the table in [Infisical `/client/ios` & GitHub Actions Secrets](#infisical-clientios--github-actions-secrets): `APPSTORE_CONNECT_KEY_ID`, `APPSTORE_CONNECT_ISSUER_ID`, `APPSTORE_CONNECT_PRIVATE_KEY_BASE64`, `MATCH_PASSWORD`, and `MATCH_SSH_PRIVATE_KEY` (plus optional `APPLE_TEAM_ID` and `MATCH_KEYCHAIN_PASSWORD`).
+   - `MATCH_PASSWORD` and `MATCH_SSH_PRIVATE_KEY` have no organization-secret equivalent; copy them from Infisical `prod` `/client/ios` (`match_password`, `match_ssh_private_key_base64`).
+   - Consider adding required reviewers to the environment so a public-repository `workflow_dispatch` cannot reach Apple credentials unattended.
+6. **Run the First TestFlight Upload & Verify**
    - Run locally:
      ```sh
      task ios:testflight
      ```
    - Or trigger **Actions -> iOS TestFlight -> Run workflow**.
    - Install the build via the TestFlight app on both an iPhone and an iPad and confirm launch, enrollment, and Face ID gating.
-6. **Enable Scheduled Canary and Optional Release Integration**
+   - The `beta` lane resolves an empty build number from `latest_testflight_build_number`, which requires the App Store Connect app record from step 2 to already exist. Pass an explicit `build_number` of `1` on the very first dispatch if that record is not in place yet.
+7. **Enable Scheduled Canary and Optional Release Integration**
    - Run **Actions -> iOS Signing Canary -> Run workflow** (`workflow_dispatch`) and confirm it passes.
    - Optionally set repository variable `IOS_TESTFLIGHT_ENABLED=true` if you want `release.yml` server releases to automatically publish a matching TestFlight build.
 
@@ -89,17 +95,23 @@ Both `.github/workflows/ios-testflight.yml` and `.github/workflows/ios-signing-c
 1. **Infisical (recommended)** when repository variable `vars.INFISICAL_PROJECT_ID` is set:
    - **OIDC (preferred):** set `vars.INFISICAL_PROJECT_ID` and `vars.INFISICAL_IDENTITY_ID` (optional `vars.INFISICAL_HOST`, `vars.INFISICAL_ENV` default `prod`, `vars.INFISICAL_PATH` default `/client/ios`). Workflows request a GitHub OIDC JWT (`id-token: write`) with audience `https://github.com/cafecito-games`.
    - **Universal Auth fallback:** set `vars.INFISICAL_PROJECT_ID` plus `secrets.INFISICAL_CLIENT_ID` and `secrets.INFISICAL_CLIENT_SECRET`.
-2. **Direct GitHub Actions secrets** (used when `vars.INFISICAL_PROJECT_ID` is unset, or as per-key overrides):
+2. **Direct GitHub Actions secrets** (used when `vars.INFISICAL_PROJECT_ID` is unset, or as per-key overrides). GitHub secret names follow the Cafecito organization convention (`APPSTORE_CONNECT_*`); the Fastlane environment variables the workflow derives from them keep Fastlane's own names, so the two columns deliberately differ:
 
-| Infisical Key (`/client/ios`) | Direct GitHub Secret / Fastlane Env Var | Required |
-| --- | --- | --- |
-| `appstore_connect_key_id` | `APP_STORE_CONNECT_API_KEY_ID` | Yes |
-| `appstore_connect_issuer_id` | `APP_STORE_CONNECT_API_KEY_ISSUER_ID` | Yes |
-| `appstore_connect_private_key_base64` | `APP_STORE_CONNECT_API_KEY_P8` (CI) / `APP_STORE_CONNECT_API_KEY_CONTENT` (local) | Yes |
-| `match_password` | `MATCH_PASSWORD` | Yes |
-| `match_ssh_private_key_base64` | `MATCH_SSH_PRIVATE_KEY` | Yes (CI only; Macs use developer SSH key) |
-| `apple_team_id` | `APPLE_TEAM_ID` | Optional (inferred from `match`) |
-| — | `MATCH_KEYCHAIN_PASSWORD` | Optional (CI generates an ephemeral random password per run) |
+| Infisical Key (`/client/ios`) | GitHub Secret (`ios-release` environment) | Fastlane Env Var | Required |
+| --- | --- | --- | --- |
+| `appstore_connect_key_id` | `APPSTORE_CONNECT_KEY_ID` | `APP_STORE_CONNECT_API_KEY_ID` | Yes |
+| `appstore_connect_issuer_id` | `APPSTORE_CONNECT_ISSUER_ID` | `APP_STORE_CONNECT_API_KEY_ISSUER_ID` | Yes |
+| `appstore_connect_private_key_base64` | `APPSTORE_CONNECT_PRIVATE_KEY_BASE64` | `APP_STORE_CONNECT_API_KEY_PATH` (CI, `0600` file) / `APP_STORE_CONNECT_API_KEY_CONTENT` (local) | Yes |
+| `match_password` | `MATCH_PASSWORD` | `MATCH_PASSWORD` | Yes |
+| `match_ssh_private_key_base64` | `MATCH_SSH_PRIVATE_KEY` | `GIT_SSH_COMMAND` (CI, `0600` file) | Yes (CI only; Macs use developer SSH key) |
+| `apple_team_id` | `APPLE_TEAM_ID` | `APPLE_TEAM_ID` | Optional (inferred from `match`) |
+| — | `MATCH_KEYCHAIN_PASSWORD` | `MATCH_KEYCHAIN_PASSWORD` | Optional (CI generates an ephemeral random password per run) |
+
+### Why an `ios-release` Environment Rather Than Organization Secrets
+
+`cafecito-games` holds `APPSTORE_CONNECT_KEY_ID`, `APPSTORE_CONNECT_ISSUER_ID`, and `APPSTORE_CONNECT_PRIVATE_KEY_BASE64` as organization secrets, but their visibility is **Private repositories**. This repository is public, so GitHub never exposes those secrets to it and every credential resolves to an empty string. The organization holds no `MATCH_PASSWORD` or `MATCH_SSH_PRIVATE_KEY` at all, because the other Cafecito macOS repositories sign with `.p12` certificates instead of `match`.
+
+Both iOS workflows therefore pin `environment: ios-release` and read the signing material from that environment's secrets, matching how the public `cafecito-games/storefront` and `cafecito-games/vox` repositories each keep a `macos-release` environment. Environment secrets take precedence over repository and organization secrets of the same name, and the environment can additionally carry required reviewers or a branch policy, which is worth enabling given that `workflow_dispatch` on a public repository is reachable by every account with write access.
 
 In CI, private keys (`asc_api_key.p8` and `match_deploy_key`) are written only to mode-`0600` files inside `$RUNNER_TEMP`, masked via `::add-mask::`, and deleted in an `if: always()` cleanup step. Locally, `ios/scripts/with-ios-secrets.sh` keeps the API key in memory via `APP_STORE_CONNECT_API_KEY_CONTENT` and scrubs unrelated `/client/ios` keys and Infisical tokens before `exec`ing Fastlane.
 
@@ -117,7 +129,7 @@ Because `.github/workflows/ios.yml` is path-filtered to save macOS runner minute
 
 1. **Open the failed workflow run** linked in the issue and inspect which step failed:
    - `Select Xcode for App Store SDK floor`: Apple raised `MIN_IOS_SDK_VERSION` or the `macos-26` runner image changed Xcode paths. Verify installed `/Applications/Xcode*.app` versions.
-   - `Prepare Apple signing credentials`: Infisical OIDC identity trust, Universal Auth secret, or direct GitHub Actions secrets expired or were renamed.
+   - `Prepare Apple signing credentials`: Infisical OIDC identity trust, Universal Auth secret, or direct GitHub Actions secrets expired or were renamed. A report that every credential is missing usually means the `ios-release` environment secrets were removed, or the job lost its `environment: ios-release` declaration and fell back to organization secrets this public repository cannot read.
    - `Sync App Store signing material (read-only)`:
      - SSH auth error -> `MATCH_SSH_PRIVATE_KEY` deploy key on `cafecito-games/ios-certificates` was revoked or rotated.
      - OpenSSL decrypt error -> `MATCH_PASSWORD` mismatch.
@@ -160,6 +172,6 @@ This runs `fastlane ios refresh_profile` (`match(type: "appstore", readonly: fal
 ### Rotating the App Store Connect API Key or `ios-certificates` Deploy Key
 
 1. Create the replacement key (new App Store Connect API Key or new read-only SSH deploy key on `cafecito-games/ios-certificates`).
-2. Update the corresponding secret in Infisical (`prod` `/client/ios`) and any direct GitHub Actions secret fallback.
+2. Update the corresponding secret in Infisical (`prod` `/client/ios`) and in the `ios-release` environment's secrets.
 3. Dispatch **iOS Signing Canary** to confirm CI authenticates with the new key.
 4. Revoke the old API key in App Store Connect or delete the old deploy key from `cafecito-games/ios-certificates`.
