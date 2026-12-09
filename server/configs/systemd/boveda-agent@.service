@@ -17,6 +17,12 @@ User=boveda-agent
 # in /etc/boveda/ completely unreadable to them.
 Group=uzir-agents
 
+# ExecStart (and any symlink target it resolves to) must live outside /home,
+# /root, and /run/user while ProtectHome=yes is enabled — otherwise systemd
+# fails with 203/EXEC ("No such file or directory"). For Linuxbrew installs
+# (/home/linuxbrew/.linuxbrew/bin/boveda), either install a root-owned copy
+# outside /home (e.g. /usr/local/bin/boveda) or apply the drop-in override at
+# server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf.
 ExecStart=/usr/local/bin/boveda agent --config /etc/boveda/agent-%i.yaml
 Restart=always
 RestartSec=10
@@ -33,6 +39,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
+# Masks /home, /root, and /run/user. Keep enabled for root-owned binaries
+# outside /home; Linuxbrew installs require boveda-agent@.service.d/linuxbrew.conf
+# (ProtectHome=tmpfs + BindReadOnlyPaths=/home/linuxbrew/.linuxbrew) or a copy
+# outside /home.
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

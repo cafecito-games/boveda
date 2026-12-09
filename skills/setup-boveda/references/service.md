@@ -7,6 +7,89 @@ audit events.
 
 ## systemd (Linux)
 
+### 1. Check where `boveda` resolves before writing units
+
+Both shipped systemd units (`boveda.service` and `boveda-agent@.service`) set `ProtectHome=yes`,
+which makes `/home`, `/root`, and `/run/user` inaccessible inside the service's mount namespace.
+Pointing `ExecStart` at a binary under `/home` — or symlinking `/usr/local/bin/boveda` to a target
+under `/home` — fails at startup with `203/EXEC` (`No such file or directory`).
+
+Always inspect both the command path and its resolved symlink target before installing or enabling
+either unit:
+
+```sh
+BOVEDA_BIN=$(command -v boveda)
+BOVEDA_REAL=$(readlink -f "$BOVEDA_BIN")
+printf 'binary=%s\nresolved=%s\n' "$BOVEDA_BIN" "$BOVEDA_REAL"
+```
+
+Handle what you find:
+
+- **Outside `/home`, `/root`, and `/run/user`** (both `$BOVEDA_BIN` and `$BOVEDA_REAL`, e.g.
+  `/usr/local/bin/boveda` from the release archive): keep `ProtectHome=yes` and the default
+  `ExecStart=/usr/local/bin/boveda ...` untouched.
+- **Under `/home/linuxbrew/.linuxbrew` (or `$(brew --prefix)` under `/home`)**: pick one of the
+  two Linuxbrew options below (ask the user which they prefer if not already clear).
+- **Any other path under `/home`, `/root`, or `/run/user`** (for example, `go install` under
+  `/home/<user>/go/bin/boveda`, `~/.local/bin/boveda`, or `/root/go/bin/boveda`): do **not**
+  bind-mount a personal home directory into a system service. Use Option B below to install a
+  root-owned copy to `/usr/local/bin/boveda` (or switch to the release archive) so
+  `ProtectHome=yes` stays intact, and remind the user to re-copy and restart after future rebuilds.
+
+**Option A — Linuxbrew systemd drop-in (recommended for `brew upgrade` parity):** keep
+`ProtectHome=yes` in the base unit and install [`boveda.service.d/linuxbrew.conf`][boveda-linuxbrew-dropin]
+and/or [`boveda-agent@.service.d/linuxbrew.conf`][agent-linuxbrew-dropin]. Each drop-in sets
+`ProtectHome=tmpfs`, bind-mounts only the Linuxbrew prefix read-only (`BindReadOnlyPaths=`), and
+clears + replaces `ExecStart=`. User home directories, `/root`, and `/run/user` stay hidden on
+empty read-only tmpfs mounts while the binary and its Caskroom/Cellar symlink targets remain
+reachable across `brew upgrade`:
+
+```sh
+# For boveda.service:
+sudo install -d -m 0755 /etc/systemd/system/boveda.service.d
+sudo tee /etc/systemd/system/boveda.service.d/linuxbrew.conf >/dev/null <<'EOF'
+[Service]
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/linuxbrew/.linuxbrew
+ExecStart=
+ExecStart=/home/linuxbrew/.linuxbrew/bin/boveda serve --config /etc/boveda/boveda.yaml
+EOF
+sudo chmod 0644 /etc/systemd/system/boveda.service.d/linuxbrew.conf
+
+# For boveda-agent@.service (applies to every boveda-agent@<profile> instance):
+sudo install -d -m 0755 /etc/systemd/system/boveda-agent@.service.d
+sudo tee /etc/systemd/system/boveda-agent@.service.d/linuxbrew.conf >/dev/null <<'EOF'
+[Service]
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/linuxbrew/.linuxbrew
+ExecStart=
+ExecStart=/home/linuxbrew/.linuxbrew/bin/boveda agent --config /etc/boveda/agent-%i.yaml
+EOF
+sudo chmod 0644 /etc/systemd/system/boveda-agent@.service.d/linuxbrew.conf
+```
+
+Run `sudo systemctl daemon-reload` after writing a drop-in (or copy the shipped files directly from
+`server/configs/systemd/` if working from a repo checkout). If `brew --prefix` is at a non-default
+path under `/home`, adjust both `BindReadOnlyPaths=` and `ExecStart=` to match `$(brew --prefix)`.
+Note that any user with write access to the Homebrew prefix can replace the binary executed on the
+next restart; use Option B if you require a strictly root-owned binary.
+
+**Option B — Root-owned copy outside `/home` (strictest `ProtectHome=yes`):** keep the base unit
+unmodified and install a root-owned copy at `/usr/local/bin/boveda`:
+
+```sh
+sudo install -m 0755 -o root -g root "$BOVEDA_REAL" /usr/local/bin/boveda
+```
+
+**Flag upgrade drift explicitly to the user:** `brew upgrade boveda` updates
+`/home/linuxbrew/.linuxbrew/bin/boveda` but leaves `/usr/local/bin/boveda` at the old version until
+they re-run the `install` command above and restart the service. Compare `boveda version` vs
+`/usr/local/bin/boveda version` to detect drift.
+
+See [`server/configs/systemd/README.md`][systemd-readme] for the full reference.
+
+### 2. Create the service user and install `boveda.service`
+
 Create a dedicated system user and lock down `/etc/boveda`:
 
 ```sh
@@ -42,6 +125,9 @@ EnvironmentFile=/etc/boveda/boveda.env
 # chown /etc/boveda/master.kek to boveda:boveda (mode 0400) and remove LoadCredential.
 LoadCredential=master.kek:/etc/boveda/master.kek
 
+# ExecStart (and any symlink target) must live outside /home, /root, and /run/user
+# while ProtectHome=yes is set; Linuxbrew installs need boveda.service.d/linuxbrew.conf
+# or a root-owned copy at /usr/local/bin/boveda.
 ExecStart=/usr/local/bin/boveda serve --config /etc/boveda/boveda.yaml
 Restart=on-failure
 RestartSec=5s
@@ -77,8 +163,12 @@ ReadOnlyPaths=/etc/boveda
 WantedBy=multi-user.target
 ```
 
-Watch two systemd-specific traps:
+Watch three systemd-specific traps:
 
+- **`ProtectHome=yes` with binaries under `/home`, `/root`, or `/run/user`:** if `boveda` (or its
+  symlink target) lives under `/home/linuxbrew/.linuxbrew` or a user home directory, systemd fails
+  with `203/EXEC` (`No such file or directory`). Apply `boveda.service.d/linuxbrew.conf` (for
+  Linuxbrew) or copy the resolved binary to `/usr/local/bin/boveda` as shown in Step 1 above.
 - **`LoadCredential` path:** if you keep `LoadCredential=master.kek:/etc/boveda/master.kek` with
   root-owned `0400` `/etc/boveda/master.kek`, point `storage.kek_file` in `boveda.yaml` at
   `/run/credentials/boveda.service/master.kek` — otherwise the `boveda` user gets `permission denied`
@@ -101,8 +191,12 @@ sudo systemctl enable --now caddy && sudo systemctl reload caddy
 
 ### Optional: `boveda agent` systemd template (`boveda-agent@.service`)
 
-On Linux hosts running the local token broker, install
-[`server/configs/systemd/boveda-agent@.service`][agent-service] at
+On Linux hosts running the local token broker, first run the `readlink -f "$(command -v boveda)"`
+check from Step 1 above — `boveda-agent@.service` also sets `ProtectHome=yes`, so Linuxbrew
+installs need [`boveda-agent@.service.d/linuxbrew.conf`][agent-linuxbrew-dropin] (or a root-owned
+copy at `/usr/local/bin/boveda`) before enabling an instance.
+
+Install [`server/configs/systemd/boveda-agent@.service`][agent-service] at
 `/etc/systemd/system/boveda-agent@.service`:
 
 ```sh
@@ -237,6 +331,9 @@ Because the image is distroless, probe readiness externally from the host or orc
    Test restoration against a scratch instance with `boveda admin restore` before you ever need it.
 
 [boveda-service]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda.service
+[boveda-linuxbrew-dropin]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda.service.d/linuxbrew.conf
 [agent-service]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda-agent@.service
+[agent-linuxbrew-dropin]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf
+[systemd-readme]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/README.md
 [compose]: https://github.com/cafecito-games/boveda/blob/main/docker-compose.yaml
 [container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml
