@@ -1,6 +1,6 @@
 ---
 name: boveda
-description: Manage secrets, folders, projects, environments, machine identities, path policies, GitHub Actions OIDC trust, local token brokers (`boveda agent`), and Infisical migrations with the Boveda CLI (github.com/cafecito-games/boveda). Use when reading/writing/exporting secrets, running commands with injected secrets (`boveda run`), configuring GitHub OIDC or scoped machine identities, migrating from Infisical, or operating a Boveda server.
+description: Manage secrets, folders, projects, environments, machine identities, path policies, GitHub Actions OIDC trust, local token brokers (`boveda agent`), and Infisical migrations with the Boveda CLI (github.com/cafecito-games/boveda). Use when setting up local CLI profiles and defaults, reading/writing/exporting secrets, running commands with injected secrets (`boveda run`), configuring GitHub OIDC or scoped machine identities, migrating from Infisical, or operating a Boveda server.
 ---
 
 # Boveda CLI
@@ -27,6 +27,41 @@ and listener. If no enrollment file is available, ask the operator for one using
 transfer. A `private_only` enrollment needs the reachable private Admin Listener URL in
 the file. For the operator workflow, follow the repository README’s **Admin provisioning**
 section to choose the policy scope, verify it, and deliver the enrollment file.
+
+## Set up local CLI defaults
+
+After verifying a new enrollment, prompt the user to save the project and environment
+they normally use with that profile. Also offer this setup when an existing user asks
+to stop repeating scope flags. Use the profile and slugs already provided by the user,
+and ask for any missing choices. List saved profile names with
+`boveda auth profile list --json` when needed. If the user has no saved profile,
+guide them through enrollment above or save their existing rotating token file with
+`boveda auth profile set work --url "$BOVEDA_URL" --token-file "$BOVEDA_TOKEN_FILE" --json`,
+using their chosen profile name.
+
+Check that the installed CLI supports defaults with `boveda secret list --help`.
+The scope flags should mention the selected profile's configured defaults. If support
+is missing, help the user upgrade and use explicit scope flags in the meantime.
+
+With the user's chosen scope, create or update `~/.config/boveda/config.yaml`
+or `$XDG_CONFIG_HOME/boveda/config.yaml` when `XDG_CONFIG_HOME` is set. Merge the
+chosen profile's settings into any existing file and preserve other entries. Use the
+saved profile name as the key and keep credentials in the auth profile.
+
+```yaml
+profiles:
+  work:
+    project: oakhaven
+    env: development
+```
+
+Verify with `boveda --profile work secret list --json`, substituting the chosen
+profile and adding an authorized `--path` if required by its policy. Clear conflicting
+connection overrides for the verification command. Omit both
+scope flags when verifying both defaults and leave secret values hidden. If the
+user wants this profile selected by default, run `boveda auth profile use work --json`.
+Profile selection follows `--profile`, `BOVEDA_PROFILE`, then the saved default.
+Explicit `--project` and `--env` override their configured values independently.
 
 ## Orient first
 
