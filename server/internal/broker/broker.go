@@ -93,6 +93,7 @@ type Broker struct {
 	sinkInspector      func(string) (SinkFilesystemInfo, error)
 	minRefreshInterval time.Duration
 	removeSinkOnExit   bool
+	warnedSinkDirGroup bool
 }
 
 // New validates agentConfig and constructs a ready-to-run Broker.
@@ -399,8 +400,16 @@ func (b *Broker) writeSinkAtomicFile(token string) error {
 	if err != nil {
 		return fmt.Errorf("create sink directory %q: %w", sinkDirectory, err)
 	}
-	if err := alignSinkDirectoryGroupOS(sinkDirectory, createdDirs); err != nil {
+	dirGroupWarning, err := alignSinkDirectoryGroupOS(sinkDirectory, createdDirs)
+	if err != nil {
 		return err
+	}
+	if dirGroupWarning != "" && !b.warnedSinkDirGroup {
+		b.warnedSinkDirGroup = true
+		b.logger.Warn(dirGroupWarning,
+			"sink_path", b.config.SinkPath,
+			"sink_directory", sinkDirectory,
+		)
 	}
 
 	tempFile, err := os.CreateTemp(sinkDirectory, ".boveda-token-*")

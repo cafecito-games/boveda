@@ -12,14 +12,10 @@ import (
 )
 
 func prepareSinkDirectoryOS(sinkDirectory string) ([]string, error) {
-	missing := collectMissingDirectories(sinkDirectory)
-	if err := os.MkdirAll(sinkDirectory, 0o750); err != nil {
-		return nil, err
-	}
-	return missing, nil
+	return mkdirAllTracked(sinkDirectory, 0o750)
 }
 
-func alignSinkDirectoryGroupOS(sinkDirectory string, createdDirs []string) error {
+func alignSinkDirectoryGroupOS(sinkDirectory string, createdDirs []string) (string, error) {
 	return alignDarwinSinkDirectories(sinkDirectory, createdDirs, sinkGroupOps{
 		geteuid: os.Geteuid,
 		getegid: os.Getegid,
@@ -37,7 +33,7 @@ func alignSinkDirectoryGroupOS(sinkDirectory string, createdDirs []string) error
 			}
 			return int(stat.Uid), int(stat.Gid), true, nil
 		},
-		chown: os.Chown,
+		lchown: os.Lchown,
 	})
 }
 

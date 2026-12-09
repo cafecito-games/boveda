@@ -14,35 +14,50 @@ type sinkGroupOps struct {
 	geteuid func() int
 	getegid func() int
 	statUID func(path string) (uid int, gid int, exists bool, err error)
-	chown   func(path string, uid, gid int) error
+	lchown  func(path string, uid, gid int) error
 }
 
-// collectMissingDirectories returns the directory paths from dir upward that do not yet exist,
-// ordered from outermost missing ancestor down to dir.
-func collectMissingDirectories(dir string) []string {
+// mkdirAllTracked creates any missing directories along dir one by one using os.Mkdir
+// and returns ONLY the directories atomically created by this call (outermost first).
+// Directories that already existed (or were created concurrently) are never returned.
+func mkdirAllTracked(dir string, perm os.FileMode) ([]string, error) {
 	cleaned := filepath.Clean(dir)
-	var missing []string
-	candidate := cleaned
-	for {
-		_, err := os.Stat(candidate)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		missing = append(missing, candidate)
-		parent := filepath.Dir(candidate)
-		if parent == candidate {
-			break
-		}
-		candidate = parent
+	if cleaned == "" || cleaned == "." {
+		return nil, nil
 	}
-	// Reverse so outermost newly created directory comes first.
-	for left, right := 0, len(missing)-1; left < right; left, right = left+1, right-1 {
-		missing[left], missing[right] = missing[right], missing[left]
+
+	info, err := os.Stat(cleaned)
+	if err == nil {
+		if !info.IsDir() {
+			return nil, fmt.Errorf("mkdir %q: path exists and is not a directory", cleaned)
+		}
+		return nil, nil
 	}
-	return missing
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	parent := filepath.Dir(cleaned)
+	var created []string
+	if parent != cleaned {
+		parentCreated, parentErr := mkdirAllTracked(parent, perm)
+		if parentErr != nil {
+			return nil, parentErr
+		}
+		created = append(created, parentCreated...)
+	}
+
+	mkdirErr := os.Mkdir(cleaned, perm)
+	if mkdirErr == nil {
+		return append(created, cleaned), nil
+	}
+	if errors.Is(mkdirErr, os.ErrExist) {
+		existing, statErr := os.Stat(cleaned)
+		if statErr == nil && existing.IsDir() {
+			return created, nil
+		}
+	}
+	return nil, mkdirErr
 }
 
 func isProtectedSystemDirectory(dir string) bool {
@@ -61,46 +76,48 @@ func isProtectedSystemDirectory(dir string) bool {
 	}
 }
 
-// alignDarwinSinkDirectories ensures newly created sink directories (and an existing
-// non-system sink directory left behind as root:wheel) inherit the broker's effective
-// reader group on macOS, where BSD mkdir/open semantics otherwise inherit the parent
-// directory's GID (e.g. wheel from /var/run).
-func alignDarwinSinkDirectories(sinkDirectory string, createdDirs []string, ops sinkGroupOps) error {
+// alignDarwinSinkDirectories aligns group ownership ONLY on directories newly created
+// by mkdirAllTracked so macOS BSD parent-directory GID inheritance (e.g. wheel from /var/run)
+// does not block the broker's effective reader group. Pre-existing directories are NEVER
+// chowned to avoid widening group access to unrelated files; instead, a clear warning
+// message is returned when a pre-existing non-system sink directory has a different GID.
+func alignDarwinSinkDirectories(sinkDirectory string, createdDirs []string, ops sinkGroupOps) (string, error) {
 	euid := ops.geteuid()
 	egid := ops.getegid()
 	if egid <= 0 {
 		// Never overwrite an existing reader group back to wheel (gid 0), e.g. under `sudo --once`.
-		return nil
+		return "", nil
 	}
 
 	strict := euid == 0
 	cleanedSinkDir := filepath.Clean(sinkDirectory)
-	alignedSinkDir := false
+	createdSinkDir := false
 	for _, dir := range createdDirs {
 		if isProtectedSystemDirectory(dir) {
 			continue
 		}
-		if err := ops.chown(dir, -1, egid); err != nil && strict {
-			return fmt.Errorf("set group on sink directory %q: %w", dir, err)
+		if err := ops.lchown(dir, -1, egid); err != nil && strict {
+			return "", fmt.Errorf("set group on sink directory %q: %w", dir, err)
 		}
 		if filepath.Clean(dir) == cleanedSinkDir {
-			alignedSinkDir = true
+			createdSinkDir = true
 		}
 	}
 
-	// If sinkDirectory already existed before MkdirAll (for example, created earlier as
-	// root:wheel by `sudo boveda agent --once`), self-heal its group to the daemon's
-	// reader group when running as root on a non-system directory.
-	if strict && !alignedSinkDir && !isProtectedSystemDirectory(sinkDirectory) {
-		uid, gid, exists, err := ops.statUID(sinkDirectory)
-		if err == nil && exists && uid == 0 && gid == 0 {
-			if err := ops.chown(sinkDirectory, -1, egid); err != nil {
-				return fmt.Errorf("align group on existing sink directory %q: %w", sinkDirectory, err)
-			}
+	if strict && !createdSinkDir && !isProtectedSystemDirectory(sinkDirectory) {
+		_, gid, exists, err := ops.statUID(sinkDirectory)
+		if err == nil && exists && gid != egid {
+			return fmt.Sprintf(
+				"pre-existing sink directory %q has gid %d (expected broker reader gid %d); leaving existing directory ownership unchanged — verify reader-group permissions (e.g. `sudo chown root:<reader-group> %s`)",
+				sinkDirectory,
+				gid,
+				egid,
+				sinkDirectory,
+			), nil
 		}
 	}
 
-	return nil
+	return "", nil
 }
 
 // alignDarwinTempSinkFile aligns a newly created temp sink file's group to the broker's

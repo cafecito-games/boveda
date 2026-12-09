@@ -14,8 +14,8 @@ func prepareSinkDirectoryOS(sinkDirectory string) ([]string, error) {
 	return nil, nil
 }
 
-func alignSinkDirectoryGroupOS(_ string, _ []string) error {
-	return nil
+func alignSinkDirectoryGroupOS(_ string, _ []string) (string, error) {
+	return "", nil
 }
 
 func alignTempSinkFileGroupOS(_ *os.File) error {

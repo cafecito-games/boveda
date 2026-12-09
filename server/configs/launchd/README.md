@@ -87,7 +87,7 @@ sudo install -d -o root -g boveda-readers -m 0750 /var/run/boveda
 sudo /usr/local/bin/boveda agent --config /etc/boveda/agent-app.yaml --once --json
 ```
 
-> **macOS group inheritance note:** On macOS (BSD filesystem semantics), newly created directories and files inherit their parent directory's GID (`/var/run` is `root:wheel`), not the process's effective GID. Pre-creating `/var/run/boveda` as `root:boveda-readers` ensures `sudo ... --once` writes a `boveda-readers`-readable token immediately. When running under `/Library/LaunchDaemons/games.cafecito.boveda-agent.plist` (`UserName=root`, `GroupName=boveda-readers`), `boveda agent` explicitly aligns newly created sink directories and token files to its effective group (`boveda-readers`) so `/var/run/boveda` stays readable by `boveda-readers` even after macOS clears `/var/run` on reboot.
+> **macOS group inheritance note:** On macOS (BSD filesystem semantics), newly created directories and files inherit their parent directory's GID (`/var/run` is `root:wheel`), not the process's effective GID. Pre-creating `/var/run/boveda` as `root:boveda-readers` ensures `sudo ... --once` writes a `boveda-readers`-readable token immediately. When running under `/Library/LaunchDaemons/games.cafecito.boveda-agent.plist` (`UserName=root`, `GroupName=boveda-readers`), `boveda agent` aligns newly created sink directories and token files to its effective group (`boveda-readers`) so `/var/run/boveda` stays readable by `boveda-readers` even after macOS clears `/var/run` on reboot, while leaving any pre-existing directory's ownership untouched (and warning if its group differs from `boveda-readers`).
 
 ### 3. Install and bootstrap the LaunchDaemon
 
