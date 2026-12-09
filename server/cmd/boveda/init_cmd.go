@@ -162,6 +162,7 @@ func renderStarterConfig(driver, directory, kekPath, publicURL string) string {
 	builder.WriteString("    - \"::1/128\"\n")
 	builder.WriteString("  allow_admin_on_workload: false\n")
 	builder.WriteString("  rate_limit_per_min: 120\n")
+	builder.WriteString("  admin_rate_limit_per_min: 600\n")
 	builder.WriteString("  auth_rate_limit_per_min: 10\n")
 	builder.WriteString("  max_body_bytes: 4194304\n")
 	builder.WriteString("  default_version_limit: 25\n")

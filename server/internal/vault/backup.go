@@ -86,7 +86,12 @@ func (v *Vault) Rekey(ctx context.Context, caller *Caller, request model.RekeyRe
 	if _, err := v.keyring.Rekey(newKEK, request.NewKEKID); err != nil {
 		return model.RekeyResponse{}, fmt.Errorf("rekey keyring: %w", err)
 	}
-	if request.RewrapAll {
+	// A pending rewrap is finished rather than superseded. Rotating again would make a
+	// third generation live while the store still holds objects under the first, and
+	// retention cannot grow without bound, so the run resumes under the keys the
+	// interrupted run already committed.
+	resumingRewrap := request.RewrapAll && v.keyring.RetiredGenerationCount() > 0
+	if request.RewrapAll && !resumingRewrap {
 		// Rotation retains the superseded DEKs, so the keyring persisted below can read
 		// both the old and the new generation.
 		if err := v.keyring.RotateProjectAndVaultDEKs(); err != nil {
@@ -350,8 +355,16 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 
 	// Carry the live generation's DEKs into the restored keyring as retained keys, so
 	// the keyring persisted below can read both the objects already in the store and
-	// the ones this restore writes.
-	restoredKeyring.RetainDEKsFrom(v.keyring)
+	// the ones this restore writes. This runs before the commit point, so a keyring
+	// that cannot hold another generation fails the restore without touching the store.
+	if err := restoredKeyring.RetainDEKsFrom(v.keyring); err != nil {
+		return fmt.Errorf("%w: %v", model.ErrInvalidInput, err)
+	}
+
+	// Audit archives live outside the backup prefix, so they belong to the live vault
+	// and stay sealed under its audit key. The restored keyring takes that key over;
+	// otherwise every sealed archive in the store becomes unauthenticatable.
+	restoredKeyring.AdoptAuditDEKFrom(v.keyring)
 
 	// Persist the restored keyring first. This single write is the commit point: before
 	// it, nothing in the store has changed; after it, every object is readable under

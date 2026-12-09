@@ -30,6 +30,11 @@ server:
   # Per-client-IP request budget per minute, enforced on both listeners.
   rate_limit_per_min: 120
 
+  # Per-client-IP budget on the admin listener. Higher than the workload budget
+  # because batch operations (import, export, folder walks) drive many requests from
+  # one operator address.
+  admin_rate_limit_per_min: 600
+
   # Tighter per-client-IP budget for the public credential-verification routes
   # (/v1/auth/universal/login, /v1/auth/oidc/login), which each cost an Argon2id
   # derivation. Enforced on both listeners in addition to rate_limit_per_min.

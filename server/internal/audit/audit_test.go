@@ -489,6 +489,16 @@ func TestDecodeBatchRefusesOversizedArchive(t *testing.T) {
 // archive key with the object key bound as additional authenticated data.
 type testArchiveSealer struct {
 	key []byte
+	// sealedFrom is the cutover reported to the logger; the zero value reports that
+	// no cutover is known, which is how a vault that has never sealed behaves.
+	sealedFrom time.Time
+}
+
+func (s *testArchiveSealer) SealedArchivesFrom() (time.Time, bool) {
+	if s.sealedFrom.IsZero() {
+		return time.Time{}, false
+	}
+	return s.sealedFrom, true
 }
 
 // newTestArchiveSealer returns a sealer with a fixed key, so a logger standing in for a
@@ -640,4 +650,51 @@ func TestLegacyPlaintextArchivesRemainReadable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.Equal(t, "evt-legacy", events[0].ID)
+}
+
+func TestUnsealedArchivesAreRefusedFromTheSealingCutover(t *testing.T) {
+	t.Parallel()
+
+	// Reading plaintext archives keeps pre-upgrade history queryable, but it must not
+	// become a forgery channel: an actor who can write to the audit prefix would
+	// otherwise inject events simply by using the legacy object-key suffix.
+	sealer := newTestArchiveSealer(t)
+	sealer.sealedFrom = time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	forge := func(t *testing.T, objectKey string) *Logger {
+		t.Helper()
+		store := newMemoryBlobStore()
+		plaintext, err := encodeBatch([]model.AuditEvent{{
+			ID:        "evt-forged",
+			Timestamp: time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC),
+			Action:    "secret.read",
+			Outcome:   "allow",
+		}})
+		require.NoError(t, err)
+		require.NoError(t, store.Put(context.Background(), objectKey, plaintext, auditContentType))
+		return NewLogger(store, 10, time.Hour, 100, WithArchiveSealer(sealer))
+	}
+
+	for name, objectKey := range map[string]string{
+		"on the cutover day": "audit/2026/05/01/20260501T000000Z-0123456789ab.jsonl.zst",
+		"after the cutover":  "audit/2026/05/10/20260510T120000Z-0123456789ab.jsonl.zst",
+		"with no date path":  "audit/20260510T120000Z-0123456789ab.jsonl.zst",
+		"with a bogus date":  "audit/2026/99/99/20260510T120000Z-0123456789ab.jsonl.zst",
+		"far in the future":  "audit/2099/01/01/20990101T000000Z-0123456789ab.jsonl.zst",
+	} {
+		t.Run(name, func(t *testing.T) {
+			logger := forge(t, objectKey)
+			_, err := logger.Query(context.Background(), model.AuditFilter{})
+			require.ErrorIs(t, err, ErrUnsealedArchive)
+		})
+	}
+
+	t.Run("before the cutover", func(t *testing.T) {
+		// Genuine pre-upgrade history stays readable.
+		logger := forge(t, "audit/2026/04/30/20260430T235959Z-0123456789ab.jsonl.zst")
+		events, err := logger.Query(context.Background(), model.AuditFilter{})
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "evt-forged", events[0].ID)
+	})
 }

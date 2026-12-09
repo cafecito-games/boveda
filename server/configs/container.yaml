@@ -42,6 +42,7 @@ server:
 
   # Per-client-IP request budget per minute, enforced on both listeners.
   rate_limit_per_min: 120
+  admin_rate_limit_per_min: 600
 
   # Tighter per-client-IP budget for the public credential-verification routes,
   # which each cost an Argon2id derivation.

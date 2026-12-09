@@ -122,10 +122,17 @@ func validateINIKey(key string) error {
 }
 
 func validateINIKeys(keys []string) error {
-	for _, key := range keys {
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range slices.Sorted(slices.Values(keys)) {
 		if err := validateINIKey(key); err != nil {
 			return err
 		}
+		// Two secrets rendering to one INI key would silently collapse to whichever
+		// line is parsed last, so the collision is reported instead.
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("INI key %q is produced by more than one secret", key)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }

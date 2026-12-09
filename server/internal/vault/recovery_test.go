@@ -350,3 +350,175 @@ func TestRestoreAcrossKeyGenerationsLeavesVaultReadable(t *testing.T) {
 
 	assertRecordsReadable(t, store, kekHex, records, true)
 }
+
+func TestRepeatedlyInterruptedRekeyNeverOrphansAGeneration(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("rekey-repeated"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	// Interrupt the rewrap three times in a row, each time at the very first object
+	// write so the oldest generation is never fully superseded. No run may leave the
+	// store holding an object the persisted keyring cannot decrypt.
+	for attempt := 1; attempt <= 3; attempt++ {
+		engine, engineAdmin := openTestVault(t, store, kekHex, nil)
+		store.failOnPutNumber(2)
+		_, err := engine.Rekey(ctx, engineAdmin, model.RekeyRequest{
+			NewKEK:    kekHex,
+			NewKEKID:  fmt.Sprintf("kek-attempt-%d", attempt),
+			RewrapAll: true,
+		})
+		require.ErrorIs(t, err, ErrRewrapIncomplete, "attempt %d", attempt)
+		store.clearFailures()
+		require.NoError(t, engine.Close(ctx))
+
+		assertRecordsReadable(t, store, kekHex, records, true)
+	}
+
+	// A clean run still finishes the job and clears retention.
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	_, err := resumed.Rekey(ctx, resumedAdmin, model.RekeyRequest{
+		NewKEK:    kekHex,
+		NewKEKID:  "kek-final",
+		RewrapAll: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, resumed.keyring.RetiredGenerationCount())
+	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}
+
+func TestRepeatedlyInterruptedRestoreNeverOrphansAGeneration(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("restore-repeated"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	bundle, err := vaultEngine.ExportBackup(ctx, admin)
+	require.NoError(t, err)
+
+	// Rotate the DEKs so the bundle's keys differ from the store's.
+	_, err = vaultEngine.Rekey(ctx, admin, model.RekeyRequest{
+		NewKEK:    kekHex,
+		NewKEKID:  "kek-rotated",
+		RewrapAll: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	// Interrupt the restore twice at its first object write. The second run must not
+	// discard the generation the first run committed as retained, because objects the
+	// first run never reached are still encrypted under it.
+	for attempt := 1; attempt <= 2; attempt++ {
+		engine, engineAdmin := openTestVault(t, store, kekHex, nil)
+		store.failOnPutNumber(2)
+		err := engine.RestoreBackup(ctx, engineAdmin, bundle)
+		require.ErrorIs(t, err, ErrRestoreIncomplete, "attempt %d", attempt)
+		store.clearFailures()
+		require.NoError(t, engine.Close(ctx))
+
+		assertRecordsReadable(t, store, kekHex, records, false)
+	}
+
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	require.NoError(t, resumed.RestoreBackup(ctx, resumedAdmin, bundle))
+	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}
+
+func TestRestoreOfBundleWithoutAProjectLeavesItsObjectsReadable(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newFaultyStore(storage.NewMemoryStore("restore-missing-project"))
+	kekHex := testKEKHex(t)
+
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	records := seedRecords(t, vaultEngine, admin)
+
+	bundle, err := vaultEngine.ExportBackup(ctx, admin)
+	require.NoError(t, err)
+
+	// A project created after the backup has no DEK in the bundle's keyring at all, so
+	// reading its objects depends on the retained generation rather than an active key.
+	_, err = vaultEngine.CreateProject(ctx, admin, model.CreateProjectRequest{
+		Slug:         "gamma",
+		Environments: []string{"prod"},
+	})
+	require.NoError(t, err)
+	_, err = vaultEngine.PutSecret(ctx, admin, "gamma", "prod", "LATE_SECRET", model.PutSecretRequest{
+		Path:          "/",
+		Value:         "created-after-backup",
+		CreateFolders: true,
+	})
+	require.NoError(t, err)
+
+	// Interrupt before the stale-object sweep, so gamma's objects survive the restore
+	// while the restored keyring holds no active DEK for gamma.
+	store.failOnDeleteNumber(1)
+	err = vaultEngine.RestoreBackup(ctx, admin, bundle)
+	require.ErrorIs(t, err, ErrRestoreIncomplete)
+	store.clearFailures()
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+
+	resumed, resumedAdmin := openTestVault(t, store, kekHex, nil)
+	require.NoError(t, resumed.RestoreBackup(ctx, resumedAdmin, bundle))
+	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}
+
+func TestRestoreKeepsSealedAuditArchivesReadable(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kekHex := testKEKHex(t)
+
+	// A bundle exported from one vault carries that vault's audit key. Audit archives
+	// are not part of a backup, so the ones in the destination's store belong to the
+	// destination and must stay readable after its keyring is replaced.
+	sourceStore := storage.NewMemoryStore("audit-restore-source")
+	sourceVault, sourceAdmin := openTestVault(t, sourceStore, kekHex, nil)
+	seedRecords(t, sourceVault, sourceAdmin)
+	bundle, err := sourceVault.ExportBackup(ctx, sourceAdmin)
+	require.NoError(t, err)
+	require.NoError(t, sourceVault.Close(ctx))
+
+	destinationStore := storage.NewMemoryStore("audit-restore-destination")
+	destinationVault, destinationAdmin := openTestVault(t, destinationStore, kekHex, nil)
+	seedRecords(t, destinationVault, destinationAdmin)
+
+	const archiveKey = "audit/2026/05/10/20260510T120000Z-0123456789ab.jsonl.zst.enc"
+	archivePlaintext := []byte(`{"id":"evt-before-restore","action":"secret.read"}`)
+	sealed, err := destinationVault.keyring.SealArchive(archiveKey, archivePlaintext)
+	require.NoError(t, err)
+
+	require.NoError(t, destinationVault.RestoreBackup(ctx, destinationAdmin, bundle))
+
+	// The running vault keeps sealing and opening under the same audit key.
+	opened, err := destinationVault.keyring.OpenArchive(archiveKey, sealed)
+	require.NoError(t, err, "restore must not orphan the live audit key")
+	assert.Equal(t, archivePlaintext, opened)
+	require.NoError(t, destinationVault.Close(ctx))
+
+	// The keyring the restore persisted holds that same key, so archives survive the
+	// restart too.
+	reopened, _ := openTestVault(t, destinationStore, kekHex, nil)
+	opened, err = reopened.keyring.OpenArchive(archiveKey, sealed)
+	require.NoError(t, err, "the persisted keyring must hold the live audit key")
+	assert.Equal(t, archivePlaintext, opened)
+	require.NoError(t, reopened.Close(ctx))
+}

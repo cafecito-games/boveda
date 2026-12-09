@@ -164,7 +164,8 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 	// Audit archives are encrypted under a dedicated DEK that DEK rotation leaves
 	// alone, because archives are immutable and are never re-encrypted. Generate it on
 	// first use and persist the keyring so the key survives a restart.
-	if _, created, auditKeyErr := keyring.EnsureAuditDEK(); auditKeyErr != nil {
+	// The creation day doubles as the cutover from which unsealed archives are refused.
+	if _, created, auditKeyErr := keyring.EnsureAuditDEK(time.Now().UTC()); auditKeyErr != nil {
 		return nil, fmt.Errorf("initialize audit archive key: %w", auditKeyErr)
 	} else if created {
 		encodedKeyring, marshalErr := keyring.Marshal()

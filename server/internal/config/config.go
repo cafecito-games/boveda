@@ -23,22 +23,28 @@ const (
 	defaultAdminListen         = "127.0.0.1:8444"
 	defaultRateLimitPerMin     = 120
 	defaultAuthRateLimitPerMin = 10
-	defaultMaxBodyBytes        = 4 << 20  // 4 MiB
-	defaultMaxObjectBytes      = 64 << 20 // 64 MiB
-	defaultVersionLimit        = 25
-	defaultShutdownTimeout     = 15 * time.Second
-	defaultTokenTTL            = 15 * time.Minute
-	defaultMaxTTL              = 2 * time.Hour
-	defaultAuditRingSize       = 2000
-	defaultAuditFlushEvery     = 30 * time.Second
-	defaultAuditFlushBatch     = 500
-	defaultAgentRenewRatio     = 0.7
-	defaultAgentRetryEvery     = 5 * time.Second
-	defaultAgentReqTimeout     = 15 * time.Second
-	defaultAgentSinkMode       = 0o640
-	defaultTailscaleSocket     = "/var/run/tailscale/tailscaled.sock"
-	defaultObserveMetricsInt   = 30 * time.Second
-	requiredMasterKeyByteLen   = 32
+	// defaultAdminRateLimitPerMin is higher than the workload budget because a single
+	// operator client drives batch work over the admin listener: an import, an export,
+	// or a folder walk issues many requests in quick succession from one address. The
+	// expensive endpoints on this listener are the authentication routes, and those
+	// have their own, much tighter budget.
+	defaultAdminRateLimitPerMin = 600
+	defaultMaxBodyBytes         = 4 << 20  // 4 MiB
+	defaultMaxObjectBytes       = 64 << 20 // 64 MiB
+	defaultVersionLimit         = 25
+	defaultShutdownTimeout      = 15 * time.Second
+	defaultTokenTTL             = 15 * time.Minute
+	defaultMaxTTL               = 2 * time.Hour
+	defaultAuditRingSize        = 2000
+	defaultAuditFlushEvery      = 30 * time.Second
+	defaultAuditFlushBatch      = 500
+	defaultAgentRenewRatio      = 0.7
+	defaultAgentRetryEvery      = 5 * time.Second
+	defaultAgentReqTimeout      = 15 * time.Second
+	defaultAgentSinkMode        = 0o640
+	defaultTailscaleSocket      = "/var/run/tailscale/tailscaled.sock"
+	defaultObserveMetricsInt    = 30 * time.Second
+	requiredMasterKeyByteLen    = 32
 )
 
 // Config is the root server configuration loaded from boveda.yaml.
@@ -61,6 +67,7 @@ type ServerConfig struct {
 	AllowAdminOnWorkload bool          `yaml:"allow_admin_on_workload"`
 	RateLimitPerMin      int           `yaml:"rate_limit_per_min"`
 	AuthRateLimitPerMin  int           `yaml:"auth_rate_limit_per_min"`
+	AdminRateLimitPerMin int           `yaml:"admin_rate_limit_per_min"`
 	MaxBodyBytes         int64         `yaml:"max_body_bytes"`
 	DefaultVersionLimit  int           `yaml:"default_version_limit"`
 	ShutdownTimeout      time.Duration `yaml:"shutdown_timeout"`
@@ -192,6 +199,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Server.RateLimitPerMin <= 0 {
 		c.Server.RateLimitPerMin = defaultRateLimitPerMin
+	}
+	if c.Server.AdminRateLimitPerMin <= 0 {
+		c.Server.AdminRateLimitPerMin = defaultAdminRateLimitPerMin
 	}
 	if c.Server.AuthRateLimitPerMin <= 0 {
 		c.Server.AuthRateLimitPerMin = defaultAuthRateLimitPerMin

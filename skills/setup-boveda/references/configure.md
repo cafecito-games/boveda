@@ -135,6 +135,7 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 | `trusted_proxies` | `[]` | CIDRs/IPs trusted to pass `X-Forwarded-For` / `X-Real-IP` for rate limits, audit logs, and `allowed_cidrs`. |
 | `allow_admin_on_workload` | `false` | **Keep `false` in production** so `/v1/admin/*` stays unmounted (`404`) on `:8443`. |
 | `rate_limit_per_min` | `120` | Per-client-IP request budget per minute, enforced on both the Workload and Admin Listeners. |
+| `admin_rate_limit_per_min` | `600` | Per-client-IP budget on the admin listener. Higher than `rate_limit_per_min` because one operator address drives batch work (import, export, folder walks). |
 | `auth_rate_limit_per_min` | `10` | Tighter per-client-IP budget for `/v1/auth/universal/login` and `/v1/auth/oidc/login` on both listeners. Each attempt costs an Argon2id derivation. |
 | `max_body_bytes` | `4194304` (4 MiB) | Maximum HTTP request body size. |
 | `default_version_limit` | `25` | Retained versions per secret before oldest versions are pruned. |

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -330,4 +331,125 @@ func TestPasswordVerificationConcurrencyIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, matched)
 	require.NoError(t, crypto.AcquireArgon2SlotForTest(context.Background()))
+}
+
+func TestRetentionNeverDiscardsAKeyToStayWithinItsBound(t *testing.T) {
+	t.Parallel()
+
+	kek, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	keyring, err := crypto.NewKeyring(kek, "kek-initial")
+	require.NoError(t, err)
+	_, _, err = keyring.EnsureProjectDEK("alpha")
+	require.NoError(t, err)
+
+	const aad = "vault/projects/alpha/meta.enc"
+	generations := make([][]byte, 0, crypto.MaxRetainedDEKGenerationsForTest+1)
+
+	sealed, err := keyring.SealProjectObject("alpha", aad, []byte("generation-0"))
+	require.NoError(t, err)
+	generations = append(generations, sealed)
+
+	// Rotate until retention is exhausted. Every generation sealed along the way must
+	// stay readable: a rotation that discarded a key would brick objects still in the
+	// store under it.
+	for rotation := 1; ; rotation++ {
+		if err := keyring.RotateProjectAndVaultDEKs(); err != nil {
+			require.ErrorIs(t, err, crypto.ErrRetentionExhausted,
+				"rotation must fail closed rather than discard a key")
+			break
+		}
+		require.LessOrEqual(t, rotation, crypto.MaxRetainedDEKGenerationsForTest+1, "rotation never failed closed")
+
+		blob, sealErr := keyring.SealProjectObject("alpha", aad, fmt.Appendf(nil, "generation-%d", rotation))
+		require.NoError(t, sealErr)
+		generations = append(generations, blob)
+
+		for index, retained := range generations {
+			opened, openErr := keyring.OpenProjectObject("alpha", aad, retained)
+			require.NoError(t, openErr, "generation %d became unreadable after rotation %d", index, rotation)
+			assert.Equal(t, fmt.Sprintf("generation-%d", index), string(opened))
+		}
+	}
+
+	// Completing the rewrap clears retention and unblocks rotation again.
+	assert.True(t, keyring.DropRetiredDEKs())
+	require.NoError(t, keyring.RotateProjectAndVaultDEKs())
+}
+
+func TestRetainDEKsFromCarriesTheOtherKeyringsRetainedGenerations(t *testing.T) {
+	t.Parallel()
+
+	kek, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	live, err := crypto.NewKeyring(kek, "kek-initial")
+	require.NoError(t, err)
+	_, _, err = live.EnsureProjectDEK("alpha")
+	require.NoError(t, err)
+
+	const aad = "vault/projects/alpha/meta.enc"
+	oldest, err := live.SealProjectObject("alpha", aad, []byte("oldest"))
+	require.NoError(t, err)
+
+	// The live keyring is mid-rotation: one generation active, one retained.
+	require.NoError(t, live.RotateProjectAndVaultDEKs())
+	require.Positive(t, live.RetiredGenerationCount())
+	current, err := live.SealProjectObject("alpha", aad, []byte("current"))
+	require.NoError(t, err)
+
+	// A keyring adopted from a snapshot must take over both, or the objects the
+	// interrupted rotation never reached become unreadable.
+	snapshot, err := crypto.NewKeyring(kek, "kek-snapshot")
+	require.NoError(t, err)
+	_, _, err = snapshot.EnsureProjectDEK("alpha")
+	require.NoError(t, err)
+	require.NoError(t, snapshot.RetainDEKsFrom(live))
+
+	opened, err := snapshot.OpenProjectObject("alpha", aad, oldest)
+	require.NoError(t, err, "the generation the live keyring had retained was dropped")
+	assert.Equal(t, "oldest", string(opened))
+
+	opened, err = snapshot.OpenProjectObject("alpha", aad, current)
+	require.NoError(t, err)
+	assert.Equal(t, "current", string(opened))
+
+	// Retention survives a round trip through the stored keyring.
+	encoded, err := snapshot.Marshal()
+	require.NoError(t, err)
+	reloaded, err := crypto.UnmarshalKeyring(kek, encoded)
+	require.NoError(t, err)
+	opened, err = reloaded.OpenProjectObject("alpha", aad, oldest)
+	require.NoError(t, err)
+	assert.Equal(t, "oldest", string(opened))
+}
+
+func TestOpenProjectObjectUsesRetainedKeysWhenNoActiveDEKRemains(t *testing.T) {
+	t.Parallel()
+
+	kek, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	live, err := crypto.NewKeyring(kek, "kek-initial")
+	require.NoError(t, err)
+	_, _, err = live.EnsureProjectDEK("alpha")
+	require.NoError(t, err)
+
+	const aad = "vault/projects/alpha/meta.enc"
+	sealed, err := live.SealProjectObject("alpha", aad, []byte("orphaned-project"))
+	require.NoError(t, err)
+
+	// A snapshot that predates the project has no active DEK for it, so its objects
+	// can only be opened through the retained generation.
+	snapshot, err := crypto.NewKeyring(kek, "kek-snapshot")
+	require.NoError(t, err)
+	require.NoError(t, snapshot.RetainDEKsFrom(live))
+
+	opened, err := snapshot.OpenProjectObject("alpha", aad, sealed)
+	require.NoError(t, err, "a project with no active DEK must still try its retained keys")
+	assert.Equal(t, "orphaned-project", string(opened))
+
+	_, err = snapshot.OpenProjectObject("unknown", aad, sealed)
+	require.ErrorIs(t, err, crypto.ErrProjectDEKNotFound)
 }

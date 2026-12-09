@@ -31,7 +31,13 @@ const (
 	// keeps so objects not yet re-encrypted stay readable. Retention is what makes
 	// rotation and restore resumable: a run interrupted part-way leaves a mixture of
 	// generations, and every one of them can still be opened.
-	maxRetainedDEKGenerations = 2
+	//
+	// The bound is never enforced by discarding a key: a generation still present in
+	// the store must never lose its key, so reaching the bound is an error that the
+	// caller reports before committing anything. Operations that would grow retention
+	// resume the pending work instead of superseding another generation, which keeps
+	// the count at one in normal use.
+	maxRetainedDEKGenerations = 8
 )
 
 // ErrProjectDEKNotFound is returned when a project does not have a Data Encryption Key in the keyring.
@@ -39,9 +45,14 @@ var ErrProjectDEKNotFound = errors.New("project DEK not found")
 
 // KeyringData is the JSON payload stored encrypted under the active KEK at vault/meta/keyring.enc.
 type KeyringData struct {
-	ActiveKEKID       string            `json:"active_kek_id"`
-	VaultDEK          []byte            `json:"vault_dek"`
-	AuditDEK          []byte            `json:"audit_dek,omitempty"`
+	ActiveKEKID string `json:"active_kek_id"`
+	VaultDEK    []byte `json:"vault_dek"`
+	AuditDEK    []byte `json:"audit_dek,omitempty"`
+	// AuditSealedFrom is the UTC day from which this vault seals its audit archives.
+	// Readers refuse an unsealed archive dated on or after it, so an attacker with
+	// write access to the audit prefix cannot forge history by writing plaintext under
+	// the legacy object-key suffix.
+	AuditSealedFrom   string            `json:"audit_sealed_from,omitempty"`
 	ProjectDEKs       map[string][]byte `json:"project_deks"`
 	SigningPrivateKey []byte            `json:"signing_private_key"`
 	SigningPublicKey  []byte            `json:"signing_public_key"`
@@ -135,6 +146,11 @@ func validateKeyringData(data *KeyringData, envelopeKeyID string) error {
 	}
 	if len(data.AuditDEK) != 0 && len(data.AuditDEK) != KeySize {
 		return fmt.Errorf("invalid audit DEK length %d: expected %d bytes", len(data.AuditDEK), KeySize)
+	}
+	if data.AuditSealedFrom != "" {
+		if _, err := time.Parse(auditSealedFromLayout, data.AuditSealedFrom); err != nil {
+			return fmt.Errorf("invalid audit sealing cutover %q: %w", data.AuditSealedFrom, err)
+		}
 	}
 	if len(data.SigningPrivateKey) != ed25519.PrivateKeySize {
 		return fmt.Errorf("invalid signing private key length %d: expected %d bytes", len(data.SigningPrivateKey), ed25519.PrivateKeySize)
@@ -257,11 +273,19 @@ func (k *Keyring) DeleteProjectDEK(project string) bool {
 	return true
 }
 
+// auditSealedFromLayout is the day granularity of the sealing cutover, matching the
+// date components of an audit archive's object key.
+const auditSealedFromLayout = "2006-01-02"
+
+// ErrAuditDEKNotFound reports that the keyring holds no audit DEK, so audit archives
+// can be neither sealed nor opened.
+var ErrAuditDEKNotFound = errors.New("keyring holds no audit DEK")
+
 // EnsureAuditDEK returns the audit archive Data Encryption Key, generating it on first
 // use, and reports whether it was created. The audit key is deliberately excluded from
 // DEK rotation: archives are immutable and are never re-encrypted, so rotating this key
 // would make existing audit history unreadable.
-func (k *Keyring) EnsureAuditDEK() ([]byte, bool, error) {
+func (k *Keyring) EnsureAuditDEK(now time.Time) ([]byte, bool, error) {
 	k.mu.RLock()
 	if len(k.data.AuditDEK) == KeySize {
 		existing := bytes.Clone(k.data.AuditDEK)
@@ -280,17 +304,39 @@ func (k *Keyring) EnsureAuditDEK() ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("generate audit DEK: %w", err)
 	}
 	k.data.AuditDEK = dek
+	// Archives this vault wrote before today are plaintext and keep being read. From
+	// today on every archive is sealed, so an unsealed one is not ours.
+	k.data.AuditSealedFrom = now.UTC().Format(auditSealedFromLayout)
 	return bytes.Clone(dek), true, nil
+}
+
+// SealedArchivesFrom reports the UTC day from which this vault seals its audit
+// archives. Readers use it to refuse an unsealed archive dated on or after that day.
+func (k *Keyring) SealedArchivesFrom() (time.Time, bool) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.data.AuditSealedFrom == "" {
+		return time.Time{}, false
+	}
+	cutover, err := time.Parse(auditSealedFromLayout, k.data.AuditSealedFrom)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return cutover.UTC(), true
 }
 
 // SealArchive encrypts an audit archive under the audit DEK, binding the archive's
 // object key and format version as additional authenticated data. Rewriting an archive
 // under a different object key, or under a different date prefix, therefore fails
 // authentication rather than being accepted as that archive.
+// It does not create the key: EnsureAuditDEK runs when the vault opens, and generating
+// one here would seal archives under a key no persisted keyring holds.
 func (k *Keyring) SealArchive(objectKey string, plaintext []byte) ([]byte, error) {
-	dek, _, err := k.EnsureAuditDEK()
-	if err != nil {
-		return nil, err
+	k.mu.RLock()
+	dek := bytes.Clone(k.data.AuditDEK)
+	k.mu.RUnlock()
+	if len(dek) != KeySize {
+		return nil, ErrAuditDEKNotFound
 	}
 	return Seal(dek, auditDEKKeyID, []byte(auditArchiveAAD(objectKey)), plaintext)
 }
@@ -367,14 +413,19 @@ func (k *Keyring) SealProjectObject(project, aad string, plaintext []byte) ([]by
 // back to retained generations for objects not yet re-encrypted after a rotation.
 func (k *Keyring) OpenProjectObject(project, aad string, blob []byte) ([]byte, error) {
 	k.mu.RLock()
-	active, ok := k.data.ProjectDEKs[project]
-	if !ok {
+	// A project can have retained generations but no active DEK: a restore whose
+	// snapshot predates the project drops the active key while its objects are still
+	// in the store, so the retained key is the only one that opens them.
+	active, hasActive := k.data.ProjectDEKs[project]
+	retired := k.data.RetiredProjectDEKs[project]
+	if !hasActive && len(retired) == 0 {
 		k.mu.RUnlock()
 		return nil, fmt.Errorf("%w: %s", ErrProjectDEKNotFound, project)
 	}
-	retired := k.data.RetiredProjectDEKs[project]
 	candidates := make([][]byte, 0, 1+len(retired))
-	candidates = append(candidates, bytes.Clone(active))
+	if hasActive {
+		candidates = append(candidates, bytes.Clone(active))
+	}
 	for _, dek := range retired {
 		candidates = append(candidates, bytes.Clone(dek))
 	}
@@ -427,11 +478,19 @@ func (k *Keyring) RotateProjectAndVaultDEKs() error {
 		newProjectDEKs[project] = newDEK
 	}
 
-	k.data.RetiredVaultDEKs = retainGeneration(k.data.RetiredVaultDEKs, k.data.VaultDEK)
+	retiredVaultDEKs, err := retainGenerations(k.data.RetiredVaultDEKs, k.data.VaultDEK)
+	if err != nil {
+		return fmt.Errorf("retain superseded vault DEK: %w", err)
+	}
 	retiredProjectDEKs := make(map[string][][]byte, len(newProjectDEKs))
 	for project := range newProjectDEKs {
-		retiredProjectDEKs[project] = retainGeneration(k.data.RetiredProjectDEKs[project], k.data.ProjectDEKs[project])
+		retired, retainErr := retainGenerations(k.data.RetiredProjectDEKs[project], k.data.ProjectDEKs[project])
+		if retainErr != nil {
+			return fmt.Errorf("retain superseded DEK for project %q: %w", project, retainErr)
+		}
+		retiredProjectDEKs[project] = retired
 	}
+	k.data.RetiredVaultDEKs = retiredVaultDEKs
 	k.data.RetiredProjectDEKs = retiredProjectDEKs
 
 	k.data.VaultDEK = newVaultDEK
@@ -440,51 +499,141 @@ func (k *Keyring) RotateProjectAndVaultDEKs() error {
 	return nil
 }
 
-// retainGeneration prepends superseded to generations, newest first, and trims the list
-// to maxRetainedDEKGenerations so key material cannot accumulate without bound.
-func retainGeneration(generations [][]byte, superseded []byte) [][]byte {
-	if len(superseded) != KeySize {
-		return generations
+// ErrRetentionExhausted reports that retaining another superseded generation would
+// exceed maxRetainedDEKGenerations. Discarding a key instead is not an option: a
+// generation still present in the store would become unreadable. Callers surface this
+// before committing, so the operator can complete the pending operation first.
+var ErrRetentionExhausted = errors.New("keyring cannot retain another superseded key generation; complete the pending rekey or restore first")
+
+// retainGenerations merges superseded keys into generations, newest first, skipping any
+// key already retained. It never discards a key to stay within the bound; exceeding it
+// is an error.
+func retainGenerations(generations [][]byte, superseded ...[]byte) ([][]byte, error) {
+	retained := make([][]byte, 0, len(generations)+len(superseded))
+	for _, candidate := range superseded {
+		if len(candidate) != KeySize || containsKey(retained, candidate) {
+			continue
+		}
+		retained = append(retained, bytes.Clone(candidate))
 	}
-	retained := make([][]byte, 0, min(len(generations)+1, maxRetainedDEKGenerations))
-	retained = append(retained, bytes.Clone(superseded))
 	for _, existing := range generations {
-		if len(retained) == maxRetainedDEKGenerations {
-			break
+		if containsKey(retained, existing) {
+			continue
 		}
 		retained = append(retained, bytes.Clone(existing))
 	}
-	return retained
+	if len(retained) > maxRetainedDEKGenerations {
+		return nil, ErrRetentionExhausted
+	}
+	return retained, nil
 }
 
-// RetainDEKsFrom records other's active DEKs as retired generations of k, so a keyring
-// taken from a snapshot can still open objects written under the generation it replaces.
-func (k *Keyring) RetainDEKsFrom(other *Keyring) {
+func containsKey(generations [][]byte, candidate []byte) bool {
+	for _, existing := range generations {
+		if bytes.Equal(existing, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetainDEKsFrom records other's keys as retired generations of k, so a keyring taken
+// from a snapshot can still open objects written under the generation it replaces.
+//
+// Both other's active keys and the generations other had itself retained are carried
+// over. Omitting the latter would discard keys an interrupted operation still needs:
+// a run that resumes from a fresh copy of the same snapshot sees active keys that
+// already match and would otherwise retain nothing, abandoning the objects the earlier
+// run never reached.
+func (k *Keyring) RetainDEKsFrom(other *Keyring) error {
 	if other == nil {
-		return
+		return nil
 	}
 	other.mu.RLock()
-	supersededVaultDEK := bytes.Clone(other.data.VaultDEK)
-	supersededProjectDEKs := make(map[string][]byte, len(other.data.ProjectDEKs))
+	supersededVaultDEKs := make([][]byte, 0, 1+len(other.data.RetiredVaultDEKs))
+	supersededVaultDEKs = append(supersededVaultDEKs, bytes.Clone(other.data.VaultDEK))
+	for _, dek := range other.data.RetiredVaultDEKs {
+		supersededVaultDEKs = append(supersededVaultDEKs, bytes.Clone(dek))
+	}
+	supersededProjectDEKs := make(map[string][][]byte, len(other.data.ProjectDEKs))
 	for project, dek := range other.data.ProjectDEKs {
-		supersededProjectDEKs[project] = bytes.Clone(dek)
+		supersededProjectDEKs[project] = append(supersededProjectDEKs[project], bytes.Clone(dek))
+	}
+	for project, generations := range other.data.RetiredProjectDEKs {
+		for _, dek := range generations {
+			supersededProjectDEKs[project] = append(supersededProjectDEKs[project], bytes.Clone(dek))
+		}
 	}
 	other.mu.RUnlock()
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if !bytes.Equal(k.data.VaultDEK, supersededVaultDEK) {
-		k.data.RetiredVaultDEKs = retainGeneration(k.data.RetiredVaultDEKs, supersededVaultDEK)
+
+	retiredVaultDEKs, err := retainGenerations(k.data.RetiredVaultDEKs, filterSupersededKeys(k.data.VaultDEK, supersededVaultDEKs)...)
+	if err != nil {
+		return fmt.Errorf("retain superseded vault DEKs: %w", err)
 	}
-	if k.data.RetiredProjectDEKs == nil {
-		k.data.RetiredProjectDEKs = make(map[string][][]byte, len(supersededProjectDEKs))
+	retiredProjectDEKs := make(map[string][][]byte, len(k.data.RetiredProjectDEKs)+len(supersededProjectDEKs))
+	for project, generations := range k.data.RetiredProjectDEKs {
+		retiredProjectDEKs[project] = cloneGenerations(generations)
 	}
 	for project, superseded := range supersededProjectDEKs {
-		if bytes.Equal(k.data.ProjectDEKs[project], superseded) {
+		retained, retainErr := retainGenerations(
+			retiredProjectDEKs[project],
+			filterSupersededKeys(k.data.ProjectDEKs[project], superseded)...,
+		)
+		if retainErr != nil {
+			return fmt.Errorf("retain superseded DEKs for project %q: %w", project, retainErr)
+		}
+		if len(retained) == 0 {
 			continue
 		}
-		k.data.RetiredProjectDEKs[project] = retainGeneration(k.data.RetiredProjectDEKs[project], superseded)
+		retiredProjectDEKs[project] = retained
 	}
+
+	k.data.RetiredVaultDEKs = retiredVaultDEKs
+	k.data.RetiredProjectDEKs = retiredProjectDEKs
+	return nil
+}
+
+// filterSupersededKeys drops any candidate that is already k's active key, which needs
+// no retention, and any malformed entry.
+func filterSupersededKeys(active []byte, candidates [][]byte) [][]byte {
+	filtered := make([][]byte, 0, len(candidates))
+	for _, candidate := range candidates {
+		if len(candidate) != KeySize || bytes.Equal(candidate, active) {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	return filtered
+}
+
+// AdoptAuditDEKFrom copies other's audit DEK into k when k has none or holds a
+// different one. Audit archives live outside the backup prefix, so they always belong
+// to the live vault: a keyring loaded from a snapshot must take over the live audit key
+// rather than orphan every sealed archive in the store.
+func (k *Keyring) AdoptAuditDEKFrom(other *Keyring) bool {
+	if other == nil {
+		return false
+	}
+	other.mu.RLock()
+	liveAuditDEK := bytes.Clone(other.data.AuditDEK)
+	liveSealedFrom := other.data.AuditSealedFrom
+	other.mu.RUnlock()
+
+	if len(liveAuditDEK) != KeySize {
+		return false
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if bytes.Equal(k.data.AuditDEK, liveAuditDEK) && k.data.AuditSealedFrom == liveSealedFrom {
+		return false
+	}
+	k.data.AuditDEK = liveAuditDEK
+	k.data.AuditSealedFrom = liveSealedFrom
+	return true
 }
 
 // DropRetiredDEKs discards every retained generation. Callers invoke it only after every

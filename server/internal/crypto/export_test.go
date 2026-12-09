@@ -14,3 +14,7 @@ func AcquireArgon2SlotForTest(ctx context.Context) error {
 func ReleaseArgon2SlotForTest() {
 	releaseArgon2Slot()
 }
+
+// MaxRetainedDEKGenerationsForTest exposes the retention bound so tests can drive the
+// keyring up to it without hard-coding the value.
+const MaxRetainedDEKGenerationsForTest = maxRetainedDEKGenerations

@@ -91,7 +91,7 @@ func New(vaultEngine *vault.Vault, cfg config.Config, logger *slog.Logger, optio
 		logger:          logger,
 		trustedProxies:  trustedProxies,
 		workloadLimiter: newIPRateLimiter(cfg.Server.RateLimitPerMin, nil),
-		adminLimiter:    newIPRateLimiter(cfg.Server.RateLimitPerMin, nil),
+		adminLimiter:    newIPRateLimiter(cfg.Server.AdminRateLimitPerMin, nil),
 		authLimiter:     newIPRateLimiter(cfg.Server.AuthRateLimitPerMin, nil),
 	}
 	for _, option := range options {

@@ -35,6 +35,7 @@ const (
 	maxPerDayListWindow   = 31
 	auditKeyPrefix        = "audit/"
 	auditArchiveSuffix    = ".jsonl.zst"
+	archiveDayLayout      = "2006-01-02"
 	// sealedArchiveSuffix marks an archive that is encrypted and authenticated under
 	// the audit DEK. Archives written before encryption was introduced carry only
 	// auditArchiveSuffix and are still read, as plaintext, so existing history stays
@@ -62,7 +63,16 @@ var (
 type ArchiveSealer interface {
 	SealArchive(objectKey string, plaintext []byte) ([]byte, error)
 	OpenArchive(objectKey string, blob []byte) ([]byte, error)
+	// SealedArchivesFrom reports the UTC day from which this vault seals every
+	// archive it writes, and whether that day is known. Readers refuse an unsealed
+	// archive dated on or after it.
+	SealedArchivesFrom() (time.Time, bool)
 }
+
+// ErrUnsealedArchive is returned for a plaintext archive dated on or after the day this
+// vault began sealing. Accepting one would let anyone who can write to the audit prefix
+// forge history simply by using the legacy object-key suffix.
+var ErrUnsealedArchive = errors.New("unsealed audit archive is dated on or after the sealing cutover")
 
 // ErrArchiveSealerRequired is returned when a durable store is configured without an
 // ArchiveSealer. Archiving fails closed rather than writing audit history in the clear.
@@ -622,7 +632,52 @@ func (l *Logger) decodeArchive(objectKey string, rawData []byte) ([]model.AuditE
 		}
 		return decodeBatch(compressed)
 	}
+	if err := l.checkUnsealedArchiveAllowed(objectKey); err != nil {
+		return nil, err
+	}
 	return decodeBatch(rawData)
+}
+
+// checkUnsealedArchiveAllowed reports whether a plaintext archive predates the day this
+// vault began sealing, which is the only case in which one is genuine. An archive whose
+// object key carries no parsable date is not one this logger wrote.
+func (l *Logger) checkUnsealedArchiveAllowed(objectKey string) error {
+	if l.sealer == nil {
+		return nil
+	}
+	cutover, known := l.sealer.SealedArchivesFrom()
+	if !known {
+		return nil
+	}
+	archiveDay, err := archiveDayFromKey(objectKey)
+	if err != nil {
+		return fmt.Errorf("%w: %q: %v", ErrUnsealedArchive, objectKey, err)
+	}
+	if !archiveDay.Before(cutover) {
+		return fmt.Errorf("%w: %q is dated %s, cutover %s",
+			ErrUnsealedArchive, objectKey,
+			archiveDay.Format(archiveDayLayout), cutover.Format(archiveDayLayout),
+		)
+	}
+	return nil
+}
+
+// archiveDayFromKey reads the YYYY/MM/DD path components an archive's object key
+// carries, as flush writes them.
+func archiveDayFromKey(objectKey string) (time.Time, error) {
+	rest, found := strings.CutPrefix(objectKey, auditKeyPrefix)
+	if !found {
+		return time.Time{}, fmt.Errorf("object key lacks the %q prefix", auditKeyPrefix)
+	}
+	components := strings.Split(rest, "/")
+	if len(components) < 4 {
+		return time.Time{}, errors.New("object key carries no YYYY/MM/DD date path")
+	}
+	day, err := time.Parse(archiveDayLayout, strings.Join(components[:3], "-"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("object key date path is not a date: %w", err)
+	}
+	return day.UTC(), nil
 }
 
 func decodeBatch(compressed []byte) ([]model.AuditEvent, error) {

@@ -632,8 +632,10 @@ func TestAuthenticationRoutesRateLimitedOnBothListeners(t *testing.T) {
 func TestNonAuthenticationRoutesRateLimitedOnAdminListener(t *testing.T) {
 	t.Parallel()
 
+	// The admin listener has its own budget, higher than the workload one so that a
+	// single operator client can drive an import or export without being throttled.
 	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
-		cfg.Server.RateLimitPerMin = 3
+		cfg.Server.AdminRateLimitPerMin = 3
 	})
 	client := harness.adminServer.Client()
 
@@ -924,4 +926,22 @@ func TestHTTPAdminCRUDAndAllowAdminOnWorkload(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode, "POST revoke-tokens")
 	resp, _ = doJSONRequest(t, client, http.MethodDelete, harness.adminServer.URL+"/v1/admin/identities/temp-id", testBootstrapToken, nil)
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode, "DELETE identity")
+}
+
+func TestAdminListenerBudgetIsIndependentOfTheWorkloadBudget(t *testing.T) {
+	t.Parallel()
+
+	// A tight workload budget must not throttle batch admin work, which a single
+	// operator address drives at a much higher request rate.
+	harness := newTestHarness(t, nil, "", nil, func(cfg *config.Config) {
+		cfg.Server.RateLimitPerMin = 2
+		cfg.Server.AdminRateLimitPerMin = 50
+	})
+	client := harness.adminServer.Client()
+
+	for attempt := 1; attempt <= 12; attempt++ {
+		response, _ := doJSONRequest(t, client, http.MethodGet, harness.adminServer.URL+"/v1/admin/status", testBootstrapToken, nil)
+		require.NotEqual(t, http.StatusTooManyRequests, response.StatusCode,
+			"admin request %d was throttled by the workload budget", attempt)
+	}
 }
