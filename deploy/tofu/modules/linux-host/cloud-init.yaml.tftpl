@@ -150,7 +150,7 @@ write_files:
       set -eu
       version="${boveda_version}"
       arch=$(dpkg --print-architecture)
-      asset="boveda_$version_linux_$arch.tar.gz"
+      asset="boveda_$${version}_linux_$${arch}.tar.gz"
       base="https://github.com/cafecito-games/boveda/releases/download/v$version"
       work=$(mktemp -d)
       trap 'rm -rf "$work"' EXIT
@@ -197,7 +197,7 @@ write_files:
       set -eu
       version="${observe_scout_version}"
       arch=$(dpkg --print-architecture)
-      asset="observe-scout_$version_linux_$arch.deb"
+      asset="observe-scout_$${version}_linux_$${arch}.deb"
       base="https://github.com/cafecito-games/observe/releases/download/v$version"
       work=$(mktemp -d)
       trap 'rm -rf "$work"' EXIT
