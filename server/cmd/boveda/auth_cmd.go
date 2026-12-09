@@ -24,6 +24,12 @@ func (app *cliApp) newAuthCommand() *cobra.Command {
 	authCmd := &cobra.Command{
 		Use:   "auth",
 		Short: "Authenticate, inspect caller identity, revoke tokens, and manage named profiles",
+		Long: "Authenticate against Boveda, inspect caller identity, revoke tokens, and manage named profiles.\n\n" +
+			"Universal Auth logins performed implicitly by CLI commands cache the minted session token\n" +
+			"per profile, server URL, and credential fingerprint in token-cache.json alongside profiles.json\n" +
+			"(mode 0600) until near expiry, and re-authenticate automatically if the server returns HTTP 401.\n" +
+			"Explicit --token / BOVEDA_TOKEN and --token-file / BOVEDA_TOKEN_FILE credentials bypass the cache.\n" +
+			"Use `boveda auth revoke` to revoke the active session token and clear its cached entry.",
 	}
 
 	authCmd.AddCommand(
@@ -254,13 +260,17 @@ func (app *cliApp) newAuthRevokeCommand() *cobra.Command {
 		Short: "Revoke the active bearer session token",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			apiClient, _, err := app.buildClient(true)
+			apiClient, connection, err := app.buildClient(true)
 			if err != nil {
 				return err
 			}
 			if err := apiClient.RevokeToken(cmd.Context()); err != nil {
+				if client.IsUnauthorized(err) {
+					app.clearCachedTokenForConnection(connection)
+				}
 				return apiError(err)
 			}
+			app.clearCachedTokenForConnection(connection)
 			if app.jsonOutput {
 				return app.writeJSON(cmd, map[string]any{"revoked": true})
 			}
@@ -377,7 +387,8 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 				return runtimeError(err)
 			}
 
-			entry := store.Profiles[name]
+			previousEntry := store.Profiles[name]
+			entry := previousEntry
 			entry.Name = name
 			if cmd.Flags().Changed("url") {
 				entry.URL = strings.TrimSpace(profileURL)
@@ -408,6 +419,9 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 
 			if err := saveProfileStore(store); err != nil {
 				return runtimeError(err)
+			}
+			if previousEntry != entry {
+				app.clearCachedTokensForProfile(name)
 			}
 
 			sanitized := entry.sanitized(store.DefaultProfile == name)
@@ -486,6 +500,7 @@ func (app *cliApp) newAuthProfileRemoveCommand() *cobra.Command {
 			if err := saveProfileStore(store); err != nil {
 				return runtimeError(err)
 			}
+			app.clearCachedTokensForProfile(name)
 			if app.jsonOutput {
 				return app.writeJSON(cmd, map[string]any{"removed": name})
 			}

@@ -171,13 +171,58 @@ func (app *cliApp) execute(ctx context.Context, args []string) int {
 	var coded *cliError
 	if errors.As(err, &coded) {
 		if !coded.silent && coded.Error() != "" {
-			_, _ = fmt.Fprintln(app.stderr, coded.Error())
+			app.writeError(coded, coded.exitCode)
 		}
 		return coded.exitCode
 	}
 
-	_, _ = fmt.Fprintln(app.stderr, err.Error())
+	app.writeError(err, exitCodeUsage)
 	return exitCodeUsage
+}
+
+type cliJSONError struct {
+	Error     string `json:"error"`
+	Code      string `json:"code,omitempty"`
+	Status    int    `json:"status,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	ExitCode  int    `json:"exit_code"`
+}
+
+func buildCLIJSONError(err error, exitCode int) cliJSONError {
+	payload := cliJSONError{
+		Error:    err.Error(),
+		ExitCode: exitCode,
+	}
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		payload.Code = apiErr.Code
+		payload.Status = apiErr.StatusCode
+		payload.RequestID = apiErr.RequestID
+	}
+	if payload.Code == "" {
+		switch exitCode {
+		case exitCodeUsage:
+			payload.Code = "usage_error"
+		case exitCodeAuth:
+			payload.Code = "unauthorized"
+		case exitCodeNotFound:
+			payload.Code = "not_found"
+		default:
+			payload.Code = "failure"
+		}
+	}
+	return payload
+}
+
+func (app *cliApp) writeError(err error, exitCode int) {
+	if app.jsonOutput {
+		encoder := json.NewEncoder(app.stderr)
+		encoder.SetEscapeHTML(false)
+		if encodeErr := encoder.Encode(buildCLIJSONError(err, exitCode)); encodeErr == nil {
+			return
+		}
+	}
+	_, _ = fmt.Fprintln(app.stderr, err.Error())
 }
 
 func (app *cliApp) newRootCommand() *cobra.Command {
@@ -188,7 +233,11 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 			"Authenticate via flags (--url, --token, --token-file), environment variables\n" +
 			"(BOVEDA_URL, BOVEDA_TOKEN, BOVEDA_TOKEN_FILE, BOVEDA_CLIENT_ID/BOVEDA_CLIENT_SECRET,\n" +
 			"BOVEDA_IDENTITY_ID), or saved profiles (--profile / BOVEDA_PROFILE).\n\n" +
-			"All command output is written strictly to stdout; diagnostics and errors go to stderr.\n" +
+			"Universal Auth sessions are cached per profile and credential context in\n" +
+			"token-cache.json alongside profiles.json (0600) and refreshed automatically\n" +
+			"before expiry or on HTTP 401.\n\n" +
+			"All command output is written strictly to stdout; diagnostics and errors go to stderr\n" +
+			"(structured JSON on stderr when --json is enabled).\n" +
 			"Run `boveda describe --json` for the complete machine-readable CLI schema.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -210,7 +259,7 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 	flags.StringVar(&app.token, "token", "", "Bearer session token (env: BOVEDA_TOKEN)")
 	flags.StringVar(&app.tokenFile, "token-file", "", "Path to rotating token file written by boveda agent (env: BOVEDA_TOKEN_FILE)")
 	flags.StringVar(&app.profile, "profile", "", "Named auth profile (env: BOVEDA_PROFILE)")
-	flags.BoolVar(&app.jsonOutput, "json", false, "Emit deterministic machine-readable JSON on stdout")
+	flags.BoolVar(&app.jsonOutput, "json", false, "Emit deterministic machine-readable JSON on stdout (and JSON errors on stderr)")
 	flags.StringVar(&app.logLevel, "log-level", app.logLevel, "Structured log level on stderr (debug, info, warn, error)")
 	flags.StringVar(&app.logFormat, "log-format", app.logFormat, "Structured log format on stderr (text, json)")
 
@@ -278,15 +327,16 @@ func parseLogLevel(raw string) (slog.Level, error) {
 }
 
 type resolvedConnection struct {
-	baseURL      string
-	token        string
-	tokenFile    string
-	clientID     string
-	clientSecret string
-	identityID   string
-	audience     string
-	oidcJWT      string
-	profileName  string
+	baseURL           string
+	token             string
+	tokenFile         string
+	clientID          string
+	clientSecret      string
+	identityID        string
+	audience          string
+	oidcJWT           string
+	profileName       string
+	credentialProfile string
 }
 
 type profileSelection struct {
@@ -393,6 +443,7 @@ func (app *cliApp) resolveConnection() (resolvedConnection, error) {
 			case strings.TrimSpace(activeProfile.ClientID) != "" && strings.TrimSpace(activeProfile.ClientSecret) != "":
 				connection.clientID = strings.TrimSpace(activeProfile.ClientID)
 				connection.clientSecret = strings.TrimSpace(activeProfile.ClientSecret)
+				connection.credentialProfile = profileName
 			case strings.TrimSpace(activeProfile.IdentityID) != "":
 				connection.identityID = strings.TrimSpace(activeProfile.IdentityID)
 				connection.audience = strings.TrimSpace(activeProfile.Audience)
@@ -424,7 +475,7 @@ func (app *cliApp) buildClient(requireAuth bool) (*client.Client, resolvedConnec
 		options = append(options, client.WithTokenFile(connection.tokenFile))
 		hasAuth = true
 	case connection.clientID != "" && connection.clientSecret != "":
-		options = append(options, client.WithUniversalAuth(connection.clientID, connection.clientSecret))
+		options = append(options, client.WithAuthenticator(app.newCachedUniversalAuthenticator(connection)))
 		hasAuth = true
 	case connection.identityID != "":
 		if connection.oidcJWT != "" {
