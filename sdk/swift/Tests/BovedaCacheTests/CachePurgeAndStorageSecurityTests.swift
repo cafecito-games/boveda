@@ -65,6 +65,7 @@ struct CachePurgeAndStorageSecurityTests {
         #expect(try await cache.environmentCount() == 4)
         #expect(try await cache.folderCount() == 4)
         #expect(try await cache.secretCount() == 2)
+        #expect(try await cache.scopeStateCount() == 4)
 
         try await cache.purgeAll()
 
@@ -73,6 +74,7 @@ struct CachePurgeAndStorageSecurityTests {
         #expect(try await cache.environmentCount() == 0)
         #expect(try await cache.folderCount() == 0)
         #expect(try await cache.secretCount() == 0)
+        #expect(try await cache.scopeStateCount() == 0)
     }
 
     @Test("purge(profileID:) empties all cached records for invalidated or removed profile")
@@ -91,11 +93,13 @@ struct CachePurgeAndStorageSecurityTests {
         #expect(try await cache.environmentCount(profileID: invalidatedProfile) == 0)
         #expect(try await cache.folderCount(profileID: invalidatedProfile) == 0)
         #expect(try await cache.secretCount(profileID: invalidatedProfile) == 0)
+        #expect(try await cache.scopeStateCount(profileID: invalidatedProfile) == 0)
 
         #expect(try await cache.projectCount(profileID: survivingProfile) == 1)
         #expect(try await cache.environmentCount(profileID: survivingProfile) == 2)
         #expect(try await cache.folderCount(profileID: survivingProfile) == 2)
         #expect(try await cache.secretCount(profileID: survivingProfile) == 1)
+        #expect(try await cache.scopeStateCount(profileID: survivingProfile) == 2)
 
         try await cache.purge(profileID: survivingProfile)
         #expect(try await cache.totalCachedRecordCount() == 0)

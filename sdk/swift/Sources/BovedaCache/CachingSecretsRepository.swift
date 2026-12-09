@@ -68,8 +68,7 @@ public final class CachingSecretsRepository: SecretsRepository, Sendable {
             return try await fetchSecretsWithValues(in: scope)
         }
 
-        let cached = try await cache.cachedSecrets(in: scope)
-        if !cached.isEmpty {
+        if let cached = try await cache.cachedSecretSnapshot(in: scope) {
             await scheduleRevalidation(in: scope)
             return cached.map { SecretRecord(metadata: $0, value: nil, encoding: nil) }
         }
@@ -81,11 +80,12 @@ public final class CachingSecretsRepository: SecretsRepository, Sendable {
     }
 
     /// Forces an inline remote refresh of secret metadata for the given scope and updates the cache.
-    public func revalidateSecrets(
+    public func refreshSecrets(
         project: String,
         environment: String,
         path: SecretPath = .root,
-        recursive: Bool = false
+        recursive: Bool = false,
+        includeValues: Bool = false
     ) async throws -> [SecretRecord] {
         guard await isOnline() else {
             throw BovedaError.networkUnavailable
@@ -97,7 +97,26 @@ public final class CachingSecretsRepository: SecretsRepository, Sendable {
             path: path,
             recursive: recursive
         )
+        if includeValues {
+            return try await fetchSecretsWithValues(in: scope)
+        }
         return try await fetchAndCacheMetadata(in: scope)
+    }
+
+    /// Compatibility alias for callers that used the concrete cache API.
+    public func revalidateSecrets(
+        project: String,
+        environment: String,
+        path: SecretPath = .root,
+        recursive: Bool = false
+    ) async throws -> [SecretRecord] {
+        try await refreshSecrets(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive,
+            includeValues: false
+        )
     }
 
     /// Awaits completion of any in-flight background revalidation tasks.

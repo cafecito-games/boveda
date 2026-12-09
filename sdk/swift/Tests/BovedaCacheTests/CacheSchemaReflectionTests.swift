@@ -43,6 +43,7 @@ struct CacheSchemaReflectionTests {
             CachedEnvironment.self,
             CachedFolder.self,
             CachedSecretMetadata.self,
+            CachedScopeState.self,
         ])
 
         let entityNames = Set(schema.entities.map(\.name))
@@ -50,6 +51,7 @@ struct CacheSchemaReflectionTests {
         #expect(entityNames.contains("CachedEnvironment"))
         #expect(entityNames.contains("CachedFolder"))
         #expect(entityNames.contains("CachedSecretMetadata"))
+        #expect(entityNames.contains("CachedScopeState"))
 
         for entity in schema.entities {
             #expect(!entity.properties.isEmpty, "Entity \(entity.name) should declare properties.")
@@ -137,7 +139,17 @@ struct CacheSchemaReflectionTests {
             createdAt: now,
             syncedAt: now
         )
-        let metadata = CachedSecretMetadata(
+        return [
+            ("CachedProject", project),
+            ("CachedEnvironment", environment),
+            ("CachedFolder", folder),
+            ("CachedSecretMetadata", Self.makeMetadata(profileID: profileID, date: now)),
+            ("CachedScopeState", Self.makeScopeState(profileID: profileID, date: now)),
+        ]
+    }
+
+    private static func makeMetadata(profileID: UUID, date: Date) -> CachedSecretMetadata {
+        CachedSecretMetadata(
             profileID: profileID,
             projectSlug: "web",
             environmentSlug: "prod",
@@ -146,17 +158,23 @@ struct CacheSchemaReflectionTests {
             version: 1,
             byteLength: 42,
             sha256: "abc123",
-            createdAt: now,
-            updatedAt: now,
+            createdAt: date,
+            updatedAt: date,
             createdBy: "id_1",
             updatedBy: "id_1",
-            syncedAt: now
+            syncedAt: date
         )
-        return [
-            ("CachedProject", project),
-            ("CachedEnvironment", environment),
-            ("CachedFolder", folder),
-            ("CachedSecretMetadata", metadata),
-        ]
+    }
+
+    private static func makeScopeState(profileID: UUID, date: Date) -> CachedScopeState {
+        CachedScopeState(
+            profileID: profileID,
+            projectSlug: "web",
+            environmentSlug: "prod",
+            path: "/db",
+            recursive: false,
+            contentKind: "metadata",
+            syncedAt: date
+        )
     }
 }

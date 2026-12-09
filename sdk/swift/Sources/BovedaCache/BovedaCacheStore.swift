@@ -41,6 +41,7 @@ public actor BovedaCacheStore: CachePurging {
         CachedEnvironment.self,
         CachedFolder.self,
         CachedSecretMetadata.self,
+        CachedScopeState.self,
     ])
 
     /// Default filename for the on-disk SQLite metadata store.
@@ -162,6 +163,9 @@ public actor BovedaCacheStore: CachePurging {
     // MARK: - CachePurging
 
     public func purgeAll() async throws {
+        for item in try modelContext.fetch(FetchDescriptor<CachedScopeState>()) {
+            modelContext.delete(item)
+        }
         for item in try modelContext.fetch(FetchDescriptor<CachedSecretMetadata>()) {
             modelContext.delete(item)
         }
@@ -179,6 +183,13 @@ public actor BovedaCacheStore: CachePurging {
 
     public func purge(profileID: UUID) async throws {
         let targetID = profileID
+
+        let scopeStateDescriptor = FetchDescriptor<CachedScopeState>(
+            predicate: #Predicate { $0.profileID == targetID }
+        )
+        for item in try modelContext.fetch(scopeStateDescriptor) {
+            modelContext.delete(item)
+        }
 
         let secretDescriptor = FetchDescriptor<CachedSecretMetadata>(
             predicate: #Predicate { $0.profileID == targetID }
@@ -218,6 +229,7 @@ public actor BovedaCacheStore: CachePurging {
             + environmentCount(profileID: profileID)
             + folderCount(profileID: profileID)
             + secretCount(profileID: profileID)
+            + scopeStateCount(profileID: profileID)
     }
 
     public func projectCount(profileID: UUID? = nil) throws -> Int {
@@ -254,6 +266,15 @@ public actor BovedaCacheStore: CachePurging {
             )
         }
         return try modelContext.fetchCount(FetchDescriptor<CachedSecretMetadata>())
+    }
+
+    public func scopeStateCount(profileID: UUID? = nil) throws -> Int {
+        if let targetID = profileID {
+            return try modelContext.fetchCount(
+                FetchDescriptor<CachedScopeState>(predicate: #Predicate { $0.profileID == targetID })
+            )
+        }
+        return try modelContext.fetchCount(FetchDescriptor<CachedScopeState>())
     }
 
     // MARK: - Path Matching Helpers

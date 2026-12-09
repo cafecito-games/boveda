@@ -13,6 +13,15 @@ public protocol SecretsRepository: Sendable {
         includeValues: Bool
     ) async throws -> [SecretRecord]
 
+    /// Fetches the authoritative secret list, bypassing any cache-first read path.
+    func refreshSecrets(
+        project: String,
+        environment: String,
+        path: SecretPath,
+        recursive: Bool,
+        includeValues: Bool
+    ) async throws -> [SecretRecord]
+
     func getSecret(
         project: String,
         environment: String,
@@ -52,6 +61,22 @@ public protocol SecretsRepository: Sendable {
 }
 
 public extension SecretsRepository {
+    func refreshSecrets(
+        project: String,
+        environment: String,
+        path: SecretPath = .root,
+        recursive: Bool = false,
+        includeValues: Bool = false
+    ) async throws -> [SecretRecord] {
+        try await listSecrets(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive,
+            includeValues: includeValues
+        )
+    }
+
     func listSecrets(
         project: String,
         environment: String,
@@ -124,6 +149,14 @@ public protocol FoldersRepository: Sendable {
         recursive: Bool
     ) async throws -> [Folder]
 
+    /// Fetches the authoritative folder list, bypassing any cache-first read path.
+    func refreshFolders(
+        project: String,
+        environment: String,
+        path: SecretPath,
+        recursive: Bool
+    ) async throws -> [Folder]
+
     func createFolder(
         project: String,
         environment: String,
@@ -139,6 +172,20 @@ public protocol FoldersRepository: Sendable {
 }
 
 public extension FoldersRepository {
+    func refreshFolders(
+        project: String,
+        environment: String,
+        path: SecretPath = .root,
+        recursive: Bool = false
+    ) async throws -> [Folder] {
+        try await listFolders(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive
+        )
+    }
+
     func listFolders(
         project: String,
         environment: String,

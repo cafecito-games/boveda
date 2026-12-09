@@ -37,6 +37,13 @@ internal final class MockClientTransport: ClientTransport, Sendable {
 
 @Suite("Transport, Middleware, Conflict, and Policy Denial Tests")
 struct MiddlewareAndTransportTests {
+    @Test("Cancellation maps to a typed domain error")
+    func cancellationMapsToTypedError() {
+        #expect(BovedaErrorMapper.mapThrownError(CancellationError()) == .cancelled)
+        #expect(BovedaErrorMapper.mapThrownError(URLError(.cancelled)) == .cancelled)
+        #expect(BovedaErrorMapper.mapThrownError(URLError(.timedOut)) != .cancelled)
+    }
+
     @Test("RetryMiddleware retries idempotent GET on 429 and 5xx with backoff and succeeds")
     func retriesIdempotentGetOnTransientStatus() async throws {
         let attemptsLock = OSAllocatedUnfairLock(initialState: 0)

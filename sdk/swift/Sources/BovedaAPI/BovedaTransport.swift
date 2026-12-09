@@ -173,6 +173,9 @@ public final class BovedaTransport: ClientTransport, Sendable {
 
     private static func safeErrorCode(for error: any Error) -> String {
         if let urlError = error as? URLError {
+            if urlError.code == .cancelled {
+                return "cancelled"
+            }
             return "url_error_\(urlError.code.rawValue)"
         }
         if error is CancellationError {

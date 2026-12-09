@@ -92,6 +92,8 @@ public enum BovedaErrorMapper {
         }
         if let urlError = error as? URLError {
             switch urlError.code {
+            case .cancelled:
+                return .cancelled
             case .notConnectedToInternet,
                 .dataNotAllowed,
                 .internationalRoamingOff,
@@ -102,7 +104,7 @@ public enum BovedaErrorMapper {
             }
         }
         if error is CancellationError {
-            return .transport(message: "Request was cancelled.")
+            return .cancelled
         }
         return .transport(message: error.localizedDescription)
     }
