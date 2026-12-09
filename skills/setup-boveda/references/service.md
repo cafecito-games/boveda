@@ -274,6 +274,41 @@ To reload after editing: `launchctl bootout gui/$(id -u)/games.cafecito.boveda`,
 again. A **LaunchAgent runs only while the user is logged in**; for an unattended Mac server across
 reboots, install a LaunchDaemon under `/Library/LaunchDaemons` (`root:wheel`, mode `0644`).
 
+### Optional: `boveda agent` LaunchDaemon (`/Library/LaunchDaemons`)
+
+Do **not** run `boveda agent` as a user `~/Library/LaunchAgents` plist — a LaunchAgent runs as the
+operator's own UID, so `client_secret_file` remains readable by every process the operator runs and
+provides zero credential isolation.
+
+Instead, install the shipped system LaunchDaemon
+[`server/configs/launchd/games.cafecito.boveda-agent.plist`][launchd-agent] into
+`/Library/LaunchDaemons/` (`root:wheel`, mode `0644`) with a strictly `root:wheel`-owned binary at
+`/usr/local/bin/boveda` (never point a root LaunchDaemon at user-writable `/opt/homebrew/bin/boveda`):
+
+```sh
+sudo dseditgroup -o create boveda-readers
+sudo dseditgroup -o edit -a "$USER" -t user boveda-readers
+
+BOVEDA_REAL=$(readlink -f "$(command -v boveda)")
+sudo install -m 0755 -o root -g wheel "$BOVEDA_REAL" /usr/local/bin/boveda
+
+sudo install -d -o root -g wheel -m 0700 /etc/boveda
+# Place 0400 root:wheel app.client-id, app.client-secret, and agent-app.yaml (sink_path: /var/run/boveda/app-token)
+
+sudo install -m 0644 -o root -g wheel \
+  server/configs/launchd/games.cafecito.boveda-agent.plist \
+  /Library/LaunchDaemons/games.cafecito.boveda-agent.plist
+plutil -lint /Library/LaunchDaemons/games.cafecito.boveda-agent.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/games.cafecito.boveda-agent.plist
+tail -n 30 /var/log/boveda-agent.log
+```
+
+Because macOS has no `tmpfs`, `/var/run/boveda/app-token` lives on persistent APFS disk unless
+mounted on a RAM disk created with `hdiutil attach -nomount ram://<blocks>`; `boveda agent` logs
+the sink's backing filesystem at startup so you can confirm which mode you are running in. See
+[`server/configs/launchd/README.md`][launchd-readme] for complete setup, RAM disk wrapper, and
+upgrade-drift steps.
+
 ## Docker / `docker compose`
 
 Prefer the repository's [`docker-compose.yaml`][compose] + [`server/configs/container.yaml`][container]
@@ -335,5 +370,7 @@ Because the image is distroless, probe readiness externally from the host or orc
 [agent-service]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda-agent@.service
 [agent-linuxbrew-dropin]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/boveda-agent@.service.d/linuxbrew.conf
 [systemd-readme]: https://github.com/cafecito-games/boveda/blob/main/server/configs/systemd/README.md
+[launchd-agent]: https://github.com/cafecito-games/boveda/blob/main/server/configs/launchd/games.cafecito.boveda-agent.plist
+[launchd-readme]: https://github.com/cafecito-games/boveda/blob/main/server/configs/launchd/README.md
 [compose]: https://github.com/cafecito-games/boveda/blob/main/docker-compose.yaml
 [container]: https://github.com/cafecito-games/boveda/blob/main/server/configs/container.yaml

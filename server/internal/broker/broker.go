@@ -73,6 +73,15 @@ func WithTelemetry(tel *telemetry.Telemetry) Option {
 	}
 }
 
+// WithSinkInspector overrides the function used to inspect the sink's backing filesystem.
+func WithSinkInspector(inspector func(string) (SinkFilesystemInfo, error)) Option {
+	return func(broker *Broker) {
+		if inspector != nil {
+			broker.sinkInspector = inspector
+		}
+	}
+}
+
 // Broker implements the local rotating token-broker daemon for `boveda agent`.
 type Broker struct {
 	config             config.AgentConfig
@@ -81,6 +90,7 @@ type Broker struct {
 	client             *client.Client
 	httpClient         *http.Client
 	clock              func() time.Time
+	sinkInspector      func(string) (SinkFilesystemInfo, error)
 	minRefreshInterval time.Duration
 	removeSinkOnExit   bool
 }
@@ -150,6 +160,8 @@ func (b *Broker) RunOnce(ctx context.Context) (client.TokenResponse, error) {
 // It returns nil after graceful shutdown when ctx is canceled.
 func (b *Broker) Run(ctx context.Context) error {
 	defer b.cleanupOnExit()
+
+	b.LogSinkFilesystem(ctx)
 
 	var current client.TokenResponse
 	hasToken := false

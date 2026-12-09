@@ -1,10 +1,15 @@
 # Boveda local token-broker daemon (`boveda agent`) configuration.
-# Copy to /etc/boveda/agent-<profile>.yaml (mode 0440, owner: boveda-agent).
+# - Linux (systemd): copy to /etc/boveda/agent-<profile>.yaml (mode 0440, owner root:boveda-agent)
+#   and run server/configs/systemd/boveda-agent@.service.
+# - macOS (launchd): copy to /etc/boveda/agent-<profile>.yaml (mode 0400, owner root:wheel)
+#   and install server/configs/launchd/games.cafecito.boveda-agent.plist under
+#   /Library/LaunchDaemons/ (NOT ~/Library/LaunchAgents).
 # All unknown keys are rejected fail-closed at startup.
 #
 # The broker holds long-lived Universal Auth credentials under a dedicated
-# service user and writes a continuously renewed, short-lived bearer token
-# atomically to a tmpfs sink file readable by the consumer group.
+# service user (Linux) or root LaunchDaemon (macOS) and writes a continuously
+# renewed, short-lived bearer token atomically to a local sink file readable by
+# the consumer group.
 
 # Boveda server URL.
 # - Use the private Tailscale Admin/Workload URL for `private_only` identities
@@ -13,15 +18,23 @@
 #   (e.g. `https://boveda.uzir.net` for read-only agent hosts).
 url: "https://boveda.uzir.net"
 
-# Universal Auth credentials stored as mode 0400 files owned by the agent user.
+# Universal Auth credentials stored as mode 0400 files inaccessible to consumers:
+# - Linux: owner boveda-agent:boveda-agent under /etc/boveda/
+# - macOS: owner root:wheel inside 0700 /etc/boveda/
 # Inline `client_id` / `client_secret` keys exist for tests but should not be
 # used in production configs.
 client_id_file: "/etc/boveda/uzirctl.client-id"
 client_secret_file: "/etc/boveda/uzirctl.client-secret"
 
-# Tmpfs token sink path. Written atomically via temp file + rename.
-# Consumers export BOVEDA_TOKEN_FILE=/run/boveda/uzirctl-token instead of
-# copying token bytes into their shell environment.
+# Token sink path. Written atomically via temp file + rename.
+# Startup inspects and logs the backing filesystem (tmpfs/ramfs vs persistent disk):
+# - Linux: point at a tmpfs mount such as /run/boveda/uzirctl-token (systemd
+#   RuntimeDirectory=boveda). Startup warns if sink_path is outside tmpfs/ramfs.
+# - macOS: macOS has no tmpfs; /var/run/boveda/uzirctl-token lives on persistent
+#   disk unless mounted on a RAM disk created with `hdiutil attach -nomount
+#   ram://<blocks>` (see server/configs/launchd/README.md).
+# Consumers export BOVEDA_TOKEN_FILE=/run/boveda/uzirctl-token (or
+# /var/run/boveda/uzirctl-token on macOS) instead of holding the client secret.
 sink_path: "/run/boveda/uzirctl-token"
 
 # File mode for the token sink (octal). 0640 allows the reader group (e.g.
