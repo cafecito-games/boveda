@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -722,6 +723,46 @@ func TestRekeyRefusesToRetireKeysWhileAnObjectItDoesNotKnowRemains(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, 0, resumed.keyring.RetiredGenerationCount())
 	require.NoError(t, resumed.Close(ctx))
+
+	assertRecordsReadable(t, store, kekHex, records, true)
+}
+
+func TestRekeyRewrapsARevocationsObjectThatHydratesEmpty(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := storage.NewMemoryStore("rewrap-empty-revocations")
+	kekHex := testKEKHex(t)
+	issuedAt := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+
+	clockNow := issuedAt
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+	vaultEngine.now = func() time.Time { return clockNow }
+	records := seedRecords(t, vaultEngine, admin)
+
+	// Revoke a token so the revocations object exists, then let it expire. Hydration
+	// drops expired entries, so the object stays in the store while the in-memory map
+	// is empty.
+	require.NoError(t, vaultEngine.persistRevocationsLocked(ctx, map[string]int64{
+		"expired-token-id": issuedAt.Add(time.Minute).Unix(),
+	}))
+	require.NoError(t, vaultEngine.Close(ctx))
+
+	reopened, reopenedAdmin := openTestVault(t, store, kekHex, nil)
+	reopened.now = func() time.Time { return issuedAt.Add(24 * time.Hour) }
+	require.Empty(t, reopened.revocations, "the expired entry must have been dropped")
+
+	_, err := store.Get(ctx, model.RevocationsObjectKey)
+	require.NoError(t, err, "the object itself must still be in the store")
+
+	// Skipping it would leave it under the superseded key, so the rewrap could never
+	// complete and the operation would never become resumable.
+	_, err = reopened.Rekey(ctx, reopenedAdmin, model.RekeyRequest{
+		NewKEK: kekHex, NewKEKID: "kek-rotated", RewrapAll: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, reopened.keyring.RetiredGenerationCount())
+	require.NoError(t, reopened.Close(ctx))
 
 	assertRecordsReadable(t, store, kekHex, records, true)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/cafecito-games/boveda/server/internal/config"
 	"github.com/cafecito-games/boveda/server/internal/crypto"
 	"github.com/cafecito-games/boveda/server/internal/model"
+	"github.com/cafecito-games/boveda/server/internal/storage"
 )
 
 // ErrRewrapIncomplete reports that a rekey persisted its new key material but could not
@@ -280,12 +281,30 @@ func (v *Vault) rewrapAllObjectsLocked(ctx context.Context) error {
 		}
 	}
 
-	if len(v.revocations) > 0 {
+	// The revocations object is rewritten whenever it exists, not only when it holds
+	// entries. Hydration drops expired tokens, so the in-memory map can be empty while
+	// the object is still in the store under a superseded key: skipping it would leave
+	// that key needed forever and make the rewrap unresumable.
+	revocationsStored, err := v.objectExistsLocked(ctx, model.RevocationsObjectKey)
+	if err != nil {
+		return fmt.Errorf("%w: rewrap revocations: %v", ErrRewrapIncomplete, err)
+	}
+	if len(v.revocations) > 0 || revocationsStored {
 		if err := v.persistRevocationsLocked(ctx, v.revocations); err != nil {
 			return fmt.Errorf("%w: rewrap revocations: %v", ErrRewrapIncomplete, err)
 		}
 	}
 	return nil
+}
+
+func (v *Vault) objectExistsLocked(ctx context.Context, objectKey string) (bool, error) {
+	if _, err := v.store.Get(ctx, objectKey); err != nil {
+		if errors.Is(err, storage.ErrObjectNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read %q: %w", objectKey, err)
+	}
+	return true, nil
 }
 
 func (v *Vault) countRewrappableObjectsLocked() int {
