@@ -56,8 +56,8 @@ struct AdminIdentitiesViewModelTests {
             appContext: fixture.appContext
         )
 
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.mintClientSecret(
                 identityID: "boveda-ios-iphone",
                 description: "Deploy runner"
@@ -96,8 +96,8 @@ struct AdminIdentitiesViewModelTests {
         )
 
         // Biometric gate blocks token revocation.
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.revokeIdentityTokens(id: "boveda-ios-iphone")
         }
         let unrevoked = try await fixture.fakeEnvironment.identities.getIdentity(id: "boveda-ios-iphone")
@@ -117,8 +117,8 @@ struct AdminIdentitiesViewModelTests {
         #expect(revokedSecret?.revokedAt != nil)
 
         // Delete identity behind biometric gate.
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.deleteIdentity(id: "ci-github-actions")
         }
         let stillExists = try await fixture.fakeEnvironment.identities.listIdentities()

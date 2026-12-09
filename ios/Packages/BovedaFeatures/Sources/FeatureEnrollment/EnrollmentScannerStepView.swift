@@ -16,6 +16,27 @@ struct EnrollmentScannerStepView: View {
             instructions
             EnrollmentFeedbackBanners(viewModel: viewModel)
                 .padding(.horizontal, BovedaSpacing.screenHorizontal)
+            if viewModel.hasBlockedScan {
+                Button {
+                    viewModel.retryScanning()
+                } label: {
+                    Text("Scan Again")
+                        .font(BovedaTypography.subheadlineStrong)
+                        .foregroundStyle(BovedaColors.accent)
+                        .padding(.horizontal, BovedaSpacing.large)
+                        .frame(minHeight: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: BovedaRadius.medium, style: .continuous)
+                                .fill(BovedaColors.surfaceElevated)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: BovedaRadius.medium, style: .continuous)
+                                .strokeBorder(BovedaColors.hairlineStrong, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("enroll-scan-retry-button")
+            }
             Spacer(minLength: 0)
             bearerWarningBanner
         }
@@ -65,6 +86,7 @@ struct EnrollmentScannerStepView: View {
         ZStack {
             QRCodeScannerView(
                 isTorchEnabled: isTorchEnabled,
+                isPaused: viewModel.isVerifying,
                 onCodeScanned: { @MainActor payload in
                     Task {
                         await viewModel.handleScannedCode(payload)

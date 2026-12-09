@@ -75,7 +75,9 @@ public final class RemoteBovedaClient: Sendable {
 
     internal func perform<T>(_ operation: () async throws -> T) async throws -> T {
         do {
-            return try await operation()
+            return try await ResponseHeaderContext.$current.withValue(ResponseHeaderContext.Box()) {
+                try await operation()
+            }
         } catch {
             throw BovedaErrorMapper.mapThrownError(error)
         }

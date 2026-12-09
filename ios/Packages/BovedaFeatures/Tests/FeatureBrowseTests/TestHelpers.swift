@@ -221,7 +221,7 @@ enum FeatureBrowseTestFactory {
         environment: BovedaFakeEnvironment = BovedaFakeEnvironment.seeded(),
         secretsOverride: (any SecretsRepository)? = nil,
         enrollmentService: any EnrollmentServicing = FakeEnrollmentService(),
-        onCredentialInvalidated: @escaping @Sendable () async -> Void = {}
+        onCredentialInvalidated: @escaping @Sendable (CredentialInvalidationReason) async -> Void = { _ in }
     ) -> BovedaDependencies {
         BovedaDependencies(
             secrets: secretsOverride ?? environment.secrets,

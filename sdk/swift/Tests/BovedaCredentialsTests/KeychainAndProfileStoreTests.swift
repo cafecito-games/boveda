@@ -165,12 +165,12 @@ struct KeychainAndProfileStoreTests {
         let profileID = UUID()
 
         client.forcedCopyStatus = errSecAuthFailed
-        await #expect(throws: BovedaError.credentialInvalidated) {
+        await #expect(throws: BovedaError.credentialInvalidated(reason: .biometricInvalidated)) {
             _ = try await store.loadClientSecret(forProfileID: profileID)
         }
 
         client.forcedCopyStatus = errSecUserCanceled
-        await #expect(throws: BovedaError.unauthorized) {
+        await #expect(throws: BovedaError.unauthorized(detail: "Biometric authentication was cancelled.")) {
             _ = try await store.loadClientSecret(forProfileID: profileID)
         }
 

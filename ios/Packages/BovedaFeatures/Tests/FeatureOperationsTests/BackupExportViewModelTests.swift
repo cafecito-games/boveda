@@ -13,14 +13,14 @@ struct BackupExportViewModelTests {
     @Test("Backup export requires biometric authentication before calling repository")
     func backupExportRequiresBiometrics() async {
         let fixture = OperationsTestFixture()
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
 
         let viewModel = BackupExportViewModel(
             dependencies: fixture.dependencies,
             appContext: fixture.appContext
         )
 
-        await #expect(throws: BovedaError.unauthorized) {
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.exportEncryptedBackup()
         }
 

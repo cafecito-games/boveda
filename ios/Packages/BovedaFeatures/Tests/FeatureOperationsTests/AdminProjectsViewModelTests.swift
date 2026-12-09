@@ -59,8 +59,8 @@ struct AdminProjectsViewModelTests {
         #expect(remainingAfterMismatch.contains(where: { $0.slug == "games" }))
 
         // Failed biometric auth prevents deletion even with exact slug.
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.deleteProject(slug: "games", typedConfirmation: "games")
         }
         let remainingAfterBiometricFailure = try await fixture.fakeEnvironment.projects.listProjects()
@@ -100,8 +100,8 @@ struct AdminProjectsViewModelTests {
         }
 
         // Biometric failure rejected.
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.deleteEnvironment(
                 projectSlug: "platform",
                 environmentSlug: "qa",

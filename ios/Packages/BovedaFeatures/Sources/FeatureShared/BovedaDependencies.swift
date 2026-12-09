@@ -44,7 +44,7 @@ public nonisolated struct BovedaDependencies: Sendable {
     public let profiles: any ServerProfileStoreProtocol
     public let cachePurger: any CachePurging
     public let enrollmentService: any EnrollmentServicing
-    public let onCredentialInvalidated: @Sendable () async -> Void
+    public let onCredentialInvalidated: @Sendable (CredentialInvalidationReason) async -> Void
     public let onProfileChanged: @Sendable (UUID?) async -> Void
 
     public init(
@@ -63,7 +63,7 @@ public nonisolated struct BovedaDependencies: Sendable {
         profiles: any ServerProfileStoreProtocol,
         cachePurger: any CachePurging,
         enrollmentService: any EnrollmentServicing,
-        onCredentialInvalidated: @escaping @Sendable () async -> Void = {},
+        onCredentialInvalidated: @escaping @Sendable (CredentialInvalidationReason) async -> Void = { _ in },
         onProfileChanged: @escaping @Sendable (UUID?) async -> Void = { _ in }
     ) {
         self.secrets = secrets

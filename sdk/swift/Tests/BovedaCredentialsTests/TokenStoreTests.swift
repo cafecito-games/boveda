@@ -24,11 +24,11 @@ private final class MutableClock: @unchecked Sendable {
     }
 }
 
-private actor FlagBox {
-    private(set) var count = 0
+private actor ReasonRecorder {
+    private(set) var reasons: [CredentialInvalidationReason] = []
 
-    func increment() {
-        count += 1
+    func record(_ reason: CredentialInvalidationReason) {
+        reasons.append(reason)
     }
 }
 
@@ -200,20 +200,24 @@ struct TokenStoreTests {
         #expect(await authAPI.renewTokenCount == 1)
         #expect(await authAPI.universalLoginCount == 2)
     }
+}
 
-    @Test("401 on universalLogin transitions to invalidated, purges cache, and stops retrying")
+extension TokenStoreTests {
+    @Test("401 on universalLogin transitions to serverRejected invalidated state with server detail and stops retrying")
     func unauthorizedLoginTransitionsToInvalidated() async throws {
         let profileID = UUID()
+        let detail = "unauthorized: invalid client credentials"
+        let expectedReason = CredentialInvalidationReason.serverRejected(detail: detail)
         let authAPI = FakeAuthAPI()
         await authAPI.setLoginHandler { _, _ in
-            throw BovedaError.unauthorized
+            throw BovedaError.unauthorized(detail: detail)
         }
 
         let credentialStore = InMemoryCredentialStore(
-            initialSecrets: [profileID: ClientSecret("bvd_cs_revoked")]
+            initialSecrets: [profileID: ClientSecret("bvd_cs_expired")]
         )
         let purger = InMemoryCachePurger()
-        let invalidatedFlag = FlagBox()
+        let recorder = ReasonRecorder()
 
         let tokenStore = TokenStore(
             profileID: profileID,
@@ -221,32 +225,38 @@ struct TokenStoreTests {
             authAPI: authAPI,
             credentialStore: credentialStore,
             cachePurger: purger,
-            onInvalidated: { await invalidatedFlag.increment() }
+            onInvalidated: { reason in await recorder.record(reason) }
         )
 
-        await #expect(throws: BovedaError.credentialInvalidated) {
+        await #expect(throws: BovedaError.credentialInvalidated(reason: expectedReason)) {
             _ = try await tokenStore.currentToken()
         }
 
-        #expect(await tokenStore.authState() == .invalidated)
+        #expect(await tokenStore.authState() == .invalidated(expectedReason))
         #expect(await purger.purgedProfileIDs == [profileID])
-        #expect(await invalidatedFlag.count == 1)
+        #expect(await recorder.reasons == [expectedReason])
         #expect(await authAPI.universalLoginCount == 1)
 
-        await #expect(throws: BovedaError.credentialInvalidated) {
+        await #expect(throws: BovedaError.credentialInvalidated(reason: expectedReason)) {
             _ = try await tokenStore.currentToken()
         }
         #expect(await authAPI.universalLoginCount == 1)
     }
 
-    @Test("Keychain credentialInvalidated transitions state to invalidated and purges cache")
-    func keychainInvalidationTransitionsState() async throws {
+    @Test("403 forbidden on universalLogin fails immediately with server detail without invalidating credentials")
+    func forbiddenLoginFailsWithoutInvalidatingCredentials() async throws {
         let profileID = UUID()
+        let reason = "forbidden: identity is restricted to private listener (network_scope=private_only)"
         let authAPI = FakeAuthAPI()
-        let credentialStore = InMemoryCredentialStore()
-        await credentialStore.setPersistentLoadError(.credentialInvalidated)
+        await authAPI.setLoginHandler { _, _ in
+            throw BovedaError.forbidden(reason: reason)
+        }
+
+        let credentialStore = InMemoryCredentialStore(
+            initialSecrets: [profileID: ClientSecret("bvd_cs_valid")]
+        )
         let purger = InMemoryCachePurger()
-        let invalidatedFlag = FlagBox()
+        let recorder = ReasonRecorder()
 
         let tokenStore = TokenStore(
             profileID: profileID,
@@ -254,16 +264,71 @@ struct TokenStoreTests {
             authAPI: authAPI,
             credentialStore: credentialStore,
             cachePurger: purger,
-            onInvalidated: { await invalidatedFlag.increment() }
+            onInvalidated: { invalidationReason in await recorder.record(invalidationReason) }
         )
 
-        await #expect(throws: BovedaError.credentialInvalidated) {
+        await #expect(throws: BovedaError.forbidden(reason: reason)) {
             _ = try await tokenStore.currentToken()
         }
 
-        #expect(await tokenStore.authState() == .invalidated)
+        #expect(await tokenStore.authState() == .unauthenticated)
+        #expect(await purger.purgedProfileIDs.isEmpty)
+        #expect(await recorder.reasons.isEmpty)
+        #expect(await authAPI.universalLoginCount == 1)
+    }
+
+    @Test("Keychain biometricInvalidated transitions state to biometricInvalidated and purges cache")
+    func keychainInvalidationTransitionsState() async throws {
+        let profileID = UUID()
+        let authAPI = FakeAuthAPI()
+        let credentialStore = InMemoryCredentialStore()
+        await credentialStore.setPersistentLoadError(.credentialInvalidated(reason: .biometricInvalidated))
+        let purger = InMemoryCachePurger()
+        let recorder = ReasonRecorder()
+
+        let tokenStore = TokenStore(
+            profileID: profileID,
+            clientID: "cid_ios_1",
+            authAPI: authAPI,
+            credentialStore: credentialStore,
+            cachePurger: purger,
+            onInvalidated: { reason in await recorder.record(reason) }
+        )
+
+        await #expect(throws: BovedaError.credentialInvalidated(reason: .biometricInvalidated)) {
+            _ = try await tokenStore.currentToken()
+        }
+
+        #expect(await tokenStore.authState() == .invalidated(.biometricInvalidated))
         #expect(await purger.purgedProfileIDs == [profileID])
-        #expect(await invalidatedFlag.count == 1)
+        #expect(await recorder.reasons == [.biometricInvalidated])
+        #expect(await authAPI.universalLoginCount == 0)
+    }
+
+    @Test("Missing Keychain secret transitions state to missingCredential rather than biometricInvalidated")
+    func missingKeychainSecretTransitionsToMissingCredential() async throws {
+        let profileID = UUID()
+        let authAPI = FakeAuthAPI()
+        let credentialStore = InMemoryCredentialStore()
+        let purger = InMemoryCachePurger()
+        let recorder = ReasonRecorder()
+
+        let tokenStore = TokenStore(
+            profileID: profileID,
+            clientID: "cid_ios_1",
+            authAPI: authAPI,
+            credentialStore: credentialStore,
+            cachePurger: purger,
+            onInvalidated: { reason in await recorder.record(reason) }
+        )
+
+        await #expect(throws: BovedaError.credentialInvalidated(reason: .missingCredential)) {
+            _ = try await tokenStore.currentToken()
+        }
+
+        #expect(await tokenStore.authState() == .invalidated(.missingCredential))
+        #expect(await purger.purgedProfileIDs == [profileID])
+        #expect(await recorder.reasons == [.missingCredential])
         #expect(await authAPI.universalLoginCount == 0)
     }
 

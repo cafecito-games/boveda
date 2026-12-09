@@ -34,10 +34,12 @@ struct StubEnrollmentService: EnrollmentServicing {
 
 actor CallbackRecorder {
     private(set) var credentialInvalidatedCount = 0
+    private(set) var invalidationReasons: [CredentialInvalidationReason] = []
     private(set) var profileChanges: [UUID?] = []
 
-    func recordCredentialInvalidated() {
+    func recordCredentialInvalidated(_ reason: CredentialInvalidationReason) {
         credentialInvalidatedCount += 1
+        invalidationReasons.append(reason)
     }
 
     func recordProfileChange(_ profileID: UUID?) {
@@ -77,8 +79,8 @@ struct OperationsTestFixture {
             profiles: fakeEnvironment.profileStore,
             cachePurger: fakeEnvironment.cachePurger,
             enrollmentService: StubEnrollmentService(),
-            onCredentialInvalidated: {
-                await recorder.recordCredentialInvalidated()
+            onCredentialInvalidated: { reason in
+                await recorder.recordCredentialInvalidated(reason)
             },
             onProfileChanged: { profileID in
                 await recorder.recordProfileChange(profileID)

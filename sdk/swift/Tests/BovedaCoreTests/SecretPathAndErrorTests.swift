@@ -35,6 +35,36 @@ struct SecretPathAndErrorTests {
 
         let rateLimited = BovedaError.rateLimited(retryAfter: 12.2)
         #expect(rateLimited.errorDescription?.contains("13") == true)
+
+        let unauthorizedWithDetail = BovedaError.unauthorized(detail: "unauthorized: invalid client credentials")
+        #expect(unauthorizedWithDetail.errorDescription == "unauthorized: invalid client credentials")
+        #expect(
+            BovedaError.unauthorized().errorDescription
+                == "Authentication is required or your session has expired."
+        )
+    }
+
+    @Test("CredentialInvalidationReason distinguishes biometric change from server credential expiry")
+    func credentialInvalidationReasonDistinction() {
+        let serverDetail = "unauthorized: invalid client credentials"
+        let serverRejected = CredentialInvalidationReason.serverRejected(detail: serverDetail)
+        #expect(serverRejected.userMessage.contains(serverDetail))
+        #expect(!serverRejected.userMessage.lowercased().contains("biometric"))
+        #expect(!serverRejected.userMessage.lowercased().contains("face id"))
+        #expect(!serverRejected.bannerTitle.lowercased().contains("biometric"))
+        let serverError = BovedaError.credentialInvalidated(reason: serverRejected)
+        #expect(serverError.errorDescription == serverRejected.userMessage)
+
+        let biometric = CredentialInvalidationReason.biometricInvalidated
+        #expect(biometric.userMessage.lowercased().contains("biometric"))
+        #expect(biometric.bannerTitle.lowercased().contains("biometric"))
+
+        let missing = CredentialInvalidationReason.missingCredential
+        #expect(!missing.userMessage.lowercased().contains("biometric"))
+        #expect(!missing.userMessage.lowercased().contains("revoked"))
+
+        let revoked = CredentialInvalidationReason.deviceRevoked
+        #expect(!revoked.userMessage.lowercased().contains("biometric"))
     }
 
     @Test("JSONValue round-trips through JSONEncoder and JSONDecoder")

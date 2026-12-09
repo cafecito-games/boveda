@@ -25,6 +25,7 @@ final class AppContainer {
     private(set) var sessionGeneration = UUID()
 
     var needsReEnrollment = false
+    var reEnrollmentReason: CredentialInvalidationReason?
     var reEnrollmentMessage: String?
     var isShowingAddServerSheet = false
 
@@ -70,8 +71,8 @@ final class AppContainer {
             self.dependencies = Self.makeUITestingDependencies(
                 environment: fakeEnvironment,
                 enrollmentService: runtime.enrollmentService,
-                onCredentialInvalidated: { [weak self] in
-                    await self?.handleCredentialInvalidated()
+                onCredentialInvalidated: { [weak self] reason in
+                    await self?.handleCredentialInvalidated(reason: reason)
                 },
                 onProfileChanged: { [weak self] profileID in
                     await self?.handleProfileChanged(profileID: profileID)
@@ -106,6 +107,7 @@ final class AppContainer {
     func handleEnrolled(_ profile: ServerProfile) async {
         isShowingAddServerSheet = false
         needsReEnrollment = false
+        reEnrollmentReason = nil
         reEnrollmentMessage = nil
         knownProfileIDs.insert(profile.id)
 
@@ -119,14 +121,14 @@ final class AppContainer {
         await applyActiveProfile(profile)
     }
 
-    /// Routes the user cleanly to re-enrollment when a credential is revoked or biometrics change.
-    func handleCredentialInvalidated() async {
+    /// Routes the user cleanly to re-enrollment with the specific invalidation reason.
+    func handleCredentialInvalidated(reason: CredentialInvalidationReason) async {
         await cleanupRemovedProfileCredentials()
         let current = try? await profileStore.activeProfile()
         activeProfile = current
         needsReEnrollment = true
-        reEnrollmentMessage = "Your device credential was revoked or invalidated by a biometric change. "
-            + "Scan a fresh enrollment QR code to reconnect."
+        reEnrollmentReason = reason
+        reEnrollmentMessage = reason.userMessage
         appContext.reset()
 
         if !isUITesting, current == nil {
@@ -158,6 +160,7 @@ final class AppContainer {
         }
 
         needsReEnrollment = false
+        reEnrollmentReason = nil
         reEnrollmentMessage = nil
         await applyActiveProfile(current)
     }
@@ -203,6 +206,7 @@ final class AppContainer {
         activeProfile = try? await profileStore.activeProfile()
         if activeProfile != nil {
             needsReEnrollment = false
+            reEnrollmentReason = nil
             reEnrollmentMessage = nil
             await appContext.loadProjects(using: dependencies.projects)
         } else {

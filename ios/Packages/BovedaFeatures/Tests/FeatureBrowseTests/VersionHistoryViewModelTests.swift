@@ -68,7 +68,7 @@ struct VersionHistoryViewModelTests {
         let env = BovedaFakeEnvironment.seeded()
         let latest = try await seedMultiVersionSecret(in: env)
         let spySecrets = SpyingSecretsRepository(backing: env.secrets)
-        await env.biometricGate.setErrorToThrow(.unauthorized)
+        await env.biometricGate.setErrorToThrow(.unauthorized())
 
         let dependencies = FeatureBrowseTestFactory.makeDependencies(
             environment: env,
@@ -83,7 +83,7 @@ struct VersionHistoryViewModelTests {
         )
         await viewModel.loadVersions()
 
-        await #expect(throws: BovedaError.unauthorized) {
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.rollback(to: 1)
         }
         let rollbackCountBefore = await spySecrets.rollbackCount

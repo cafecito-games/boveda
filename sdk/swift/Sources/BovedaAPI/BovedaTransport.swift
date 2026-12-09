@@ -8,6 +8,21 @@ import OpenAPIRuntime
 import OpenAPIURLSession
 import os
 
+/// Task-local carrier propagating HTTP response headers (such as `Retry-After` on `429`)
+/// from `BovedaTransport` to error mapping when generated OpenAPI error responses omit headers.
+internal enum ResponseHeaderContext {
+    internal final class Box: @unchecked Sendable {
+        private let retryAfterLock = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+
+        internal var retryAfter: TimeInterval? {
+            get { retryAfterLock.withLock { $0 } }
+            set { retryAfterLock.withLock { $0 = newValue } }
+        }
+    }
+
+    @TaskLocal internal static var current: Box?
+}
+
 /// `ClientTransport` over `URLSession` (or an injected transport) that enforces ephemeral,
 /// non-caching TLS 1.2+ connections and records `X-Request-Id`, HTTP status, and timing
 /// into `DiagnosticsRecorder` without ever recording secret payloads or auth headers.
@@ -111,15 +126,16 @@ public final class BovedaTransport: ClientTransport, Sendable {
                 operationID: operationID
             )
             let elapsed = start.duration(to: clock.now)
-            let requestID = Self.extractRequestID(from: response.headerFields)
+            let timestamp = now()
+            Self.captureResponseHeaders(from: response, at: timestamp)
             if let diagnostics {
                 let record = RequestDiagnostic(
-                    timestamp: now(),
+                    timestamp: timestamp,
                     operationID: operationID,
                     method: method,
                     path: safePath,
                     statusCode: response.status.code,
-                    requestID: requestID,
+                    requestID: Self.extractRequestID(from: response.headerFields),
                     durationMilliseconds: Self.milliseconds(from: elapsed),
                     errorCode: response.status.code >= 400 ? "http_\(response.status.code)" : nil
                 )
@@ -142,6 +158,17 @@ public final class BovedaTransport: ClientTransport, Sendable {
                 await diagnostics.record(record)
             }
             throw error
+        }
+    }
+
+    private static func captureResponseHeaders(from response: HTTPResponse, at timestamp: Date) {
+        guard let headerBox = ResponseHeaderContext.current else {
+            return
+        }
+        if response.status.code == 429 {
+            headerBox.retryAfter = RetryAfterParser.parse(response.headerFields[.retryAfter], now: timestamp)
+        } else {
+            headerBox.retryAfter = nil
         }
     }
 

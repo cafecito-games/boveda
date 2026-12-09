@@ -125,4 +125,122 @@ struct EnrollmentViewModelTests {
         #expect(viewModel.isReEnrollment)
         #expect(viewModel.reEnrollmentBannerMessage == "Face ID enrollment changed.")
     }
+
+    @Test("Repeated camera scans of the same QR do not retry a permanent 403 into a rate limit")
+    func repeatedCameraScansDoNotRetryForbiddenIntoRateLimit() async {
+        let service = FakeEnrollmentService()
+        let reason = "forbidden: identity is restricted to private listener (network_scope=private_only)"
+        await service.setVerifyError(.forbidden(reason: reason))
+
+        let viewModel = EnrollmentViewModel(enrollmentService: service)
+        viewModel.openScanner()
+
+        // First scan hits 403 forbidden.
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        #expect(viewModel.policyDeniedReason == reason)
+        #expect(viewModel.errorMessage == nil)
+
+        // Even if the server would have rate-limited subsequent calls, repeated camera frames
+        // seeing the exact same QR code must be ignored and preserve the 403 reason.
+        await service.setVerifyError(.rateLimited(retryAfter: 60))
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+
+        let verifyCount = await service.verifyCalls.count
+        #expect(verifyCount == 1)
+        #expect(viewModel.policyDeniedReason == reason)
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.hasBlockedScan)
+
+        // Explicit retryScanning unblocks the same QR code so the user can retry after fixing config.
+        await service.setVerifyError(nil)
+        viewModel.retryScanning()
+        #expect(!viewModel.hasBlockedScan)
+        #expect(viewModel.policyDeniedReason == nil)
+
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        #expect(await service.verifyCalls.count == 2)
+        if case .confirm = viewModel.step {
+            // Expected confirm transition after explicit retry succeeds.
+        } else {
+            Issue.record("Expected confirm step after retrying scan.")
+        }
+    }
+
+    @Test("Scanning a different QR code after a 403 immediately verifies the new payload")
+    func differentQRCodeAfterForbiddenVerifiesImmediately() async {
+        let service = FakeEnrollmentService()
+        let reason = "forbidden: identity is restricted to private listener (network_scope=private_only)"
+        await service.setVerifyError(.forbidden(reason: reason))
+
+        let viewModel = EnrollmentViewModel(enrollmentService: service)
+        viewModel.openScanner()
+
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        #expect(viewModel.policyDeniedReason == reason)
+        #expect(viewModel.hasBlockedScan)
+
+        let updatedQRJSON = """
+        {
+          "v": 1,
+          "url": "https://private.boveda.example.ts.net",
+          "identity_id": "boveda-ios-iphone",
+          "client_id": "boveda-ios-iphone",
+          "client_secret": "bvd_cs_secret_test_value_2",
+          "name": "boveda-ios-christians-iphone"
+        }
+        """
+        await service.setVerifyError(nil)
+        await viewModel.handleScannedCode(updatedQRJSON)
+
+        #expect(await service.verifyCalls.count == 2)
+        #expect(!viewModel.hasBlockedScan)
+        #expect(viewModel.policyDeniedReason == nil)
+        if case .confirm = viewModel.step {
+            // Expected confirm transition for updated QR payload.
+        } else {
+            Issue.record("Expected confirm step after scanning updated QR payload.")
+        }
+    }
+
+    @Test("Unauthorized error during enrollment surfaces exact server detail and blocks duplicate camera scans")
+    func unauthorizedEnrollmentSurfacesServerDetail() async {
+        let service = FakeEnrollmentService()
+        let detail = "unauthorized: invalid client credentials"
+        await service.setVerifyError(.unauthorized(detail: detail))
+
+        let viewModel = EnrollmentViewModel(enrollmentService: service)
+        viewModel.openScanner()
+
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+        await viewModel.handleScannedCode(Self.validPayloadJSON)
+
+        #expect(await service.verifyCalls.count == 1)
+        #expect(viewModel.errorMessage == detail)
+        #expect(viewModel.hasBlockedScan)
+    }
+
+    @Test("Re-enrollment banners distinguish expired/rejected server credentials from biometric invalidation")
+    func reEnrollmentReasonBannerDistinction() {
+        let service = FakeEnrollmentService()
+        let serverDetail = "unauthorized: invalid client credentials"
+        let expiredViewModel = EnrollmentViewModel(
+            enrollmentService: service,
+            isReEnrollment: true,
+            reEnrollmentReason: .serverRejected(detail: serverDetail)
+        )
+        #expect(expiredViewModel.reEnrollmentBannerMessage.contains(serverDetail))
+        #expect(!expiredViewModel.reEnrollmentBannerTitle.lowercased().contains("biometric"))
+        #expect(!expiredViewModel.reEnrollmentBannerMessage.lowercased().contains("biometric"))
+        #expect(!expiredViewModel.reEnrollmentBannerMessage.lowercased().contains("face id"))
+
+        let biometricViewModel = EnrollmentViewModel(
+            enrollmentService: service,
+            isReEnrollment: true,
+            reEnrollmentReason: .biometricInvalidated
+        )
+        #expect(biometricViewModel.reEnrollmentBannerTitle.lowercased().contains("biometric"))
+        #expect(biometricViewModel.reEnrollmentBannerMessage.lowercased().contains("biometric"))
+    }
 }

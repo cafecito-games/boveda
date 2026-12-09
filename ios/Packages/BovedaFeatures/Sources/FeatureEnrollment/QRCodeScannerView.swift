@@ -4,14 +4,28 @@
 #if os(iOS)
 import AVFoundation
 import BovedaDesign
+import os
 import SwiftUI
 import UIKit
 
 /// Camera-backed QR code scanner view using `AVCaptureSession` on iOS devices.
 struct QRCodeScannerView: View {
     let isTorchEnabled: Bool
+    let isPaused: Bool
     let onCodeScanned: @MainActor @Sendable (String) -> Void
     let onFallbackToPaste: () -> Void
+
+    init(
+        isTorchEnabled: Bool,
+        isPaused: Bool = false,
+        onCodeScanned: @escaping @MainActor @Sendable (String) -> Void,
+        onFallbackToPaste: @escaping () -> Void
+    ) {
+        self.isTorchEnabled = isTorchEnabled
+        self.isPaused = isPaused
+        self.onCodeScanned = onCodeScanned
+        self.onFallbackToPaste = onFallbackToPaste
+    }
 
     @State private var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var isCameraAvailable: Bool = AVCaptureDevice.default(for: .video) != nil
@@ -28,6 +42,7 @@ struct QRCodeScannerView: View {
                 case .authorized:
                     QRCodeCameraPreview(
                         isTorchEnabled: isTorchEnabled,
+                        isPaused: isPaused,
                         onCodeScanned: onCodeScanned
                     )
                     .overlay(viewfinderOverlay)
@@ -86,6 +101,7 @@ struct QRCodeScannerView: View {
 
 private struct QRCodeCameraPreview: UIViewRepresentable {
     let isTorchEnabled: Bool
+    let isPaused: Bool
     let onCodeScanned: @MainActor @Sendable (String) -> Void
 
     func makeCoordinator() -> QRScannerCoordinator {
@@ -94,11 +110,13 @@ private struct QRCodeCameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PreviewContainerView {
         let view = PreviewContainerView()
+        context.coordinator.updatePaused(isPaused)
         context.coordinator.configure(in: view)
         return view
     }
 
     func updateUIView(_ uiView: PreviewContainerView, context: Context) {
+        context.coordinator.updatePaused(isPaused)
         context.coordinator.updateTorch(enabled: isTorchEnabled)
     }
 
@@ -125,11 +143,16 @@ private nonisolated final class QRScannerCoordinator: NSObject, AVCaptureMetadat
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "games.cafecito.boveda.qrscanner")
     private let onCodeScanned: @MainActor @Sendable (String) -> Void
+    private let pausedState = OSAllocatedUnfairLock(initialState: false)
     private var isConfigured = false
 
     init(onCodeScanned: @escaping @MainActor @Sendable (String) -> Void) {
         self.onCodeScanned = onCodeScanned
         super.init()
+    }
+
+    func updatePaused(_ paused: Bool) {
+        pausedState.withLock { $0 = paused }
     }
 
     @MainActor
@@ -202,6 +225,9 @@ private nonisolated final class QRScannerCoordinator: NSObject, AVCaptureMetadat
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
+        guard !pausedState.withLock({ $0 }) else {
+            return
+        }
         guard
             let readableObject = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
             readableObject.type == .qr,
@@ -224,8 +250,21 @@ import SwiftUI
 /// Non-iOS placeholder encouraging JSON payload paste when camera capture is unavailable.
 struct QRCodeScannerView: View {
     let isTorchEnabled: Bool
+    let isPaused: Bool
     let onCodeScanned: @MainActor @Sendable (String) -> Void
     let onFallbackToPaste: () -> Void
+
+    init(
+        isTorchEnabled: Bool,
+        isPaused: Bool = false,
+        onCodeScanned: @escaping @MainActor @Sendable (String) -> Void,
+        onFallbackToPaste: @escaping () -> Void
+    ) {
+        self.isTorchEnabled = isTorchEnabled
+        self.isPaused = isPaused
+        self.onCodeScanned = onCodeScanned
+        self.onFallbackToPaste = onFallbackToPaste
+    }
 
     var body: some View {
         VStack(spacing: BovedaSpacing.medium) {

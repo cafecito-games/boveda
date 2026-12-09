@@ -177,12 +177,14 @@ internal enum WorkloadMapping {
 
     internal static func mapError(
         statusCode: Int,
-        payload: WorkloadClient.Components.Schemas._Error
+        payload: WorkloadClient.Components.Schemas._Error,
+        retryAfter: TimeInterval? = ResponseHeaderContext.current?.retryAfter
     ) -> BovedaError {
         BovedaErrorMapper.mapAPIError(
             statusCode: statusCode,
             code: payload.code,
-            message: payload.error
+            message: payload.error,
+            retryAfter: retryAfter
         )
     }
 }

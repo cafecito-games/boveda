@@ -181,7 +181,7 @@ public actor FakeAuthSession: AuthSession {
             throw error
         }
         guard let token else {
-            throw BovedaError.unauthorized
+            throw BovedaError.unauthorized()
         }
         return token
     }
@@ -189,7 +189,7 @@ public actor FakeAuthSession: AuthSession {
     public func invalidateAccessToken() async {
         invalidateCount += 1
         token = nil
-        state = .invalidated
+        state = .invalidated(.serverRejected(detail: nil))
     }
 
     public func whoami() async throws -> WhoAmI {

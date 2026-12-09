@@ -3,12 +3,65 @@
 
 import Foundation
 
+/// Specific cause explaining why stored device credentials are no longer usable and require re-enrollment.
+public enum CredentialInvalidationReason: Sendable, Equatable, Hashable {
+    /// Keychain / Secure Enclave reported that the biometric-bound item was invalidated
+    /// (for example after a Face ID or Touch ID enrollment change).
+    case biometricInvalidated
+    /// No readable credential was found in the device Keychain for the active profile.
+    case missingCredential
+    /// The server rejected the stored device credentials (for example an expired or revoked client secret
+    /// or disabled identity), carrying the server's own error detail when present.
+    case serverRejected(detail: String?)
+    /// The user explicitly revoked this device and wiped its local credentials.
+    case deviceRevoked
+
+    /// Human-readable re-enrollment banner title tailored to the actual invalidation cause.
+    public var bannerTitle: String {
+        switch self {
+        case .biometricInvalidated:
+            return "Biometrics changed — re-enrollment required"
+        case .missingCredential:
+            return "Device credential missing"
+        case .serverRejected:
+            return "Device credential expired or rejected"
+        case .deviceRevoked:
+            return "Device revoked"
+        }
+    }
+
+    /// Human-readable re-enrollment explanation without guessing unrelated causes.
+    public var userMessage: String {
+        switch self {
+        case .biometricInvalidated:
+            return "Your stored credential was invalidated by a biometric change on this device. "
+                + "Scan a fresh enrollment QR code to reconnect."
+        case .missingCredential:
+            return "No stored credential was found in the device Keychain for this profile. "
+                + "Scan a fresh enrollment QR code to reconnect."
+        case .serverRejected(let detail):
+            let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                return "The server rejected this device's credential (\(trimmed)). "
+                    + "The client secret may have expired or been revoked. "
+                    + "Scan a fresh enrollment QR code to reconnect."
+            }
+            return "The server rejected this device's credential because the client secret expired, "
+                + "was revoked, or the identity was disabled. Scan a fresh enrollment QR code to reconnect."
+        case .deviceRevoked:
+            return "This device was revoked and its local credentials were wiped. "
+                + "Scan a fresh enrollment QR code to reconnect."
+        }
+    }
+}
+
 /// Typed domain error mapped from Boveda API error codes, transport failures, and local security gates.
 public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
     /// Requested resource was not found (`404` / `not_found`).
     case notFound
-    /// Caller is not authenticated or the bearer token was rejected (`401` / `unauthorized`).
-    case unauthorized
+    /// Caller is not authenticated or credentials were rejected (`401` / `unauthorized`),
+    /// carrying the server's detail message when present.
+    case unauthorized(detail: String? = nil)
     /// Policy evaluator denied the request (`403` / `forbidden`), carrying the evaluator's reason string.
     case forbidden(reason: String)
     /// Optimistic concurrency version conflict (`409` / `version_conflict`).
@@ -27,8 +80,8 @@ public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
     case networkUnavailable
     /// Boveda server or storage backend is temporarily unavailable (`5xx` / `unavailable`).
     case serverUnavailable
-    /// Stored device credential was invalidated (e.g. rejected after refresh or biometric set changed).
-    case credentialInvalidated
+    /// Stored device credential is no longer usable and requires re-enrollment for a specific cause.
+    case credentialInvalidated(reason: CredentialInvalidationReason)
     /// Write operation attempted while offline or against a read-only cache.
     case offlineReadOnly
     /// Unclassified transport or serialization error.
@@ -38,8 +91,9 @@ public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .notFound:
             return "The requested resource was not found."
-        case .unauthorized:
-            return "Authentication is required or your session has expired."
+        case .unauthorized(let detail):
+            let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? "Authentication is required or your session has expired." : trimmed
         case .forbidden(let reason):
             return reason.isEmpty ? "Access was denied by vault policy." : reason
         case .conflict(let currentVersion):
@@ -65,8 +119,8 @@ public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
             return "Network connection is unavailable."
         case .serverUnavailable:
             return "The Boveda server is temporarily unavailable."
-        case .credentialInvalidated:
-            return "Device credentials are no longer valid. Re-enroll this device to continue."
+        case .credentialInvalidated(let reason):
+            return reason.userMessage
         case .offlineReadOnly:
             return "Cannot modify secrets while offline."
         case .transport(let message):

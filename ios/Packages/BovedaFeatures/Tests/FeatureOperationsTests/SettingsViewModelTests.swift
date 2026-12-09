@@ -41,8 +41,8 @@ struct SettingsViewModelTests {
         #expect(viewModel.profiles.count == 1)
 
         // Biometric failure aborts revocation completely.
-        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized)
-        await #expect(throws: BovedaError.unauthorized) {
+        await fixture.fakeEnvironment.biometricGate.setErrorToThrow(.unauthorized())
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.revokeThisDevice()
         }
         let revokeCountAfterFail = await fixture.fakeEnvironment.authSession.revokeCount
@@ -57,11 +57,13 @@ struct SettingsViewModelTests {
         let revokeCount = await fixture.fakeEnvironment.authSession.revokeCount
         let purgeCount = await fixture.fakeEnvironment.cachePurger.purgeAllCount
         let invalidatedCount = await fixture.callbacks.credentialInvalidatedCount
+        let invalidationReasons = await fixture.callbacks.invalidationReasons
         let remainingProfiles = try await fixture.fakeEnvironment.profileStore.listProfiles()
 
         #expect(revokeCount == 1)
         #expect(purgeCount == 1)
         #expect(invalidatedCount == 1)
+        #expect(invalidationReasons == [.deviceRevoked])
         #expect(remainingProfiles.isEmpty)
         #expect(viewModel.whoami == nil)
     }

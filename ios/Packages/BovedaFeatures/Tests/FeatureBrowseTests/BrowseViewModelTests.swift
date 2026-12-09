@@ -137,7 +137,7 @@ struct BrowseViewModelTests {
 
         let env = BovedaFakeEnvironment.seeded()
         let spySecrets = SpyingSecretsRepository(backing: env.secrets)
-        await env.biometricGate.setErrorToThrow(.unauthorized)
+        await env.biometricGate.setErrorToThrow(.unauthorized())
 
         let dependencies = FeatureBrowseTestFactory.makeDependencies(
             environment: env,
@@ -155,7 +155,7 @@ struct BrowseViewModelTests {
         await viewModel.refresh()
         let target = try #require(viewModel.secrets.first)
 
-        await #expect(throws: BovedaError.unauthorized) {
+        await #expect(throws: BovedaError.unauthorized()) {
             try await viewModel.deleteSecret(target)
         }
         let deleteCountAfterDenied = await spySecrets.deleteSecretCount
