@@ -2,7 +2,9 @@
 # keeps working. Released multi-architecture images are built by GoReleaser from
 # Dockerfile.goreleaser, which copies the already cross-compiled binaries instead.
 
-FROM golang:1.26-alpine AS builder
+# Pinned to a patch release and digest so builds cannot silently fall back to a
+# Go toolchain with known standard-library vulnerabilities.
+FROM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS builder
 WORKDIR /src
 COPY go.work ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/

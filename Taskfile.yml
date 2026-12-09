@@ -2,6 +2,7 @@ version: '3'
 
 vars:
   GOHEADER_VERSION: v0.5.0
+  GOVULNCHECK_VERSION: v1.1.4
   IOS_DIR: ios
   IOS_DERIVED_DATA: .build/DerivedData
 
@@ -94,6 +95,12 @@ tasks:
     cmds:
       - task: server:check:release-order
 
+  vulncheck:
+    desc: Scan all Go modules for known vulnerabilities, including the standard library
+    cmds:
+      - task: sdk:go:vulncheck
+      - task: server:vulncheck
+
   openapi:
     desc: Generate OpenAPI 3.1 specifications into api/
     dir: server
@@ -115,6 +122,7 @@ tasks:
       - task: vet
       - task: lint
       - task: openapi:check
+      - task: vulncheck
       - task: test:race
       - task: build
       - task: check:release-order
@@ -166,6 +174,12 @@ tasks:
     dir: sdk/go
     cmds:
       - go vet ./...
+
+  sdk:go:vulncheck:
+    desc: Scan sdk/go for known vulnerabilities with govulncheck
+    dir: sdk/go
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
 
   sdk:go:header:fix:
     desc: Auto-fix MIT copyright headers in sdk/go
@@ -242,6 +256,12 @@ tasks:
     cmds:
       - go vet ./...
       - go vet -tags=integration ./...
+
+  server:vulncheck:
+    desc: Scan server for known vulnerabilities with govulncheck
+    dir: server
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
 
   server:header:fix:
     desc: Auto-fix MIT copyright headers in server
