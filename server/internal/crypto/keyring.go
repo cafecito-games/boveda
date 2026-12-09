@@ -21,6 +21,12 @@ const (
 	defaultKEKID   = "kek-v1"
 	vaultDEKKeyID  = "vault-dek"
 	signingIDBytes = 8
+
+	// maxRetainedDEKGenerations bounds how many superseded DEK generations the keyring
+	// keeps so objects not yet re-encrypted stay readable. Retention is what makes
+	// rotation and restore resumable: a run interrupted part-way leaves a mixture of
+	// generations, and every one of them can still be opened.
+	maxRetainedDEKGenerations = 2
 )
 
 // ErrProjectDEKNotFound is returned when a project does not have a Data Encryption Key in the keyring.
@@ -36,6 +42,12 @@ type KeyringData struct {
 	SigningKeyID      string            `json:"signing_key_id"`
 	CreatedAt         time.Time         `json:"created_at"`
 	RotatedAt         time.Time         `json:"rotated_at"`
+
+	// RetiredVaultDEKs and RetiredProjectDEKs hold superseded keys, newest first, so
+	// objects still encrypted under an earlier generation remain readable until they
+	// are re-encrypted. They are dropped once a rotation completes in full.
+	RetiredVaultDEKs   []([]byte)          `json:"retired_vault_deks,omitempty"`
+	RetiredProjectDEKs map[string][][]byte `json:"retired_project_deks,omitempty"`
 }
 
 // Keyring manages the vault KEK, VaultDEK, per-project DEKs, and Ed25519 signing keys with thread safety.
@@ -129,6 +141,24 @@ func validateKeyringData(data *KeyringData, envelopeKeyID string) error {
 			return fmt.Errorf("invalid DEK length for project %q: got %d bytes, expected %d", project, len(dek), KeySize)
 		}
 	}
+	if len(data.RetiredVaultDEKs) > maxRetainedDEKGenerations {
+		return fmt.Errorf("keyring retains %d vault DEK generations: at most %d are allowed", len(data.RetiredVaultDEKs), maxRetainedDEKGenerations)
+	}
+	for index, dek := range data.RetiredVaultDEKs {
+		if len(dek) != KeySize {
+			return fmt.Errorf("invalid retired vault DEK length at index %d: got %d bytes, expected %d", index, len(dek), KeySize)
+		}
+	}
+	for project, generations := range data.RetiredProjectDEKs {
+		if len(generations) > maxRetainedDEKGenerations {
+			return fmt.Errorf("keyring retains %d DEK generations for project %q: at most %d are allowed", len(generations), project, maxRetainedDEKGenerations)
+		}
+		for index, dek := range generations {
+			if len(dek) != KeySize {
+				return fmt.Errorf("invalid retired DEK length for project %q at index %d: got %d bytes, expected %d", project, index, len(dek), KeySize)
+			}
+		}
+	}
 	if strings.TrimSpace(data.ActiveKEKID) == "" {
 		if strings.TrimSpace(envelopeKeyID) != "" {
 			data.ActiveKEKID = envelopeKeyID
@@ -214,6 +244,7 @@ func (k *Keyring) DeleteProjectDEK(project string) bool {
 		return false
 	}
 	delete(k.data.ProjectDEKs, project)
+	delete(k.data.RetiredProjectDEKs, project)
 	return true
 }
 
@@ -230,11 +261,34 @@ func (k *Keyring) SealVaultObject(aad string, plaintext []byte) ([]byte, error) 
 	return Seal(dek, vaultDEKKeyID, []byte(aad), plaintext)
 }
 
-// OpenVaultObject decrypts a vault-level object under the VaultDEK.
+// OpenVaultObject decrypts a vault-level object under the VaultDEK, falling back to
+// retained generations so an object not yet re-encrypted after a rotation still opens.
 func (k *Keyring) OpenVaultObject(aad string, blob []byte) ([]byte, error) {
-	dek := k.VaultDEK()
-	plaintext, _, err := Open(dek, []byte(aad), blob)
-	return plaintext, err
+	k.mu.RLock()
+	candidates := make([][]byte, 0, 1+len(k.data.RetiredVaultDEKs))
+	candidates = append(candidates, bytes.Clone(k.data.VaultDEK))
+	for _, retired := range k.data.RetiredVaultDEKs {
+		candidates = append(candidates, bytes.Clone(retired))
+	}
+	k.mu.RUnlock()
+	return openWithCandidates(candidates, aad, blob)
+}
+
+func openWithCandidates(candidates [][]byte, aad string, blob []byte) ([]byte, error) {
+	var firstErr error
+	for _, dek := range candidates {
+		plaintext, _, err := Open(dek, []byte(aad), blob)
+		if err == nil {
+			return plaintext, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = errors.New("no data encryption key available")
+	}
+	return nil, firstErr
 }
 
 // SealProjectObject encrypts a project-scoped object under the project's DEK.
@@ -246,14 +300,23 @@ func (k *Keyring) SealProjectObject(project, aad string, plaintext []byte) ([]by
 	return Seal(dek, "project-dek:"+project, []byte(aad), plaintext)
 }
 
-// OpenProjectObject decrypts a project-scoped object under the project's DEK.
+// OpenProjectObject decrypts a project-scoped object under the project's DEK, falling
+// back to retained generations for objects not yet re-encrypted after a rotation.
 func (k *Keyring) OpenProjectObject(project, aad string, blob []byte) ([]byte, error) {
-	dek, err := k.ProjectDEK(project)
-	if err != nil {
-		return nil, err
+	k.mu.RLock()
+	active, ok := k.data.ProjectDEKs[project]
+	if !ok {
+		k.mu.RUnlock()
+		return nil, fmt.Errorf("%w: %s", ErrProjectDEKNotFound, project)
 	}
-	plaintext, _, err := Open(dek, []byte(aad), blob)
-	return plaintext, err
+	retired := k.data.RetiredProjectDEKs[project]
+	candidates := make([][]byte, 0, 1+len(retired))
+	candidates = append(candidates, bytes.Clone(active))
+	for _, dek := range retired {
+		candidates = append(candidates, bytes.Clone(dek))
+	}
+	k.mu.RUnlock()
+	return openWithCandidates(candidates, aad, blob)
 }
 
 // Rekey swaps the active Master Key (KEK) so subsequent Marshal calls wrap the keyring under newKEK.
@@ -279,8 +342,10 @@ func (k *Keyring) Rekey(newKEK []byte, newKEKID string) (string, error) {
 	return previousKEKID, nil
 }
 
-// RotateProjectAndVaultDEKs generates fresh VaultDEK and per-project DEKs atomically in memory.
-// Callers must re-encrypt all vault objects and persist the marshaled keyring after invoking this method.
+// RotateProjectAndVaultDEKs generates fresh VaultDEK and per-project DEKs atomically in
+// memory, retaining the superseded generation so objects still encrypted under it stay
+// readable. Callers persist the marshaled keyring before re-encrypting objects, then call
+// DropRetiredDEKs once every object has been rewritten.
 func (k *Keyring) RotateProjectAndVaultDEKs() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -299,8 +364,141 @@ func (k *Keyring) RotateProjectAndVaultDEKs() error {
 		newProjectDEKs[project] = newDEK
 	}
 
+	k.data.RetiredVaultDEKs = retainGeneration(k.data.RetiredVaultDEKs, k.data.VaultDEK)
+	retiredProjectDEKs := make(map[string][][]byte, len(newProjectDEKs))
+	for project := range newProjectDEKs {
+		retiredProjectDEKs[project] = retainGeneration(k.data.RetiredProjectDEKs[project], k.data.ProjectDEKs[project])
+	}
+	k.data.RetiredProjectDEKs = retiredProjectDEKs
+
 	k.data.VaultDEK = newVaultDEK
 	k.data.ProjectDEKs = newProjectDEKs
 	k.data.RotatedAt = time.Now().UTC()
 	return nil
+}
+
+// retainGeneration prepends superseded to generations, newest first, and trims the list
+// to maxRetainedDEKGenerations so key material cannot accumulate without bound.
+func retainGeneration(generations [][]byte, superseded []byte) [][]byte {
+	if len(superseded) != KeySize {
+		return generations
+	}
+	retained := make([][]byte, 0, min(len(generations)+1, maxRetainedDEKGenerations))
+	retained = append(retained, bytes.Clone(superseded))
+	for _, existing := range generations {
+		if len(retained) == maxRetainedDEKGenerations {
+			break
+		}
+		retained = append(retained, bytes.Clone(existing))
+	}
+	return retained
+}
+
+// RetainDEKsFrom records other's active DEKs as retired generations of k, so a keyring
+// taken from a snapshot can still open objects written under the generation it replaces.
+func (k *Keyring) RetainDEKsFrom(other *Keyring) {
+	if other == nil {
+		return
+	}
+	other.mu.RLock()
+	supersededVaultDEK := bytes.Clone(other.data.VaultDEK)
+	supersededProjectDEKs := make(map[string][]byte, len(other.data.ProjectDEKs))
+	for project, dek := range other.data.ProjectDEKs {
+		supersededProjectDEKs[project] = bytes.Clone(dek)
+	}
+	other.mu.RUnlock()
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !bytes.Equal(k.data.VaultDEK, supersededVaultDEK) {
+		k.data.RetiredVaultDEKs = retainGeneration(k.data.RetiredVaultDEKs, supersededVaultDEK)
+	}
+	if k.data.RetiredProjectDEKs == nil {
+		k.data.RetiredProjectDEKs = make(map[string][][]byte, len(supersededProjectDEKs))
+	}
+	for project, superseded := range supersededProjectDEKs {
+		if bytes.Equal(k.data.ProjectDEKs[project], superseded) {
+			continue
+		}
+		k.data.RetiredProjectDEKs[project] = retainGeneration(k.data.RetiredProjectDEKs[project], superseded)
+	}
+}
+
+// DropRetiredDEKs discards every retained generation. Callers invoke it only after every
+// object has been re-encrypted under the active keys and that write has been persisted.
+func (k *Keyring) DropRetiredDEKs() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.data.RetiredVaultDEKs) == 0 && len(k.data.RetiredProjectDEKs) == 0 {
+		return false
+	}
+	k.data.RetiredVaultDEKs = nil
+	k.data.RetiredProjectDEKs = nil
+	return true
+}
+
+// RetiredGenerationCount reports how many superseded generations the keyring retains.
+func (k *Keyring) RetiredGenerationCount() int {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	count := len(k.data.RetiredVaultDEKs)
+	for _, generations := range k.data.RetiredProjectDEKs {
+		count += len(generations)
+	}
+	return count
+}
+
+// State returns a deep copy of the keyring's key material, so a caller that mutates the
+// keyring in memory can restore it when the matching persistence fails.
+func (k *Keyring) State() *KeyringState {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return &KeyringState{kek: bytes.Clone(k.kek), data: cloneKeyringData(k.data)}
+}
+
+// RestoreState reverts the keyring to a snapshot taken by State.
+func (k *Keyring) RestoreState(state *KeyringState) {
+	if state == nil {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.kek = bytes.Clone(state.kek)
+	k.data = cloneKeyringData(state.data)
+}
+
+// KeyringState is an opaque snapshot of a keyring's key material.
+type KeyringState struct {
+	kek  []byte
+	data KeyringData
+}
+
+func cloneKeyringData(data KeyringData) KeyringData {
+	cloned := data
+	cloned.VaultDEK = bytes.Clone(data.VaultDEK)
+	cloned.SigningPrivateKey = bytes.Clone(data.SigningPrivateKey)
+	cloned.SigningPublicKey = bytes.Clone(data.SigningPublicKey)
+	cloned.ProjectDEKs = make(map[string][]byte, len(data.ProjectDEKs))
+	for project, dek := range data.ProjectDEKs {
+		cloned.ProjectDEKs[project] = bytes.Clone(dek)
+	}
+	cloned.RetiredVaultDEKs = cloneGenerations(data.RetiredVaultDEKs)
+	if data.RetiredProjectDEKs != nil {
+		cloned.RetiredProjectDEKs = make(map[string][][]byte, len(data.RetiredProjectDEKs))
+		for project, generations := range data.RetiredProjectDEKs {
+			cloned.RetiredProjectDEKs[project] = cloneGenerations(generations)
+		}
+	}
+	return cloned
+}
+
+func cloneGenerations(generations [][]byte) [][]byte {
+	if generations == nil {
+		return nil
+	}
+	cloned := make([][]byte, 0, len(generations))
+	for _, dek := range generations {
+		cloned = append(cloned, bytes.Clone(dek))
+	}
+	return cloned
 }

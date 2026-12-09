@@ -142,11 +142,12 @@ func TestKeyringLifecycleAndRotation(t *testing.T) {
 	assert.False(t, createdAgain)
 	assert.Equal(t, dek, dekAgain)
 
-	projectBlob, err := keyring.SealProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", []byte("secret-value"))
+	projectPlaintext := []byte("secret-value")
+	projectBlob, err := keyring.SealProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectPlaintext)
 	require.NoError(t, err)
-	projectPlaintext, err := keyring.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
+	openedPlaintext, err := keyring.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
 	require.NoError(t, err)
-	assert.Equal(t, []byte("secret-value"), projectPlaintext)
+	assert.Equal(t, projectPlaintext, openedPlaintext)
 
 	marshaled, err := keyring.Marshal()
 	require.NoError(t, err)
@@ -187,8 +188,30 @@ func TestKeyringLifecycleAndRotation(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, oldProjectDEK, newProjectDEK, "expected project DEK to change after rotation")
 
-	_, err = reopened.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
-	require.Error(t, err, "expected old ciphertext to fail opening with rotated DEK")
+	// Rotation retains the superseded generation, so an object not yet re-encrypted
+	// still opens. This is what lets an interrupted rewrap be resumed instead of
+	// leaving objects the persisted keyring cannot decrypt.
+	plaintext, err := reopened.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
+	require.NoError(t, err, "expected the retained generation to open pre-rotation ciphertext")
+	assert.Equal(t, projectPlaintext, plaintext)
+	assert.Equal(t, 2, reopened.RetiredGenerationCount(), "one vault DEK and one project DEK generation")
+
+	// Retention survives a persist/reopen cycle, so a restart mid-rewrap still reads.
+	retainedBlob, err := reopened.Marshal()
+	require.NoError(t, err)
+	reopenedAgain, err := crypto.UnmarshalKeyring(newKEK, retainedBlob)
+	require.NoError(t, err)
+	plaintext, err = reopenedAgain.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
+	require.NoError(t, err)
+	assert.Equal(t, projectPlaintext, plaintext)
+
+	// Once every object has been re-encrypted, the superseded keys are dropped and the
+	// old ciphertext is no longer readable.
+	assert.True(t, reopenedAgain.DropRetiredDEKs())
+	assert.False(t, reopenedAgain.DropRetiredDEKs())
+	assert.Equal(t, 0, reopenedAgain.RetiredGenerationCount())
+	_, err = reopenedAgain.OpenProjectObject("uzirctl", "secret:v1:uzirctl:prod:/:KEY", projectBlob)
+	require.Error(t, err, "expected old ciphertext to fail once retained generations are dropped")
 
 	assert.True(t, reopened.DeleteProjectDEK("uzirctl"))
 	assert.False(t, reopened.DeleteProjectDEK("uzirctl"))
