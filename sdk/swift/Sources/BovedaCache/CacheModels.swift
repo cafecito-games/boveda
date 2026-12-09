@@ -237,3 +237,35 @@ public final class CachedSecretMetadata {
         )
     }
 }
+
+/// Records that an exact cache scope was synchronized, including valid zero-row responses.
+///
+/// This contains only lookup coordinates and freshness metadata. It never stores secret values.
+@Model
+public final class CachedScopeState {
+    public var profileID: UUID
+    public var projectSlug: String
+    public var environmentSlug: String
+    public var path: String
+    public var recursive: Bool
+    public var contentKind: String
+    public var syncedAt: Date
+
+    public init(
+        profileID: UUID,
+        projectSlug: String,
+        environmentSlug: String,
+        path: String,
+        recursive: Bool,
+        contentKind: String,
+        syncedAt: Date
+    ) {
+        self.profileID = profileID
+        self.projectSlug = projectSlug
+        self.environmentSlug = environmentSlug
+        self.path = path
+        self.recursive = recursive
+        self.contentKind = contentKind
+        self.syncedAt = syncedAt
+    }
+}

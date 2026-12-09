@@ -55,6 +55,7 @@ extension BovedaCacheStore {
             modelContext.insert(model)
         }
 
+        try markFolderScopeSynced(scope, at: syncedAt)
         try modelContext.save()
     }
 

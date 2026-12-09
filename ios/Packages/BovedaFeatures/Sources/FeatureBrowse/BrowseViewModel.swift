@@ -17,18 +17,21 @@ public final class BrowseViewModel {
     let dependencies: BovedaDependencies
 
     public var currentPath: SecretPath
-    public private(set) var folders: [Folder]
-    public private(set) var secrets: [SecretMetadata]
+    public internal(set) var folders: [Folder]
+    public internal(set) var secrets: [SecretMetadata]
 
     public var searchText: String
     public private(set) var isSearching: Bool
     public private(set) var searchFolderResults: [Folder]
     public private(set) var searchSecretResults: [SecretMetadata]
 
-    public private(set) var isLoading: Bool
-    public private(set) var lastLoadedAt: Date?
+    public internal(set) var isLoading: Bool
+    public internal(set) var lastLoadedAt: Date?
     public var errorMessage: String?
     public var policyDeniedReason: String?
+
+    var refreshGeneration: UInt64 = 0
+    var activeRefreshTask: Task<BrowseRefreshResult, Error>?
 
     public init(
         dependencies: BovedaDependencies,
@@ -91,52 +94,12 @@ public final class BrowseViewModel {
 
     /// Refreshes child folders and secret metadata at `currentPath` without fetching secret values.
     public func refresh() async {
-        guard
-            let project = appContext.resolvedProjectSlug,
-            let environment = appContext.resolvedEnvironmentSlug
-        else {
-            folders = []
-            secrets = []
-            clearErrors()
-            return
-        }
+        await refresh(forceRemote: false)
+    }
 
-        isLoading = true
-        clearErrors()
-        defer { isLoading = false }
-
-        do {
-            async let fetchedFolders = dependencies.folders.listFolders(
-                project: project,
-                environment: environment,
-                path: currentPath,
-                recursive: false
-            )
-            async let fetchedSecrets = dependencies.secrets.listSecrets(
-                project: project,
-                environment: environment,
-                path: currentPath,
-                recursive: false,
-                includeValues: false
-            )
-
-            let (rawFolders, rawSecrets) = try await (fetchedFolders, fetchedSecrets)
-            folders = rawFolders
-                .filter { $0.path != currentPath && $0.path.parent == currentPath }
-                .sorted { $0.path < $1.path }
-            secrets = rawSecrets
-                .map(\.metadata)
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            lastLoadedAt = Date()
-        } catch let error as BovedaError {
-            await handleError(error, clearContentOnForbidden: true)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-
-        if isSearchActive {
-            await performSearch()
-        }
+    /// Revalidates the active folder and secret metadata directly against the server.
+    public func refreshFromRemote() async {
+        await refresh(forceRemote: true)
     }
 
     /// Navigates to `path`, clears any active search query, and refreshes contents.
@@ -187,6 +150,8 @@ public final class BrowseViewModel {
             await dependencies.onCredentialInvalidated()
         case .networkUnavailable, .offlineReadOnly:
             appContext.isOffline = true
+        case .cancelled:
+            break
         default:
             errorMessage = error.localizedDescription
         }

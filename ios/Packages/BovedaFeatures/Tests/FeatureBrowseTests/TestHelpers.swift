@@ -92,14 +92,28 @@ actor SpyingSecretsRepository: SecretsRepository {
     }
 
     let backing: InMemorySecretsRepository
+    private let delayedEnvironment: String?
+    private var delayedListStarted = false
+    private var delayedListWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var putCalls: [PutCall] = []
     private(set) var listCalls: [ListCall] = []
+    private(set) var refreshCalls: [ListCall] = []
     private(set) var getSecretCount = 0
     private(set) var deleteSecretCount = 0
     private(set) var rollbackCount = 0
 
-    init(backing: InMemorySecretsRepository) {
+    init(backing: InMemorySecretsRepository, delayedEnvironment: String? = nil) {
         self.backing = backing
+        self.delayedEnvironment = delayedEnvironment
+    }
+
+    func waitForDelayedListToStart() async {
+        guard !delayedListStarted else {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            delayedListWaiters.append(continuation)
+        }
     }
 
     func listSecrets(
@@ -110,6 +124,40 @@ actor SpyingSecretsRepository: SecretsRepository {
         includeValues: Bool
     ) async throws -> [SecretRecord] {
         listCalls.append(
+            ListCall(
+                project: project,
+                environment: environment,
+                path: path,
+                recursive: recursive,
+                includeValues: includeValues
+            )
+        )
+        if environment == delayedEnvironment {
+            delayedListStarted = true
+            let waiters = delayedListWaiters
+            delayedListWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+            try await Task.sleep(for: .seconds(60))
+        }
+        return try await backing.listSecrets(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive,
+            includeValues: includeValues
+        )
+    }
+
+    func refreshSecrets(
+        project: String,
+        environment: String,
+        path: SecretPath,
+        recursive: Bool,
+        includeValues: Bool
+    ) async throws -> [SecretRecord] {
+        refreshCalls.append(
             ListCall(
                 project: project,
                 environment: environment,
@@ -216,16 +264,63 @@ actor SpyingSecretsRepository: SecretsRepository {
     }
 }
 
+actor SpyingFoldersRepository: FoldersRepository {
+    let backing: InMemoryFoldersRepository
+    private(set) var refreshCallCount = 0
+
+    init(backing: InMemoryFoldersRepository) {
+        self.backing = backing
+    }
+
+    func listFolders(
+        project: String,
+        environment: String,
+        path: SecretPath,
+        recursive: Bool
+    ) async throws -> [Folder] {
+        try await backing.listFolders(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive
+        )
+    }
+
+    func refreshFolders(
+        project: String,
+        environment: String,
+        path: SecretPath,
+        recursive: Bool
+    ) async throws -> [Folder] {
+        refreshCallCount += 1
+        return try await backing.listFolders(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive
+        )
+    }
+
+    func createFolder(project: String, environment: String, path: SecretPath) async throws -> Folder {
+        try await backing.createFolder(project: project, environment: environment, path: path)
+    }
+
+    func deleteFolder(project: String, environment: String, path: SecretPath, recursive: Bool) async throws {
+        try await backing.deleteFolder(project: project, environment: environment, path: path, recursive: recursive)
+    }
+}
+
 enum FeatureBrowseTestFactory {
     static func makeDependencies(
         environment: BovedaFakeEnvironment = BovedaFakeEnvironment.seeded(),
         secretsOverride: (any SecretsRepository)? = nil,
+        foldersOverride: (any FoldersRepository)? = nil,
         enrollmentService: any EnrollmentServicing = FakeEnrollmentService(),
         onCredentialInvalidated: @escaping @Sendable () async -> Void = {}
     ) -> BovedaDependencies {
         BovedaDependencies(
             secrets: secretsOverride ?? environment.secrets,
-            folders: environment.folders,
+            folders: foldersOverride ?? environment.folders,
             projects: environment.projects,
             identities: environment.identities,
             audit: environment.audit,

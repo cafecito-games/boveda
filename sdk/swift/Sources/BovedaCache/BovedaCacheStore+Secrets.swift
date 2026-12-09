@@ -66,6 +66,7 @@ extension BovedaCacheStore {
             modelContext.insert(model)
         }
 
+        try markSecretScopeSynced(scope, at: syncedAt)
         try modelContext.save()
     }
 

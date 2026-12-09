@@ -90,7 +90,7 @@ public struct BrowseView: View {
             }
         }
         .refreshable {
-            await viewModel.refresh()
+            await viewModel.refreshFromRemote()
         }
         .navigationDestination(for: SecretMetadata.self) { secret in
             SecretDetailView(

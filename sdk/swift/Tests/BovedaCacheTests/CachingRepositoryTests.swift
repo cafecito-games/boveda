@@ -155,6 +155,75 @@ struct CachingSecretsRepositoryTests {
         return SecretRecord(metadata: metadata, value: SecretValue(utf8: plaintext), encoding: .utf8)
     }
 
+    @Test("A synchronized empty secret scope remains a cache hit while offline")
+    func emptySecretScopeRemainsCacheHit() async throws {
+        let profileID = UUID()
+        let cache = try BovedaCacheStore.inMemory()
+        let remote = GatedSecretsRepository(inner: InMemorySecretsRepository())
+        let onlineFlag = OnlineFlag(true)
+        let repository = CachingSecretsRepository(
+            remote: remote,
+            cache: cache,
+            profileID: profileID,
+            isOnline: { await onlineFlag.value }
+        )
+
+        let initial = try await repository.listSecrets(project: "app", environment: "prod")
+        #expect(initial.isEmpty)
+        #expect(await remote.listCallCount == 1)
+
+        await onlineFlag.set(false)
+        let cached = try await repository.listSecrets(project: "app", environment: "prod")
+        #expect(cached.isEmpty)
+        #expect(await remote.listCallCount == 1)
+    }
+
+    @Test("Legacy non-empty secret rows remain cache hits without scope state")
+    func legacySecretRowsRemainCacheHits() async throws {
+        let profileID = UUID()
+        let cache = try BovedaCacheStore.inMemory()
+        let record = Self.makeSampleSecretRecord()
+        try await cache.upsertSecretMetadata(
+            record.metadata,
+            profileID: profileID,
+            syncedAt: record.metadata.updatedAt
+        )
+        let remote = GatedSecretsRepository(inner: InMemorySecretsRepository())
+        let repository = CachingSecretsRepository(
+            remote: remote,
+            cache: cache,
+            profileID: profileID,
+            isOnline: { false }
+        )
+
+        let cached = try await repository.listSecrets(project: "app", environment: "prod")
+
+        #expect(cached.map(\.metadata.name) == ["API_KEY"])
+        #expect(await remote.listCallCount == 0)
+    }
+
+    @Test("Protocol refresh bypasses an empty cached secret scope")
+    func protocolRefreshBypassesEmptySecretCache() async throws {
+        let remote = GatedSecretsRepository(inner: InMemorySecretsRepository())
+        let concrete = CachingSecretsRepository(
+            remote: remote,
+            cache: try BovedaCacheStore.inMemory(),
+            profileID: UUID()
+        )
+        let repository: any SecretsRepository = concrete
+
+        _ = try await repository.listSecrets(project: "app", environment: "prod")
+        _ = try await repository.refreshSecrets(
+            project: "app",
+            environment: "prod",
+            path: .root,
+            recursive: false,
+            includeValues: false
+        )
+
+        #expect(await remote.listCallCount == 2)
+    }
+
     @Test("CachingSecretsRepository returns cached metadata immediately and updates via background revalidation")
     func secretsCacheFirstAndRevalidation() async throws {
         let profileID = UUID()

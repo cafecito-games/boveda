@@ -31,6 +31,8 @@ public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
     case credentialInvalidated
     /// Write operation attempted while offline or against a read-only cache.
     case offlineReadOnly
+    /// Request work was cancelled or superseded before completion.
+    case cancelled
     /// Unclassified transport or serialization error.
     case transport(message: String)
 
@@ -69,6 +71,8 @@ public enum BovedaError: Error, LocalizedError, Sendable, Equatable {
             return "Device credentials are no longer valid. Re-enroll this device to continue."
         case .offlineReadOnly:
             return "Cannot modify secrets while offline."
+        case .cancelled:
+            return "Request was cancelled."
         case .transport(let message):
             return message.isEmpty ? "A network transport error occurred." : message
         }

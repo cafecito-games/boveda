@@ -60,8 +60,7 @@ public final class CachingFoldersRepository: FoldersRepository, Sendable {
             path: path,
             recursive: recursive
         )
-        let cached = try await cache.cachedFolders(in: scope)
-        if !cached.isEmpty {
+        if let cached = try await cache.cachedFolderSnapshot(in: scope) {
             await scheduleRevalidation(in: scope)
             return cached
         }
@@ -73,7 +72,7 @@ public final class CachingFoldersRepository: FoldersRepository, Sendable {
     }
 
     /// Forces an inline remote refresh of cached folders for the given scope.
-    public func revalidateFolders(
+    public func refreshFolders(
         project: String,
         environment: String,
         path: SecretPath = .root,
@@ -90,6 +89,21 @@ public final class CachingFoldersRepository: FoldersRepository, Sendable {
             recursive: recursive
         )
         return try await fetchAndCacheFolders(in: scope)
+    }
+
+    /// Compatibility alias for callers that used the concrete cache API.
+    public func revalidateFolders(
+        project: String,
+        environment: String,
+        path: SecretPath = .root,
+        recursive: Bool = false
+    ) async throws -> [Folder] {
+        try await refreshFolders(
+            project: project,
+            environment: environment,
+            path: path,
+            recursive: recursive
+        )
     }
 
     /// Awaits completion of any in-flight background revalidation tasks.

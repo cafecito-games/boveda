@@ -10,6 +10,119 @@ import Testing
 
 @Suite("BrowseViewModel")
 struct BrowseViewModelTests {
+    @Test("Cancellation preserves the last successful Browse state without showing an error")
+    func cancellationPreservesBrowseState() async throws {
+        let (defaults, suiteName) = FeatureBrowseTestFactory.makeEphemeralUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let env = BovedaFakeEnvironment.seeded()
+        let appContext = AppContext(userDefaults: defaults)
+        await appContext.loadProjects(using: env.projects)
+        appContext.select(projectSlug: "platform", environmentSlug: "prod")
+        let viewModel = BrowseViewModel(
+            dependencies: FeatureBrowseTestFactory.makeDependencies(environment: env),
+            appContext: appContext,
+            initialPath: SecretPath("/services/auth")
+        )
+
+        await viewModel.refresh()
+        let initialSecrets = viewModel.secrets
+        let initialLoadedAt = try #require(viewModel.lastLoadedAt)
+        await env.secrets.setNextError(.cancelled)
+
+        await viewModel.refresh()
+
+        #expect(viewModel.secrets == initialSecrets)
+        #expect(viewModel.lastLoadedAt == initialLoadedAt)
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.policyDeniedReason == nil)
+        #expect(!viewModel.isOffline)
+    }
+
+    @Test("Pull-to-refresh uses protocol-level remote refresh for folders and secrets")
+    func pullToRefreshForcesRemoteRefresh() async {
+        let (defaults, suiteName) = FeatureBrowseTestFactory.makeEphemeralUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let env = BovedaFakeEnvironment.seeded()
+        let secrets = SpyingSecretsRepository(backing: env.secrets)
+        let folders = SpyingFoldersRepository(backing: env.folders)
+        let appContext = AppContext(userDefaults: defaults)
+        await appContext.loadProjects(using: env.projects)
+        appContext.select(projectSlug: "platform", environmentSlug: "prod")
+        let viewModel = BrowseViewModel(
+            dependencies: FeatureBrowseTestFactory.makeDependencies(
+                environment: env,
+                secretsOverride: secrets,
+                foldersOverride: folders
+            ),
+            appContext: appContext
+        )
+
+        await viewModel.refreshFromRemote()
+
+        #expect(await secrets.refreshCalls.count == 1)
+        #expect(await folders.refreshCallCount == 1)
+        #expect(viewModel.errorMessage == nil)
+    }
+
+    @Test("A newer context refresh cancels stale work and is the only result that commits")
+    func newerContextRefreshWins() async {
+        let (defaults, suiteName) = FeatureBrowseTestFactory.makeEphemeralUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let env = BovedaFakeEnvironment.seeded()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let records = [
+            Self.makeRootRecord(environment: "prod", name: "stale", date: now),
+            Self.makeRootRecord(environment: "dev", name: "current", date: now),
+        ]
+        let secrets = SpyingSecretsRepository(
+            backing: InMemorySecretsRepository(initialRecords: records),
+            delayedEnvironment: "prod"
+        )
+        let appContext = AppContext(userDefaults: defaults)
+        await appContext.loadProjects(using: env.projects)
+        appContext.select(projectSlug: "platform", environmentSlug: "prod")
+        let viewModel = BrowseViewModel(
+            dependencies: FeatureBrowseTestFactory.makeDependencies(
+                environment: env,
+                secretsOverride: secrets
+            ),
+            appContext: appContext
+        )
+
+        let staleRefresh = Task { await viewModel.refresh() }
+        await secrets.waitForDelayedListToStart()
+        await viewModel.selectContext(projectSlug: "platform", environmentSlug: "dev")
+        await staleRefresh.value
+
+        #expect(viewModel.secrets.map(\.name) == ["current"])
+        #expect(viewModel.errorMessage == nil)
+        #expect(!viewModel.isLoading)
+        #expect(appContext.resolvedEnvironmentSlug == "dev")
+    }
+
+    private static func makeRootRecord(environment: String, name: String, date: Date) -> SecretRecord {
+        SecretRecord(
+            metadata: SecretMetadata(
+                project: "platform",
+                environment: environment,
+                path: .root,
+                name: name,
+                version: 1,
+                byteLength: 0,
+                sha256: name,
+                createdAt: date,
+                updatedAt: date,
+                createdBy: "test",
+                updatedBy: "test"
+            ),
+            value: nil,
+            encoding: nil
+        )
+    }
+
     @Test("Navigates nested folder paths, maintains breadcrumbs, and fetches metadata without values")
     func folderNavigationAndBreadcrumbs() async {
         let (defaults, suiteName) = FeatureBrowseTestFactory.makeEphemeralUserDefaults()
