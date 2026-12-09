@@ -144,6 +144,19 @@ tasks:
     cmds:
       - docker compose -f docker-compose.demo.yaml down -v
 
+  infra:linode:check:
+    desc: Format-check, validate, and test the generic Linux module and Linode deployment
+    dir: deploy/tofu
+    cmds:
+      - tofu fmt -check -recursive
+      - tofu -chdir=modules/linux-host init -backend=false -input=false
+      - tofu -chdir=modules/linux-host validate
+      - tofu -chdir=modules/linux-host test
+      - tofu -chdir=linode init -backend=false -input=false
+      - tofu -chdir=linode validate
+      - tofu -chdir=linode test
+      - shellcheck linode/scripts/configure.sh linode/scripts/backup-kek.sh
+
   # --- Go SDK (sdk/go) tasks ---
 
   sdk:go:build:
