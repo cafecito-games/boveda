@@ -25,11 +25,11 @@ The workflow publishes the SDK, opens the server dependency PR, and enables
 auto-merge. Once the required checks pass and the PR merges, GoReleaser
 publishes the server from the PR's merge commit.
 
-Install a GitHub App on this repository with **Contents** and **Pull requests**
-read/write permissions. Set the repository Actions variable
-`RELEASE_APP_CLIENT_ID` to the App's client ID and the Actions secret
-`RELEASE_APP_PRIVATE_KEY` to its private key. Enable repository auto-merge and
-allow squash merges. The workflow keeps the required checks on `main` in place.
+The workflow uses the organization's `cafecito-ci-bot` app through the Actions
+secrets `CAFECITO_CI_BOT_APP_ID` and `CAFECITO_CI_BOT_PRIVATE_KEY` shared with
+Boveda. The app needs **Contents** and **Pull requests** read/write permissions.
+Repository auto-merge and squash merges must be enabled. The workflow keeps
+the required checks on `main` in place.
 
 The workflow waits up to 30 minutes for the dependency PR. Check the PR linked
 in the run summary if checks fail or the wait times out. Once the PR can merge,
