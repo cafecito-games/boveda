@@ -118,14 +118,15 @@ func (b *Broker) LogSinkFilesystem(ctx context.Context) SinkFilesystemInfo {
 }
 
 func resolveInspectPath(sinkPath string) (string, error) {
-	trimmed := strings.TrimSpace(sinkPath)
-	if trimmed == "" {
+	if strings.TrimSpace(sinkPath) == "" {
 		return "", errors.New("sink path is empty")
 	}
 
-	absPath, err := filepath.Abs(trimmed)
+	// Preserve sinkPath verbatim (do not trim whitespace) so inspection checks the
+	// exact directory that writeSinkAtomicFile will create and write into.
+	absPath, err := filepath.Abs(sinkPath)
 	if err != nil {
-		absPath = filepath.Clean(trimmed)
+		absPath = filepath.Clean(sinkPath)
 	}
 
 	candidate := filepath.Dir(absPath)

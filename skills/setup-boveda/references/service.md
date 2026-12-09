@@ -293,6 +293,7 @@ BOVEDA_REAL=$(readlink -f "$(command -v boveda)")
 sudo install -m 0755 -o root -g wheel "$BOVEDA_REAL" /usr/local/bin/boveda
 
 sudo install -d -o root -g wheel -m 0700 /etc/boveda
+sudo install -d -o root -g boveda-readers -m 0750 /var/run/boveda
 # Place 0400 root:wheel app.client-id, app.client-secret, and agent-app.yaml (sink_path: /var/run/boveda/app-token)
 
 sudo install -m 0644 -o root -g wheel \

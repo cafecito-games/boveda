@@ -395,8 +395,12 @@ func (b *Broker) writeSinkAtomic(ctx context.Context, token string) error {
 
 func (b *Broker) writeSinkAtomicFile(token string) error {
 	sinkDirectory := filepath.Dir(b.config.SinkPath)
-	if err := os.MkdirAll(sinkDirectory, 0o750); err != nil {
+	createdDirs, err := prepareSinkDirectoryOS(sinkDirectory)
+	if err != nil {
 		return fmt.Errorf("create sink directory %q: %w", sinkDirectory, err)
+	}
+	if err := alignSinkDirectoryGroupOS(sinkDirectory, createdDirs); err != nil {
+		return err
 	}
 
 	tempFile, err := os.CreateTemp(sinkDirectory, ".boveda-token-*")
@@ -414,6 +418,10 @@ func (b *Broker) writeSinkAtomicFile(token string) error {
 	if _, err := tempFile.WriteString(token); err != nil {
 		_ = tempFile.Close()
 		return fmt.Errorf("write temp sink file: %w", err)
+	}
+	if err := alignTempSinkFileGroupOS(tempFile); err != nil {
+		_ = tempFile.Close()
+		return err
 	}
 	if err := tempFile.Chmod(os.FileMode(b.config.SinkMode)); err != nil {
 		_ = tempFile.Close()

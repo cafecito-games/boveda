@@ -513,3 +513,186 @@ func TestParseApplePlistEdgeCases(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestResolveInspectPathPreservesLeadingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	expectedCWD, err := filepath.EvalSymlinks(cwd)
+	require.NoError(t, err)
+
+	// A sinkPath with leading whitespace is treated as a relative path by os.MkdirAll/os.CreateTemp,
+	// NOT as /dev/shm/token. resolveInspectPath must inspect the same directory (cwd),
+	// not /dev/shm.
+	inspected, err := resolveInspectPath(" /dev/shm/token")
+	require.NoError(t, err)
+	assert.Equal(t, expectedCWD, inspected)
+}
+
+func TestAlignDarwinSinkDirectoriesAndTempFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("aligns newly created nested directories under root LaunchDaemon", func(t *testing.T) {
+		t.Parallel()
+		var chowned []string
+		err := alignDarwinSinkDirectories(
+			"/var/run/boveda/app",
+			[]string{"/var/run/boveda", "/var/run/boveda/app"},
+			sinkGroupOps{
+				geteuid: func() int { return 0 },
+				getegid: func() int { return 501 },
+				statUID: func(string) (int, int, bool, error) {
+					return 0, 501, true, nil
+				},
+				chown: func(path string, uid, gid int) error {
+					assert.Equal(t, -1, uid)
+					assert.Equal(t, 501, gid)
+					chowned = append(chowned, path)
+					return nil
+				},
+			},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/var/run/boveda", "/var/run/boveda/app"}, chowned)
+	})
+
+	t.Run("self-heals existing root:wheel sink directory when running under reader group", func(t *testing.T) {
+		t.Parallel()
+		var chowned []string
+		err := alignDarwinSinkDirectories(
+			"/var/run/boveda",
+			nil,
+			sinkGroupOps{
+				geteuid: func() int { return 0 },
+				getegid: func() int { return 501 },
+				statUID: func(path string) (int, int, bool, error) {
+					assert.Equal(t, "/var/run/boveda", path)
+					return 0, 0, true, nil
+				},
+				chown: func(path string, uid, gid int) error {
+					assert.Equal(t, -1, uid)
+					assert.Equal(t, 501, gid)
+					chowned = append(chowned, path)
+					return nil
+				},
+			},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/var/run/boveda"}, chowned)
+	})
+
+	t.Run("does not chown protected system directories like /var/run or /tmp", func(t *testing.T) {
+		t.Parallel()
+		var chowned []string
+		for _, protected := range []string{"/", "/tmp", "/var/run", "/private/var/run"} {
+			err := alignDarwinSinkDirectories(
+				protected,
+				[]string{protected},
+				sinkGroupOps{
+					geteuid: func() int { return 0 },
+					getegid: func() int { return 501 },
+					statUID: func(string) (int, int, bool, error) {
+						return 0, 0, true, nil
+					},
+					chown: func(path string, _, _ int) error {
+						chowned = append(chowned, path)
+						return nil
+					},
+				},
+			)
+			require.NoError(t, err)
+		}
+		assert.Empty(t, chowned)
+	})
+
+	t.Run("egid 0 (wheel, e.g. sudo --once) never overwrites existing reader group", func(t *testing.T) {
+		t.Parallel()
+		chownCalled := false
+		err := alignDarwinSinkDirectories(
+			"/var/run/boveda",
+			[]string{"/var/run/boveda"},
+			sinkGroupOps{
+				geteuid: func() int { return 0 },
+				getegid: func() int { return 0 },
+				statUID: func(string) (int, int, bool, error) {
+					return 0, 501, true, nil
+				},
+				chown: func(string, int, int) error {
+					chownCalled = true
+					return nil
+				},
+			},
+		)
+		require.NoError(t, err)
+		assert.False(t, chownCalled)
+	})
+
+	t.Run("root chown error fails closed while non-root is best-effort", func(t *testing.T) {
+		t.Parallel()
+		boom := errors.New("operation not permitted")
+
+		err := alignDarwinSinkDirectories(
+			"/var/run/boveda",
+			[]string{"/var/run/boveda"},
+			sinkGroupOps{
+				geteuid: func() int { return 0 },
+				getegid: func() int { return 501 },
+				statUID: func(string) (int, int, bool, error) { return 0, 0, true, nil },
+				chown:   func(string, int, int) error { return boom },
+			},
+		)
+		require.ErrorIs(t, err, boom)
+
+		err = alignDarwinSinkDirectories(
+			"/var/run/boveda",
+			[]string{"/var/run/boveda"},
+			sinkGroupOps{
+				geteuid: func() int { return 502 },
+				getegid: func() int { return 501 },
+				statUID: func(string) (int, int, bool, error) { return 502, 0, true, nil },
+				chown:   func(string, int, int) error { return boom },
+			},
+		)
+		require.NoError(t, err)
+	})
+
+	t.Run("aligns temp sink file group when inherited group differs from egid", func(t *testing.T) {
+		t.Parallel()
+		gotUID, gotGID := 0, 0
+		err := alignDarwinTempSinkFile(0, 501, 0, func(uid, gid int) error {
+			gotUID, gotGID = uid, gid
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, -1, gotUID)
+		assert.Equal(t, 501, gotGID)
+
+		// Matching GID or egid == 0 is a no-op.
+		called := false
+		require.NoError(t, alignDarwinTempSinkFile(0, 501, 501, func(int, int) error {
+			called = true
+			return nil
+		}))
+		require.NoError(t, alignDarwinTempSinkFile(0, 0, 501, func(int, int) error {
+			called = true
+			return nil
+		}))
+		assert.False(t, called)
+	})
+}
+
+func TestCollectMissingDirectories(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	nested := filepath.Join(base, "a", "b", "c")
+	missing := collectMissingDirectories(nested)
+	assert.Equal(t, []string{
+		filepath.Join(base, "a"),
+		filepath.Join(base, "a", "b"),
+		filepath.Join(base, "a", "b", "c"),
+	}, missing)
+
+	assert.Empty(t, collectMissingDirectories(base))
+}

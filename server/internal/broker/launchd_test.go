@@ -100,7 +100,14 @@ func TestShippedLaunchdDaemonPlistAndDocs(t *testing.T) {
 		"dseditgroup",
 		"Spotlight",
 		"/opt/homebrew/bin/boveda",
+		"sudo install -d -o root -g boveda-readers -m 0750 /var/run/boveda",
 	} {
 		assert.Contains(t, readme, requiredSnippet, "launchd README must document %q", requiredSnippet)
 	}
+
+	preCreateIdx := strings.Index(readme, "sudo install -d -o root -g boveda-readers -m 0750 /var/run/boveda")
+	onceIdx := strings.Index(readme, "sudo /usr/local/bin/boveda agent --config /etc/boveda/agent-app.yaml --once --json")
+	require.Greater(t, preCreateIdx, -1)
+	require.Greater(t, onceIdx, -1)
+	assert.Less(t, preCreateIdx, onceIdx, "README must pre-create /var/run/boveda with root:boveda-readers before running --once as root")
 }

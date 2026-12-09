@@ -80,11 +80,14 @@ sudo chown root:wheel /etc/boveda/agent-app.yaml
 sudo chmod 0400 /etc/boveda/agent-app.yaml
 ```
 
-Test once as root before enabling the daemon:
+Pre-create `/var/run/boveda` with `root:boveda-readers` (`0750`) before running a one-shot test as `root`:
 
 ```sh
+sudo install -d -o root -g boveda-readers -m 0750 /var/run/boveda
 sudo /usr/local/bin/boveda agent --config /etc/boveda/agent-app.yaml --once --json
 ```
+
+> **macOS group inheritance note:** On macOS (BSD filesystem semantics), newly created directories and files inherit their parent directory's GID (`/var/run` is `root:wheel`), not the process's effective GID. Pre-creating `/var/run/boveda` as `root:boveda-readers` ensures `sudo ... --once` writes a `boveda-readers`-readable token immediately. When running under `/Library/LaunchDaemons/games.cafecito.boveda-agent.plist` (`UserName=root`, `GroupName=boveda-readers`), `boveda agent` explicitly aligns newly created sink directories and token files to its effective group (`boveda-readers`) so `/var/run/boveda` stays readable by `boveda-readers` even after macOS clears `/var/run` on reboot.
 
 ### 3. Install and bootstrap the LaunchDaemon
 
@@ -108,7 +111,8 @@ sudo launchctl print system/games.cafecito.boveda-agent | head -n 30
 # Confirm startup logs (includes backing filesystem report)
 tail -n 30 /var/log/boveda-agent.log
 
-# Confirm the operator can read the rotating token sink but cannot access /etc/boveda
+# Confirm the operator can read the rotating token sink (owned by root:boveda-readers)
+# and cannot list or read /etc/boveda
 ls -ld /var/run/boveda /var/run/boveda/app-token
 test -r /var/run/boveda/app-token && echo "sink readable by $USER"
 ls /etc/boveda 2>&1 || true   # expected: Permission denied
