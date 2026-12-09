@@ -59,6 +59,11 @@ storage:
   access_key_env: "BOVEDA_S3_ACCESS_KEY"
   secret_key_env: "BOVEDA_S3_SECRET_KEY"
 
+  # Maximum bytes a single object read will buffer. A stored object larger than this
+  # is refused rather than loaded, so a compromised or hostile object store cannot
+  # exhaust server memory (default 64 MiB).
+  max_object_bytes: 67108864
+
   # Path-style addressing works reliably across Linode Object Storage / Ceph RGW and MinIO.
   # Set true if your provider requires virtual-hosted-style bucket URLs.
   virtual_host_style: false

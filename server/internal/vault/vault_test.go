@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -711,4 +712,32 @@ func TestIdentityRevocationDisabledCIDRsAndListOnlyPermissions(t *testing.T) {
 		ClientSecret: secondSecret.ClientSecret,
 	}, model.ListenerWorkload, "198.51.100.12", "req-disabled")
 	require.ErrorIs(t, err, model.ErrUnauthorized, "expected ErrUnauthorized for disabled identity")
+}
+
+func TestRestoreRefusesOversizedDecompressedBundle(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := storage.NewMemoryStore("bomb")
+	kekHex := testKEKHex(t)
+	vaultEngine, admin := openTestVault(t, store, kekHex, nil)
+
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	defer func() { _ = encoder.Close() }()
+
+	// A small bundle that expands past the decompression ceiling must be refused
+	// instead of buffered. It is sealed under the live KEK so the size check, not the
+	// AEAD, is what rejects it.
+	compressed := encoder.EncodeAll(make([]byte, maxBackupDecompressedBytes+1), nil)
+	require.Less(t, len(compressed), 1<<20, "the test input should be small relative to what it expands to")
+
+	kek, err := config.DecodeMasterKey(kekHex)
+	require.NoError(t, err)
+	sealed, err := crypto.Seal(kek, vaultEngine.keyring.ActiveKEKID(), []byte(backupAAD), compressed)
+	require.NoError(t, err)
+
+	err = vaultEngine.RestoreBackup(ctx, admin, sealed)
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+	assert.Contains(t, err.Error(), "decompress backup bundle")
 }

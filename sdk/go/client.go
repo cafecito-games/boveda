@@ -24,7 +24,14 @@ const (
 	defaultMaxAttempts    = 4
 	defaultRetryBaseDelay = 250 * time.Millisecond
 	maxErrorBodyLength    = 512
+
+	// defaultMaxResponseBytes bounds how much of a response body is buffered, so a
+	// server or anything able to answer for it cannot exhaust the client's memory.
+	defaultMaxResponseBytes int64 = 32 << 20 // 32 MiB
 )
+
+// ErrResponseTooLarge is returned when a response body exceeds the client's limit.
+var ErrResponseTooLarge = errors.New("boveda client: response body exceeds the configured limit")
 
 // Option configures a Boveda API Client.
 type Option func(*Client)
@@ -65,6 +72,16 @@ func WithRetryBaseDelay(delay time.Duration) Option {
 	}
 }
 
+// WithMaxResponseBytes sets the maximum response body size the client will buffer.
+// A larger body fails with ErrResponseTooLarge. Values of zero or less are ignored.
+func WithMaxResponseBytes(limit int64) Option {
+	return func(client *Client) {
+		if limit > 0 {
+			client.maxResponseBytes = limit
+		}
+	}
+}
+
 // WithFolderCache enables or disables per-folder secret value caching across GetSecret and ListSecrets calls.
 func WithFolderCache(enabled bool) Option {
 	return func(client *Client) {
@@ -86,6 +103,7 @@ type Client struct {
 	retryBaseDelay     time.Duration
 	authenticator      Authenticator
 	folderCacheEnabled bool
+	maxResponseBytes   int64
 
 	mu          sync.Mutex
 	accessToken string
@@ -101,12 +119,13 @@ func New(baseURL string, options ...Option) (*Client, error) {
 	}
 
 	client := &Client{
-		baseURL:        trimmed,
-		httpClient:     &http.Client{},
-		requestTimeout: defaultRequestTimeout,
-		maxAttempts:    defaultMaxAttempts,
-		retryBaseDelay: defaultRetryBaseDelay,
-		folderCache:    make(map[string]cachedFolder),
+		baseURL:          trimmed,
+		httpClient:       &http.Client{},
+		requestTimeout:   defaultRequestTimeout,
+		maxAttempts:      defaultMaxAttempts,
+		retryBaseDelay:   defaultRetryBaseDelay,
+		maxResponseBytes: defaultMaxResponseBytes,
+		folderCache:      make(map[string]cachedFolder),
 	}
 	for _, option := range options {
 		if option != nil {
@@ -773,9 +792,17 @@ func (c *Client) attemptRaw(ctx context.Context, method, endpoint, path string, 
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	payload, err := io.ReadAll(response.Body)
+	limit := c.maxResponseBytes
+	if limit <= 0 {
+		limit = defaultMaxResponseBytes
+	}
+	// Read one byte past the limit so an oversized body is detected without buffering it.
+	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, ctx.Err() == nil, fmt.Errorf("boveda client: read %s %s response: %w", method, path, err)
+	}
+	if int64(len(payload)) > limit {
+		return nil, false, fmt.Errorf("%w: %s %s returned more than %d bytes", ErrResponseTooLarge, method, path, limit)
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {

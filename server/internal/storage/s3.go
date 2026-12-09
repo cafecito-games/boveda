@@ -33,6 +33,9 @@ const (
 	defaultS3HTTPTimeout = 30 * time.Second
 	maxErrorBodyBytes    = 4096
 	maxListPages         = 10000
+	// maxListResponseBytes bounds one ListObjectsV2 XML page. Pages hold at most
+	// 1000 keys, so a response beyond this is not a page this client asked for.
+	maxListResponseBytes = 8 << 20 // 8 MiB
 )
 
 // S3Option customizes an S3Store instance.
@@ -75,6 +78,15 @@ type S3Store struct {
 	virtualHostStyle bool
 	httpClient       *http.Client
 	now              func() time.Time
+	maxObjectBytes   int64
+}
+
+// WithMaxObjectBytes bounds how many bytes a single Get will read. Values of zero or
+// less select DefaultMaxObjectBytes.
+func WithMaxObjectBytes(limit int64) S3Option {
+	return func(store *S3Store) {
+		store.maxObjectBytes = resolveMaxObjectBytes(limit)
+	}
 }
 
 // NewS3Store constructs an S3Store from StorageConfig.
@@ -119,6 +131,7 @@ func NewS3Store(cfg config.StorageConfig, options ...S3Option) (*S3Store, error)
 		secretKey:        cfg.SecretKey,
 		virtualHostStyle: cfg.VirtualHostStyle,
 		httpClient:       &http.Client{Timeout: defaultS3HTTPTimeout},
+		maxObjectBytes:   resolveMaxObjectBytes(cfg.MaxObjectBytes),
 		now:              func() time.Time { return time.Now().UTC() },
 	}
 	for _, option := range options {
@@ -173,9 +186,15 @@ func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, fmt.Errorf("s3 get %q: unexpected status %d: %s", key, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	data, err := io.ReadAll(response.Body)
+	limit := resolveMaxObjectBytes(s.maxObjectBytes)
+	// Read one byte past the limit so an oversized object is reported without
+	// buffering all of it.
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read s3 object %q: %w", key, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: %q exceeds %d bytes", ErrObjectTooLarge, key, limit)
 	}
 	return data, nil
 }
@@ -298,10 +317,13 @@ func (s *S3Store) List(ctx context.Context, prefix string) ([]ObjectInfo, error)
 			return nil, fmt.Errorf("s3 list %q: %w", prefix, err)
 		}
 
-		body, readErr := io.ReadAll(response.Body)
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxListResponseBytes+1))
 		_ = response.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("read s3 list response: %w", readErr)
+		}
+		if len(body) > maxListResponseBytes {
+			return nil, fmt.Errorf("%w: list page for %q exceeds %d bytes", ErrObjectTooLarge, prefix, maxListResponseBytes)
 		}
 		if response.StatusCode != http.StatusOK {
 			snippet := strings.TrimSpace(string(body))

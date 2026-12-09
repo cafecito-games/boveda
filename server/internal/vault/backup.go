@@ -25,6 +25,11 @@ import (
 const (
 	backupFormatVersion = 1
 	backupAAD           = "backup:v1"
+
+	// maxBackupDecompressedBytes bounds how much a restore will decompress. A bundle
+	// that expands past this is refused instead of being buffered, so a small hostile
+	// input cannot exhaust memory.
+	maxBackupDecompressedBytes = 512 << 20 // 512 MiB
 )
 
 type backupSnapshot struct {
@@ -240,7 +245,11 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 		return fmt.Errorf("%w: decrypt backup bundle: %v", model.ErrInvalidInput, err)
 	}
 
-	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	decoder, err := zstd.NewReader(
+		nil,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(maxBackupDecompressedBytes),
+	)
 	if err != nil {
 		return fmt.Errorf("create backup zstd decoder: %w", err)
 	}

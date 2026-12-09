@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -450,4 +451,34 @@ func TestHooksReportFlushSuccessAndFailure(t *testing.T) {
 	assert.Equal(t, 1, flushErrors)
 	assert.Contains(t, recordedErrText, "s3 timeout")
 	mu.Unlock()
+}
+
+func TestDecodeBatchRefusesOversizedArchive(t *testing.T) {
+	t.Parallel()
+
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	defer func() { _ = encoder.Close() }()
+
+	// A small compressed input that expands just past the decompression ceiling must
+	// be refused rather than buffered.
+	bomb := encoder.EncodeAll(make([]byte, maxArchiveDecompressedBytes+1), nil)
+	require.Less(t, len(bomb), 1<<20, "the test input should be small relative to what it expands to")
+
+	_, err = decodeBatch(bomb)
+	require.ErrorIs(t, err, zstd.ErrDecoderSizeExceeded)
+
+	// An archive within the ceiling still round-trips.
+	events := []model.AuditEvent{{
+		ID:        "evt-bounded",
+		Timestamp: time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC),
+		Action:    "secret.read",
+		Outcome:   "allow",
+	}}
+	compressed, err := encodeBatch(events)
+	require.NoError(t, err)
+	decoded, err := decodeBatch(compressed)
+	require.NoError(t, err)
+	require.Len(t, decoded, 1)
+	assert.Equal(t, "evt-bounded", decoded[0].ID)
 }

@@ -23,7 +23,8 @@ const (
 	defaultAdminListen         = "127.0.0.1:8444"
 	defaultRateLimitPerMin     = 120
 	defaultAuthRateLimitPerMin = 10
-	defaultMaxBodyBytes        = 4 << 20 // 4 MiB
+	defaultMaxBodyBytes        = 4 << 20  // 4 MiB
+	defaultMaxObjectBytes      = 64 << 20 // 64 MiB
 	defaultVersionLimit        = 25
 	defaultShutdownTimeout     = 15 * time.Second
 	defaultTokenTTL            = 15 * time.Minute
@@ -78,6 +79,7 @@ type StorageConfig struct {
 	SecretKeyEnv     string `yaml:"secret_key_env"`
 	VirtualHostStyle bool   `yaml:"virtual_host_style"`
 	FileDir          string `yaml:"file_dir"`
+	MaxObjectBytes   int64  `yaml:"max_object_bytes"`
 
 	KEKFile string `yaml:"kek_file"`
 	KEKEnv  string `yaml:"kek_env"`
@@ -196,6 +198,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Server.MaxBodyBytes <= 0 {
 		c.Server.MaxBodyBytes = defaultMaxBodyBytes
+	}
+	if c.Storage.MaxObjectBytes <= 0 {
+		c.Storage.MaxObjectBytes = defaultMaxObjectBytes
 	}
 	if c.Server.DefaultVersionLimit <= 0 {
 		c.Server.DefaultVersionLimit = defaultVersionLimit

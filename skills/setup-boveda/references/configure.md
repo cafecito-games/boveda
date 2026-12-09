@@ -150,6 +150,7 @@ For a private-only deployment with no public Workload Listener, omit `workload_l
 | `virtual_host_style` | `false` | `false` = path-style (Linode/MinIO/R2); `true` = virtual-hosted-style. |
 | `file_dir` | — | Required when `driver: "file"`. Must be writable by the service user (or uid `65532` in Docker). |
 | `kek_file` / `kek_env` | — | 32-byte Master Key (64 hex chars or base64). Startup fails closed if missing or unreadable. |
+| `max_object_bytes` | `67108864` (64 MiB) | Maximum bytes a single object read buffers. A larger stored object is refused with a typed error instead of being loaded. |
 | `kek_id` | `kek-v1` | Key identifier recorded in `vault/meta/keyring.enc` (increment on `boveda admin rekey`). |
 
 ### `auth`, `audit`, and logging

@@ -38,6 +38,10 @@ const (
 	auditContentType       = "application/zstd"
 	backgroundFlushTimeout = 15 * time.Second
 	maxScannerLineBytes    = 4 << 20 // 4 MiB
+	// maxArchiveDecompressedBytes bounds how much one audit archive may expand to.
+	// Batches are capped at flushBatchSize events, so a larger archive is not one
+	// this logger wrote.
+	maxArchiveDecompressedBytes = 64 << 20 // 64 MiB
 )
 
 var (
@@ -545,7 +549,11 @@ func encodeBatch(events []model.AuditEvent) ([]byte, error) {
 }
 
 func decodeBatch(compressed []byte) ([]model.AuditEvent, error) {
-	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	decoder, err := zstd.NewReader(
+		nil,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(maxArchiveDecompressedBytes),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("create zstd decoder: %w", err)
 	}
