@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Component to release (both publishes the SDK, merges its dependency PR, then publishes the server)"
+        description: "Component to release (both publishes the SDK, merges its dependency PR, then tags the server for a signed release)"
         required: true
         default: "server"
         type: choice
@@ -29,14 +29,14 @@ on:
       - "server/v*"
       - "action/v*.*.*"
 
-# Default to read-only. Each job that publishes raises exactly the scopes it needs.
+# Default to read-only. Each job raises only the exact scopes it needs.
 permissions:
   contents: read
 
 env:
   GOTOOLCHAIN: local
 
-# Hold the Go release lock across tagging, PR checks, and publishing.
+# Hold the Go release lock across tagging, PR checks, staging, verification, and publishing.
 concurrency:
   group: ${{ (inputs.component == 'action' || startsWith(github.ref, 'refs/tags/action/v')) && 'release-action' || (inputs.component == 'ios' && 'release-ios') || 'release-go' }}
   cancel-in-progress: false
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.component == 'both' && github.sha || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -84,6 +84,9 @@ jobs:
 
       - name: Check license headers
         run: task header:check
+
+      - name: Check workflow supply-chain policy
+        run: task workflows:check
 
       - name: Test (race)
         run: task test:race
@@ -130,13 +133,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ inputs.component == 'both' && github.sha || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: server/go.mod
           cache: true
           cache-dependency-path: sdk/go/go.sum
+
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
+        if: inputs.component == 'both'
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify sdk/go independently (GOWORK=off)
         working-directory: sdk/go
@@ -337,28 +346,131 @@ jobs:
             sleep 15
           done
 
-  release-server:
-    name: Release Server (GoReleaser)
-    needs: [verify, release-sdk-go]
+      - name: Create fresh GitHub App token for server tag handoff
+        if: inputs.component == 'both'
+        id: server-handoff-app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.CAFECITO_CI_BOT_APP_ID }}
+          private-key: ${{ secrets.CAFECITO_CI_BOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Tag merged server commit to trigger signed server release
+        if: inputs.component == 'both'
+        env:
+          GH_TOKEN: ${{ steps.server-handoff-app.outputs.token }}
+          SERVER_REF: ${{ steps.wait-for-merge.outputs.server_ref }}
+          SDK_VERSION: ${{ steps.tag.outputs.sdk_version }}
+          RELEASE_INCREMENT: ${{ inputs.increment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Check out the exact merged commit so the pushed server/v* tag
+          # triggers a dedicated Release workflow run whose OIDC github.sha
+          # matches the exact released commit.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch origin "${SERVER_REF}" --tags
+          git checkout --detach "${SERVER_REF}"
+
+          actual_version="$(cd server && GOWORK=off go list -m -f '{{.Version}}' github.com/cafecito-games/boveda/sdk/go)"
+          if [[ "${actual_version}" != "${SDK_VERSION}" ]]; then
+            echo "::error::Merged server requires ${actual_version}, expected ${SDK_VERSION}."
+            exit 1
+          fi
+          task server:check:release-order
+
+          run_marker="(release run ${GITHUB_RUN_ID})"
+          server_tag="$(git tag --list 'server/v*' --format='%(refname:short) %(contents:subject)' |
+            awk -v marker="${run_marker}" 'substr($0, length($0) - length(marker) + 1) == marker { print $1 }')"
+          if [[ -n "${server_tag}" ]]; then
+            if [[ "$(git rev-list -n 1 "${server_tag}")" != "${SERVER_REF}" ]]; then
+              echo "::error::${server_tag} points to a different commit than merged commit ${SERVER_REF}."
+              exit 1
+            fi
+            echo "Server tag ${server_tag} already exists at ${SERVER_REF}; rerun its tag workflow if needed."
+            exit 0
+          fi
+
+          latest_tag="$(git tag --list 'server/v*' --sort=-v:refname | head -n 1 || true)"
+          if [[ -z "${latest_tag}" ]]; then
+            latest_tag="server/v0.0.0"
+          fi
+          current="${latest_tag#server/v}"
+          stable_semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "${current}" =~ ${stable_semver} ]]; then
+            echo "::error::Latest server tag ${latest_tag} is not a stable semantic version"
+            exit 1
+          fi
+          IFS='.' read -r major minor patch <<< "${current}"
+          case "${RELEASE_INCREMENT}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *) echo "::error::Unknown release increment ${RELEASE_INCREMENT}"; exit 1 ;;
+          esac
+
+          clean_tag="v${major}.${minor}.${patch}"
+          server_tag="server/${clean_tag}"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${server_tag}" >/dev/null 2>&1; then
+            git fetch --force origin "refs/tags/${server_tag}:refs/tags/${server_tag}"
+            tag_sha="$(git rev-list -n 1 "${server_tag}")"
+            if [[ "${tag_sha}" != "${SERVER_REF}" ]]; then
+              echo "::error::${server_tag} already points to ${tag_sha}, not merged commit ${SERVER_REF}"
+              exit 1
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag --annotate "${server_tag}" --message "boveda server ${clean_tag} ${run_marker}" "${SERVER_REF}"
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "refs/tags/${server_tag}"
+          fi
+
+          {
+            echo "### Triggered Signed Server Release ${server_tag}"
+            echo "Merged server commit: \`${SERVER_REF}\`"
+            echo "The tag push triggers a dedicated \`Release\` run whose OIDC provenance binds \`github.sha\` directly to \`${SERVER_REF}\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  stage-and-sign-server:
+    name: Stage, Sign & Attest Server
+    needs: [verify]
     permissions:
       contents: write
-      packages: write
+      id-token: write
+      attestations: write
     if: >-
       !cancelled() && needs.verify.result == 'success'
       && (startsWith(github.ref, 'refs/tags/server/v')
-          || (github.event_name == 'workflow_dispatch' && inputs.component == 'server')
-          || (inputs.component == 'both' && needs.release-sdk-go.result == 'success'
-              && needs.release-sdk-go.outputs.server_ref != ''))
+          || (github.event_name == 'workflow_dispatch' && inputs.component == 'server'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
+      server_tag: ${{ steps.tag.outputs.server_tag }}
       clean_tag: ${{ steps.tag.outputs.clean_tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
       commit: ${{ steps.tag.outputs.commit }}
+      commit_date: ${{ steps.tag.outputs.commit_date }}
+      stage_digest: ${{ steps.record-bundle.outputs.stage_digest }}
+      artifact_name: ${{ steps.stage-meta.outputs.artifact_name }}
     steps:
+      - name: Require the default branch for dispatched server releases
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "::error::Dispatch server releases from ${DEFAULT_BRANCH}."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ needs.release-sdk-go.outputs.server_ref || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -373,124 +485,311 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify merged SDK dependency
-        if: inputs.component == 'both'
-        working-directory: server
-        env:
-          SDK_VERSION: ${{ needs.release-sdk-go.outputs.sdk_version }}
-          GOWORK: "off"
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual_version="$(go list -m -f '{{.Version}}' github.com/cafecito-games/boveda/sdk/go)"
-          if [[ "${actual_version}" != "${SDK_VERSION}" ]]; then
-            echo "::error::Merged server requires ${actual_version}, expected ${SDK_VERSION}."
-            exit 1
-          fi
-
       - name: Enforce release-order gate (GOWORK=off)
         run: task server:check:release-order
 
-      - name: Compute and push server tag
+      - name: Resolve and bind server tag to exact checkout commit
         id: tag
         env:
           RELEASE_INCREMENT: ${{ inputs.increment }}
-          COMPONENT: ${{ inputs.component }}
         shell: bash
         run: |
           set -euo pipefail
+
+          head_sha="$(git rev-parse HEAD)"
+          if [[ "${head_sha}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Checked-out HEAD (${head_sha}) does not match OIDC GITHUB_SHA (${GITHUB_SHA})."
+            exit 1
+          fi
+          commit_date="$(git show -s --format=%cI HEAD)"
+
+          semver_any='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          stable_semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             server_tag="${GITHUB_REF_NAME}"
             clean_tag="${server_tag#server/}"
-            echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
-            echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
-            echo "commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
+            version="${clean_tag#v}"
+            if [[ ! "${version}" =~ ${semver_any} ]]; then
+              echo "::error::Server tag ${server_tag} is not valid semantic version"
+              exit 1
+            fi
+            tag_sha="$(git rev-list -n 1 "refs/tags/${server_tag}")"
+            if [[ "${tag_sha}" != "${head_sha}" ]]; then
+              echo "::error::Tag ${server_tag} resolves to ${tag_sha}, expected ${head_sha}"
+              exit 1
+            fi
+          else
+            latest_tag="$(git tag --list 'server/v*' --sort=-v:refname | head -n 1 || true)"
+            if [[ -z "${latest_tag}" ]]; then
+              latest_tag="server/v0.0.0"
+            fi
+            current="${latest_tag#server/v}"
+            if [[ ! "${current}" =~ ${stable_semver} ]]; then
+              echo "::error::Latest server tag ${latest_tag} is not a stable semantic version"
+              exit 1
+            fi
 
-          run_marker="(release run ${GITHUB_RUN_ID})"
-          if [[ "${COMPONENT}" == "both" ]]; then
-            server_tag="$(git tag --list 'server/v*' --format='%(refname:short) %(contents:subject)' |
-              awk -v marker="${run_marker}" 'substr($0, length($0) - length(marker) + 1) == marker { print $1 }')"
-            if [[ -n "${server_tag}" ]]; then
-              head_sha="$(git rev-parse HEAD)"
-              if [[ "$(git rev-list -n 1 "${server_tag}")" != "${head_sha}" ]]; then
-                echo "::error::${server_tag} points to a different commit than this release run."
+            IFS='.' read -r major minor patch <<< "${current}"
+            case "${RELEASE_INCREMENT}" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              patch) patch=$((patch + 1)) ;;
+              *) echo "::error::Unknown release increment ${RELEASE_INCREMENT}"; exit 1 ;;
+            esac
+
+            version="${major}.${minor}.${patch}"
+            clean_tag="v${version}"
+            server_tag="server/${clean_tag}"
+
+            if git ls-remote --exit-code --tags origin "refs/tags/${server_tag}" >/dev/null 2>&1; then
+              git fetch --force origin "refs/tags/${server_tag}:refs/tags/${server_tag}"
+              tag_sha="$(git rev-list -n 1 "${server_tag}")"
+              if [[ "${tag_sha}" != "${head_sha}" ]]; then
+                echo "::error::${server_tag} already points to ${tag_sha}, not current commit ${head_sha}"
                 exit 1
               fi
-              echo "Reusing ${server_tag} from this release run."
-              {
-                echo "server_tag=${server_tag}"
-                echo "clean_tag=${server_tag#server/}"
-                echo "commit=${head_sha}"
-              } >> "${GITHUB_OUTPUT}"
-              exit 0
+              echo "Reusing ${server_tag} at ${head_sha} for a release retry"
+            else
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag --annotate "${server_tag}" --message "boveda server ${clean_tag} (release run ${GITHUB_RUN_ID})" "${head_sha}"
+              git push origin "refs/tags/${server_tag}"
+              echo "Created ${server_tag} at ${head_sha}"
             fi
           fi
 
-          latest_tag="$(git tag --list 'server/v*' --sort=-v:refname | head -n 1 || true)"
-          if [[ -z "${latest_tag}" ]]; then
-            latest_tag="server/v0.0.0"
+          prerelease="false"
+          if [[ "${version}" == *-* ]]; then
+            prerelease="true"
           fi
-
-          current="${latest_tag#server/v}"
-          stable_semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [[ ! "${current}" =~ ${stable_semver} ]]; then
-            echo "::error::Latest server tag ${latest_tag} is not a stable semantic version"
-            exit 1
-          fi
-
-          IFS='.' read -r major minor patch <<< "${current}"
-          case "${RELEASE_INCREMENT}" in
-            major)
-              major=$((major + 1))
-              minor=0
-              patch=0
-              ;;
-            minor)
-              minor=$((minor + 1))
-              patch=0
-              ;;
-            patch)
-              patch=$((patch + 1))
-              ;;
-            *)
-              echo "::error::Unknown release increment ${RELEASE_INCREMENT}"
-              exit 1
-              ;;
-          esac
-
-          clean_tag="v${major}.${minor}.${patch}"
-          server_tag="server/${clean_tag}"
-          head_sha="$(git rev-parse HEAD)"
-
-          if git ls-remote --exit-code --tags origin "refs/tags/${server_tag}" >/dev/null 2>&1; then
-            git fetch --force origin "refs/tags/${server_tag}:refs/tags/${server_tag}"
-            tag_sha="$(git rev-list -n 1 "${server_tag}")"
-            if [[ "${tag_sha}" != "${head_sha}" ]]; then
-              echo "::error::${server_tag} already points to ${tag_sha}, not current main ${head_sha}"
-              exit 1
-            fi
-            echo "Reusing ${server_tag} at ${head_sha} for a release retry"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag --annotate "${server_tag}" --message "boveda server ${clean_tag} ${run_marker}"
-            git push origin "refs/tags/${server_tag}"
-            echo "Created ${server_tag} at ${head_sha}"
-          fi
-
-          echo "server_tag=${server_tag}" >> "${GITHUB_OUTPUT}"
-          echo "clean_tag=${clean_tag}" >> "${GITHUB_OUTPUT}"
-          echo "commit=${head_sha}" >> "${GITHUB_OUTPUT}"
 
           {
-            echo "### Releasing Server ${server_tag}"
-            echo "Previous tag: \`${latest_tag}\`"
-            echo "Increment: \`${RELEASE_INCREMENT}\`"
-            echo "Commit: \`${head_sha}\`"
-          } >> "${GITHUB_STEP_SUMMARY}"
+            echo "server_tag=${server_tag}"
+            echo "clean_tag=${clean_tag}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+            echo "commit=${head_sha}"
+            echo "commit_date=${commit_date}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build release binaries, archives, and cask once with GoReleaser (no publish)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean --skip=validate,publish,docker -f server/.goreleaser.yaml
+        env:
+          GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.clean_tag }}
+          GOWORK: "off"
+
+      - name: Stage exact GoReleaser outputs, SPDX SBOMs, and 18-entry checksums.txt
+        env:
+          SERVER_TAG: ${{ steps.tag.outputs.server_tag }}
+          COMMIT_SHA: ${{ steps.tag.outputs.commit }}
+          COMMIT_DATE: ${{ steps.tag.outputs.commit_date }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            go run ./cmd/releasehelper stage \
+              --dist-dir ../dist \
+              --stage-dir ../staged \
+              --version "${SERVER_TAG}" \
+              --commit "${COMMIT_SHA}" \
+              --created-at "${COMMIT_DATE}"
+          )
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign checksums.txt with Sigstore keyless signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes \
+            --bundle staged/assets/checksums.txt.sigstore.json \
+            staged/assets/checksums.txt
+
+      - name: Record signed bundle digest into immutable stage-manifest.json
+        id: record-bundle
+        env:
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest_json="$(cd server && go run ./cmd/releasehelper record-bundle --stage-dir ../staged)"
+          stage_digest="$(jq -er '.stage_digest' <<< "${manifest_json}")"
+          echo "stage_digest=${stage_digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Attest all six release archives
+        id: attest-archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            staged/assets/*.tar.gz
+            staged/assets/*.zip
+
+      - name: Attest all six uniquely named raw binaries
+        id: attest-binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "staged/binaries/*"
+
+      - name: Bundle attestation files and compute artifact name
+        id: stage-meta
+        env:
+          CLEAN_TAG: ${{ steps.tag.outputs.clean_tag }}
+          COMMIT_SHA: ${{ steps.tag.outputs.commit }}
+          ARCHIVE_BUNDLE: ${{ steps.attest-archives.outputs.bundle-path }}
+          BINARY_BUNDLE: ${{ steps.attest-binaries.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staged/attestations
+          cp "${ARCHIVE_BUNDLE}" staged/attestations/archives.sigstore.jsonl
+          cp "${BINARY_BUNDLE}" staged/attestations/binaries.sigstore.jsonl
+          short_sha="${COMMIT_SHA:0:12}"
+          echo "artifact_name=boveda-staged-${CLEAN_TAG}-${short_sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload immutable staged release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.stage-meta.outputs.artifact_name }}
+          path: staged
+          retention-days: 5
+          if-no-files-found: error
+
+      - name: Clean staging on failure
+        if: failure()
+        run: rm -rf dist staged
+
+  verify-staged-server:
+    name: Verify Staged Release (Pre-Promote Gate)
+    needs: [stage-and-sign-server]
+    permissions:
+      contents: read
+      attestations: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.stage-and-sign-server.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache: true
+          cache-dependency-path: |
+            server/go.sum
+            sdk/go/go.sum
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download staged release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.stage-and-sign-server.outputs.artifact_name }}
+          path: staged
+
+      - name: Verify all 6 platforms (signatures, manifest, SBOMs, archives, binaries, attestations, cask)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGE_DIGEST: ${{ needs.stage-and-sign-server.outputs.stage_digest }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            go run ./cmd/releasehelper verify-stage \
+              --stage-dir ../staged \
+              --expected-stage-digest "${STAGE_DIGEST}"
+          )
+
+      - name: Verify POSIX installer helper end-to-end against staged release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLEAN_TAG: ${{ needs.stage-and-sign-server.outputs.clean_tag }}
+          COMMIT_SHA: ${{ needs.stage-and-sign-server.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_install_dir="$(mktemp -d)"
+          smoke_receipt="${smoke_install_dir}/verification-receipt.json"
+          trap 'rm -rf "${smoke_install_dir}"' EXIT
+
+          ./scripts/install-verified.sh \
+            --version "${CLEAN_TAG}" \
+            --os linux \
+            --arch amd64 \
+            --commit "${COMMIT_SHA}" \
+            --asset-dir staged/assets \
+            --install-dir "${smoke_install_dir}" \
+            --receipt-path "${smoke_receipt}"
+
+          "${smoke_install_dir}/boveda" version --json
+
+      - name: Clean staging on failure
+        if: failure()
+        run: rm -rf staged
+
+  publish-server:
+    name: Publish Verified Server Release
+    needs: [verify, stage-and-sign-server, verify-staged-server]
+    permissions:
+      contents: write
+      packages: write
+    if: >-
+      !cancelled()
+      && needs.verify.result == 'success'
+      && needs.stage-and-sign-server.result == 'success'
+      && needs.verify-staged-server.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      clean_tag: ${{ needs.stage-and-sign-server.outputs.clean_tag }}
+      commit: ${{ needs.stage-and-sign-server.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.stage-and-sign-server.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache: true
+          cache-dependency-path: |
+            server/go.sum
+            sdk/go/go.sum
+
+      - name: Download verified staged release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.stage-and-sign-server.outputs.artifact_name }}
+          path: staged
+
+      - name: Reconcile and promote GitHub Release from verified staged bytes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGE_DIGEST: ${{ needs.stage-and-sign-server.outputs.stage_digest }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            go run ./cmd/releasehelper publish \
+              --stage-dir ../staged \
+              --expected-stage-digest "${STAGE_DIGEST}" \
+              --clean-on-failure
+          )
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
@@ -503,20 +802,77 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean --skip=validate -f server/.goreleaser.yaml
+      - name: Build and push multi-arch container from verified staged binaries
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.stage-and-sign-server.outputs.version }}
+          PRERELEASE: ${{ needs.stage-and-sign-server.outputs.prerelease }}
+          COMMIT_SHA: ${{ needs.stage-and-sign-server.outputs.commit }}
+          COMMIT_DATE: ${{ needs.stage-and-sign-server.outputs.commit_date }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker_ctx="$(mktemp -d)"
+          trap 'rm -rf "${docker_ctx}"' EXIT
+
+          mkdir -p "${docker_ctx}/linux/amd64" "${docker_ctx}/linux/arm64"
+          cp "staged/binaries/boveda_${VERSION}_linux_amd64" "${docker_ctx}/linux/amd64/boveda"
+          cp "staged/binaries/boveda_${VERSION}_linux_arm64" "${docker_ctx}/linux/arm64/boveda"
+          chmod 0755 "${docker_ctx}/linux/amd64/boveda" "${docker_ctx}/linux/arm64/boveda"
+
+          image="ghcr.io/cafecito-games/boveda"
+          tags=(
+            --tag "${image}:v${VERSION}"
+            --tag "${image}:${VERSION}"
+          )
+          if [[ "${PRERELEASE}" != "true" ]]; then
+            IFS='.' read -r major minor _ <<< "${VERSION}"
+            tags+=(
+              --tag "${image}:${major}.${minor}"
+              --tag "${image}:latest"
+            )
+          fi
+
+          docker buildx build \
+            --file Dockerfile.goreleaser \
+            --platform linux/amd64,linux/arm64 \
+            --sbom=true \
+            --label "org.opencontainers.image.title=boveda" \
+            --label "org.opencontainers.image.description=Minimal self-hosted secret manager, token broker, CLI, and TUI backed by S3" \
+            --label "org.opencontainers.image.url=https://github.com/cafecito-games/boveda" \
+            --label "org.opencontainers.image.source=https://github.com/cafecito-games/boveda" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
+            --label "org.opencontainers.image.created=${COMMIT_DATE}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            "${tags[@]}" \
+            --push \
+            "${docker_ctx}"
+
+      - name: Publish verified Homebrew cask (stable releases only)
+        if: needs.stage-and-sign-server.outputs.prerelease != 'true'
+        env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.clean_tag }}
+          STAGE_DIGEST: ${{ needs.stage-and-sign-server.outputs.stage_digest }}
           GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            go run ./cmd/releasehelper publish-homebrew \
+              --stage-dir ../staged \
+              --expected-stage-digest "${STAGE_DIGEST}" \
+              --tap-repo cafecito-games/homebrew-tap \
+              --cask-path Casks/boveda.rb
+          )
+
+      - name: Clean staging on failure
+        if: failure()
+        run: rm -rf staged
 
   publish-ios-testflight:
     name: Publish iOS TestFlight
-    needs: [verify, release-server]
+    needs: [verify, publish-server]
     # Opt-in via repository variable on server releases so Linux Go/Docker
     # releases stay unaffected until Apple/Infisical signing credentials are
     # configured, or invoked directly via workflow_dispatch component=ios.
@@ -525,14 +881,14 @@ jobs:
       && ((github.event_name == 'workflow_dispatch' && inputs.component == 'ios')
           || (vars.IOS_TESTFLIGHT_ENABLED == 'true'
               && needs.verify.result == 'success'
-              && needs.release-server.result == 'success'))
+              && needs.publish-server.result == 'success'))
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/ios-testflight.yml
     with:
-      version: ${{ needs.release-server.outputs.clean_tag || '' }}
-      ref: ${{ needs.release-server.outputs.commit || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
+      version: ${{ needs.publish-server.outputs.clean_tag || '' }}
+      ref: ${{ needs.publish-server.outputs.commit || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || github.ref }}
     secrets: inherit
 
   release-action:
@@ -653,9 +1009,11 @@ jobs:
           git push --force origin "refs/tags/${floating_tag}"
           echo "Updated floating tag ${floating_tag} -> ${head_sha}"
 
-          echo "action_tag=${action_tag}" >> "${GITHUB_OUTPUT}"
-          echo "action_version=${action_version}" >> "${GITHUB_OUTPUT}"
-          echo "floating_tag=${floating_tag}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "action_tag=${action_tag}"
+            echo "action_version=${action_version}"
+            echo "floating_tag=${floating_tag}"
+          } >> "${GITHUB_OUTPUT}"
 
           {
             echo "### Released GitHub Action ${action_tag}"

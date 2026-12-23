@@ -82,26 +82,38 @@ for `systemd`/`launchd`.
 Prebuilt static binaries are attached to every
 [release](https://github.com/cafecito-games/boveda/releases) and named
 `boveda_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), where `<os>` is `darwin`, `linux`, or
-`windows`, `<arch>` is `amd64` or `arm64`, and `<version>` has **no `v` prefix**. `checksums.txt`
-covers every archive.
+`windows`, `<arch>` is `amd64` or `arm64`, and `<version>` has **no `v` prefix**. Each release
+also ships per-binary SPDX 2.3 JSON SBOMs (`*.spdx.json`), a canonical 18-entry `checksums.txt`,
+a Sigstore keyless bundle (`checksums.txt.sigstore.json`), and GitHub SLSA provenance attestations
+for all archives and raw binaries.
 
-Resolve the latest stable version instead of guessing:
+Verify the signature, manifest, and provenance attestations with independently installed `cosign`
+and `gh` before installing. Resolve and inspect the release tag commit first, then run the
+reviewed helper [`scripts/install-verified.sh`](../../../scripts/install-verified.sh) (or
+[`scripts/install-verified.ps1`](../../../scripts/install-verified.ps1) on Windows):
 
 ```sh
-VERSION=$(curl -fsSL https://api.github.com/repos/cafecito-games/boveda/releases/latest \
-  | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-OS=linux               # darwin | linux
-ARCH=amd64             # amd64 | arm64
-BASE="https://github.com/cafecito-games/boveda/releases/download/v${VERSION}"
+VERSION="0.5.0"            # explicit target version (stable or prerelease)
+COMMIT="$(gh api "repos/cafecito-games/boveda/git/ref/tags/server/v${VERSION}" --jq '.object.sha')"
+OBJ_TYPE="$(gh api "repos/cafecito-games/boveda/git/ref/tags/server/v${VERSION}" --jq '.object.type')"
+if [ "$OBJ_TYPE" = "tag" ]; then
+  COMMIT="$(gh api "repos/cafecito-games/boveda/git/tags/${COMMIT}" --jq '.object.sha')"
+fi
 
-curl -fsSLO "${BASE}/boveda_${VERSION}_${OS}_${ARCH}.tar.gz"
-curl -fsSLO "${BASE}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt     # macOS: shasum -a 256 --ignore-missing -c checksums.txt
-tar -xzf "boveda_${VERSION}_${OS}_${ARCH}.tar.gz" boveda
-sudo install -m 0755 boveda /usr/local/bin/boveda
+OS=linux                   # darwin | linux
+ARCH=amd64                 # amd64 | arm64
+./scripts/install-verified.sh \
+  --version "v${VERSION}" \
+  --os "${OS}" \
+  --arch "${ARCH}" \
+  --commit "${COMMIT}" \
+  --install-dir /usr/local/bin
 ```
 
-Always verify `checksums.txt` before installing a secret-manager binary.
+Never install from an unverified `checksums.txt` alone. See
+[`docs/security/release-verification.md`](../../../docs/security/release-verification.md) for
+manual POSIX and Windows verification steps, rollback, receipt schema, and what Homebrew and
+`go install` do and do not verify.
 
 **On macOS**, a tarball download is quarantined by Gatekeeper until cleared (Homebrew handles this
 for you; `curl` does not):

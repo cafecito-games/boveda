@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "project_name": "boveda",
+  "repository": "cafecito-games/boveda",
+  "github_host": "github.com",
+  "oidc_issuer": "https://token.actions.githubusercontent.com",
+  "release_workflow": "cafecito-games/boveda/.github/workflows/release.yml",
+  "certificate_identity_regexp": "^https://github\\.com/cafecito-games/boveda/\\.github/workflows/release\\.yml@refs/(heads/main|tags/server/v.+)$",
+  "attestation_predicate_type": "https://slsa.dev/provenance/v1",
+  "checksums_filename": "checksums.txt",
+  "checksums_bundle_filename": "checksums.txt.sigstore.json",
+  "sbom_extension": ".spdx.json",
+  "receipt_schema_version": 1,
+  "platforms": [
+    {
+      "goos": "darwin",
+      "goarch": "amd64",
+      "archive_format": "tar.gz",
+      "binary_name": "boveda"
+    },
+    {
+      "goos": "darwin",
+      "goarch": "arm64",
+      "archive_format": "tar.gz",
+      "binary_name": "boveda"
+    },
+    {
+      "goos": "linux",
+      "goarch": "amd64",
+      "archive_format": "tar.gz",
+      "binary_name": "boveda"
+    },
+    {
+      "goos": "linux",
+      "goarch": "arm64",
+      "archive_format": "tar.gz",
+      "binary_name": "boveda"
+    },
+    {
+      "goos": "windows",
+      "goarch": "amd64",
+      "archive_format": "zip",
+      "binary_name": "boveda.exe"
+    },
+    {
+      "goos": "windows",
+      "goarch": "arm64",
+      "archive_format": "zip",
+      "binary_name": "boveda.exe"
+    }
+  ]
+}
