@@ -544,6 +544,95 @@ func (c *Client) RequireCapability(ctx context.Context, capability string) error
 	return nil
 }
 
+// RequireHealthCapability verifies via GET /v1/healthz (available on both workload and admin
+// listeners) that the server positively advertises capability, returning an
+// UnsupportedCapabilityError otherwise.
+func (c *Client) RequireHealthCapability(ctx context.Context, capability string) error {
+	trimmed := strings.TrimSpace(capability)
+	if trimmed == "" {
+		return errors.New("boveda client: capability name is required")
+	}
+	health, err := c.Health(ctx)
+	if err != nil {
+		return err
+	}
+	if !health.HasCapability(trimmed) {
+		return &UnsupportedCapabilityError{
+			Capability:    trimmed,
+			ServerVersion: health.Version,
+		}
+	}
+	return nil
+}
+
+// CreatePlan calls POST /v1/plans to preview a supported sensitive mutation without
+// modifying domain state. It positively negotiates CapabilityPlans via /v1/healthz
+// before sending the request so older servers fail closed without receiving payloads.
+func (c *Client) CreatePlan(ctx context.Context, request PlanRequest) (PlanResponse, error) {
+	if err := c.RequireHealthCapability(ctx, CapabilityPlans); err != nil {
+		return PlanResponse{}, err
+	}
+	var response PlanResponse
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, "/v1/plans", nil, request, &response); err != nil {
+		return PlanResponse{}, err
+	}
+	return response, nil
+}
+
+// ApplyPlan calls POST /v1/plans/{id}/apply to commit a previously previewed plan,
+// resending the exact request payload for server-side verification. It positively
+// negotiates CapabilityPlans via /v1/healthz before sending the request.
+func (c *Client) ApplyPlan(ctx context.Context, planID string, request PlanRequest) (PlanApplyResponse, error) {
+	trimmedPlanID := strings.TrimSpace(planID)
+	if trimmedPlanID == "" {
+		return PlanApplyResponse{}, errors.New("boveda client: plan ID is required")
+	}
+	if err := c.RequireHealthCapability(ctx, CapabilityPlans); err != nil {
+		return PlanApplyResponse{}, err
+	}
+	defer c.invalidateFolderCacheForPlan(request)
+
+	endpoint := "/v1/plans/" + url.PathEscape(trimmedPlanID) + "/apply"
+	var response PlanApplyResponse
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, endpoint, nil, request, &response); err != nil {
+		return PlanApplyResponse{}, err
+	}
+	return response, nil
+}
+
+func (c *Client) invalidateFolderCacheForPlan(request PlanRequest) {
+	switch request.Operation {
+	case PlanOperationSecretPut:
+		if request.SecretPut != nil {
+			c.InvalidateFolderCache(request.SecretPut.Project, request.SecretPut.Environment, request.SecretPut.Path)
+		}
+	case PlanOperationSecretDelete:
+		if request.SecretDelete != nil {
+			c.InvalidateFolderCache(request.SecretDelete.Project, request.SecretDelete.Environment, request.SecretDelete.Path)
+		}
+	case PlanOperationSecretRollback:
+		if request.SecretRollback != nil {
+			c.InvalidateFolderCache(request.SecretRollback.Project, request.SecretRollback.Environment, request.SecretRollback.Path)
+		}
+	case PlanOperationFolderDelete:
+		if request.FolderDelete != nil {
+			if request.FolderDelete.Recursive {
+				c.InvalidateFolderCache(request.FolderDelete.Project, request.FolderDelete.Environment, "")
+			} else {
+				c.InvalidateFolderCache(request.FolderDelete.Project, request.FolderDelete.Environment, request.FolderDelete.Path)
+			}
+		}
+	case PlanOperationEnvironmentDelete:
+		if request.EnvironmentDelete != nil {
+			c.InvalidateFolderCache(request.EnvironmentDelete.Project, request.EnvironmentDelete.Environment, "")
+		}
+	case PlanOperationProjectDelete:
+		if request.ProjectDelete != nil {
+			c.InvalidateFolderCache(request.ProjectDelete.Project, "", "")
+		}
+	}
+}
+
 // ListProjects calls GET /v1/admin/projects.
 func (c *Client) ListProjects(ctx context.Context) (ListProjectsResponse, error) {
 	var response ListProjectsResponse
@@ -615,10 +704,25 @@ func (c *Client) GetIdentity(ctx context.Context, identityID string) (Identity, 
 // When request.AgentAccess is non-empty, the client positively negotiates the
 // agent_access capability before sending the mutation so older servers cannot
 // silently downgrade a restricted identity to an ordinary one.
+// When request.Disabled is true, the client positively negotiates the plans
+// capability so older servers cannot ignore disabled=true and create an active identity.
 func (c *Client) CreateIdentity(ctx context.Context, request CreateIdentityRequest) (Identity, error) {
-	if request.AgentAccess != "" {
-		if err := c.RequireCapability(ctx, CapabilityAgentAccess); err != nil {
+	if request.AgentAccess != "" || request.Disabled {
+		status, err := c.Status(ctx)
+		if err != nil {
 			return Identity{}, err
+		}
+		if request.AgentAccess != "" && !status.HasCapability(CapabilityAgentAccess) {
+			return Identity{}, &UnsupportedCapabilityError{
+				Capability:    CapabilityAgentAccess,
+				ServerVersion: status.Version,
+			}
+		}
+		if request.Disabled && !status.HasCapability(CapabilityPlans) {
+			return Identity{}, &UnsupportedCapabilityError{
+				Capability:    CapabilityPlans,
+				ServerVersion: status.Version,
+			}
 		}
 	}
 	var response Identity
@@ -632,6 +736,12 @@ func (c *Client) CreateIdentity(ctx context.Context, request CreateIdentityReque
 				Capability: CapabilityAgentAccess,
 				Detail:     fmt.Sprintf("server returned agent_access=%q for requested %q", response.AgentAccess, expected),
 			}
+		}
+	}
+	if request.Disabled && !response.Disabled {
+		return Identity{}, &UnsupportedCapabilityError{
+			Capability: CapabilityPlans,
+			Detail:     "server returned disabled=false for requested disabled=true",
 		}
 	}
 	return response, nil
