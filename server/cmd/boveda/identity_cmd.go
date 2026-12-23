@@ -538,6 +538,12 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
 		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot combine --network and --private-only",
+				AllOf:  []SecurityFlagPredicate{flagChanged("network", true), flagChanged("private-only", true)},
+			},
+		},
 	})
 	return cmd
 }
