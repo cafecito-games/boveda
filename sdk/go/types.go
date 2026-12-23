@@ -112,6 +112,82 @@ func ValidOperation(value string) bool {
 // Server capability constants advertised in /v1/healthz, /v1/readyz, and /v1/admin/status.
 const (
 	CapabilityAgentAccess = "agent_access"
+	CapabilityPlans       = "plans"
+)
+
+// Plan operation constants supported by POST /v1/plans and POST /v1/plans/{id}/apply.
+const (
+	PlanOperationIdentityApply     = "identity.apply"
+	PlanOperationSecretPut         = "secret.put"
+	PlanOperationSecretDelete      = "secret.delete"
+	PlanOperationSecretRollback    = "secret.rollback"
+	PlanOperationProjectDelete     = "project.delete"
+	PlanOperationEnvironmentDelete = "environment.delete"
+	PlanOperationFolderDelete      = "folder.delete"
+)
+
+// ValidPlanOperation reports whether value is a recognized preview/apply plan operation.
+func ValidPlanOperation(value string) bool {
+	switch value {
+	case PlanOperationIdentityApply,
+		PlanOperationSecretPut,
+		PlanOperationSecretDelete,
+		PlanOperationSecretRollback,
+		PlanOperationProjectDelete,
+		PlanOperationEnvironmentDelete,
+		PlanOperationFolderDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// Plan risk levels reported by POST /v1/plans.
+const (
+	PlanRiskLow    = "low"
+	PlanRiskMedium = "medium"
+	PlanRiskHigh   = "high"
+)
+
+// ValidPlanRisk reports whether value is a recognized plan risk level.
+func ValidPlanRisk(value string) bool {
+	switch value {
+	case PlanRiskLow, PlanRiskMedium, PlanRiskHigh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Privilege escalation classification values reported by POST /v1/plans.
+const (
+	PrivilegeEscalationTrue    = "true"
+	PrivilegeEscalationFalse   = "false"
+	PrivilegeEscalationUnknown = "unknown"
+)
+
+// ValidPrivilegeEscalation reports whether value is a recognized privilege_escalation value.
+func ValidPrivilegeEscalation(value string) bool {
+	switch value {
+	case PrivilegeEscalationTrue, PrivilegeEscalationFalse, PrivilegeEscalationUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Plan apply outcome status constants returned by POST /v1/plans/{id}/apply.
+const (
+	PlanApplyStatusApplied       = "applied"
+	PlanApplyStatusNoOp          = "no_op"
+	PlanApplyStatusIndeterminate = "indeterminate"
+)
+
+// Plan-specific API error codes returned in ErrorResponse.Code.
+const (
+	ErrorCodePlanConflict      = "plan_conflict"
+	ErrorCodePlanIndeterminate = "plan_indeterminate"
+	ErrorCodePlanBlocked       = "plan_blocked"
 )
 
 // ErrUnsupportedCapability is returned when the target Boveda server does not
@@ -198,8 +274,22 @@ func (e *APIError) IsConflict() bool {
 	return e != nil && e.StatusCode == http.StatusConflict
 }
 
+// IsPlanConflict reports whether the error indicates a missing, expired, stale, or mismatched plan.
+func (e *APIError) IsPlanConflict() bool {
+	return e != nil && e.Code == ErrorCodePlanConflict
+}
+
+// IsPlanIndeterminate reports whether the error indicates an uncertain plan commit outcome
+// that must be reconciled against current server state before replanning.
+func (e *APIError) IsPlanIndeterminate() bool {
+	return e != nil && e.Code == ErrorCodePlanIndeterminate
+}
+
 func (e *APIError) isRetryable() bool {
-	return e != nil && (e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= http.StatusInternalServerError)
+	if e == nil || e.Code == ErrorCodePlanIndeterminate {
+		return false
+	}
+	return e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= http.StatusInternalServerError
 }
 
 // IsNotFound reports whether err wraps an APIError with status 404 Not Found.
@@ -224,6 +314,18 @@ func IsForbidden(err error) bool {
 func IsConflict(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.IsConflict()
+}
+
+// IsPlanConflict reports whether err wraps an APIError with code plan_conflict.
+func IsPlanConflict(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsPlanConflict()
+}
+
+// IsPlanIndeterminate reports whether err wraps an APIError with code plan_indeterminate.
+func IsPlanIndeterminate(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsPlanIndeterminate()
 }
 
 type errorResponse struct {
@@ -516,6 +618,7 @@ type CreateIdentityRequest struct {
 	AuthType        string       `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool         `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
 	AgentAccess     string       `json:"agent_access,omitempty" yaml:"agent_access,omitempty"`
+	Disabled        bool         `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	NetworkScope    string       `json:"network_scope,omitempty" yaml:"network_scope,omitempty"`
 	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
 	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty" yaml:"token_ttl_seconds,omitempty"`
@@ -677,4 +780,150 @@ type RekeyResponse struct {
 	ActiveKEKID    string `json:"active_kek_id"`
 	RewrappedCount int    `json:"rewrapped_count"`
 	CompletedAt    string `json:"completed_at"`
+}
+
+// PlanIdentityApplyInput carries the declarative identity definition for an identity.apply plan.
+type PlanIdentityApplyInput struct {
+	ID              string       `json:"id,omitempty"`
+	Name            string       `json:"name"`
+	Description     string       `json:"description,omitempty"`
+	AuthType        string       `json:"auth_type,omitempty"`
+	IsAdmin         bool         `json:"is_admin,omitempty"`
+	AgentAccess     *string      `json:"agent_access,omitempty"`
+	Disabled        *bool        `json:"disabled,omitempty"`
+	NetworkScope    string       `json:"network_scope,omitempty"`
+	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty"`
+	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty"`
+	MaxTTLSeconds   int          `json:"max_ttl_seconds,omitempty"`
+	Policies        []PolicyRule `json:"policies,omitempty"`
+	OIDC            *OIDCConfig  `json:"oidc,omitempty"`
+}
+
+// PlanSecretPutInput carries the coordinates and payload for a secret.put plan.
+type PlanSecretPutInput struct {
+	Project         string `json:"project"`
+	Environment     string `json:"environment"`
+	Path            string `json:"path"`
+	Name            string `json:"name"`
+	Value           string `json:"value"`
+	Encoding        string `json:"encoding,omitempty"`
+	ContentType     string `json:"content_type,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	ExpectedVersion *int   `json:"expected_version,omitempty"`
+	CreateFolders   bool   `json:"create_folders,omitempty"`
+}
+
+// PlanSecretDeleteInput identifies the secret targeted by a secret.delete plan.
+type PlanSecretDeleteInput struct {
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+	Path        string `json:"path"`
+	Name        string `json:"name"`
+}
+
+// PlanSecretRollbackInput identifies the secret and target version for a secret.rollback plan.
+type PlanSecretRollbackInput struct {
+	Project       string `json:"project"`
+	Environment   string `json:"environment"`
+	Path          string `json:"path"`
+	Name          string `json:"name"`
+	TargetVersion int    `json:"target_version"`
+	Notes         string `json:"notes,omitempty"`
+}
+
+// PlanProjectDeleteInput identifies the project targeted by a project.delete plan.
+type PlanProjectDeleteInput struct {
+	Project string `json:"project"`
+}
+
+// PlanEnvironmentDeleteInput identifies the environment targeted by an environment.delete plan.
+type PlanEnvironmentDeleteInput struct {
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+}
+
+// PlanFolderDeleteInput identifies the folder targeted by a folder.delete plan.
+type PlanFolderDeleteInput struct {
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+	Path        string `json:"path"`
+	Recursive   bool   `json:"recursive,omitempty"`
+}
+
+// PlanRequest describes a supported sensitive mutation to preview via POST /v1/plans
+// or execute against an approved plan via POST /v1/plans/{id}/apply.
+// Exactly one operation-specific input matching Operation must be populated.
+type PlanRequest struct {
+	Operation         string                      `json:"operation"`
+	IdentityApply     *PlanIdentityApplyInput     `json:"identity_apply,omitempty"`
+	SecretPut         *PlanSecretPutInput         `json:"secret_put,omitempty"`
+	SecretDelete      *PlanSecretDeleteInput      `json:"secret_delete,omitempty"`
+	SecretRollback    *PlanSecretRollbackInput    `json:"secret_rollback,omitempty"`
+	ProjectDelete     *PlanProjectDeleteInput     `json:"project_delete,omitempty"`
+	EnvironmentDelete *PlanEnvironmentDeleteInput `json:"environment_delete,omitempty"`
+	FolderDelete      *PlanFolderDeleteInput      `json:"folder_delete,omitempty"`
+}
+
+// PlanTarget identifies the server-normalized target of a planned operation.
+type PlanTarget struct {
+	Project     string `json:"project,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Name        string `json:"name,omitempty"`
+	IdentityID  string `json:"identity_id,omitempty"`
+	Resource    string `json:"resource"`
+}
+
+// PlanChange describes a single redacted, deterministic change in a plan preview.
+type PlanChange struct {
+	Field    string `json:"field"`
+	Action   string `json:"action"`
+	Before   string `json:"before,omitempty"`
+	After    string `json:"after,omitempty"`
+	Redacted bool   `json:"redacted,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// PlanAffectedCounts summarizes the counts of resources affected by a planned operation.
+type PlanAffectedCounts struct {
+	Projects     int `json:"projects"`
+	Environments int `json:"environments"`
+	Folders      int `json:"folders"`
+	Secrets      int `json:"secrets"`
+	Identities   int `json:"identities"`
+}
+
+// PlanResponse is the server-computed, redacted preview returned by POST /v1/plans.
+type PlanResponse struct {
+	PlanID              string             `json:"plan_id,omitempty"`
+	Operation           string             `json:"operation"`
+	Action              string             `json:"action"`
+	Target              PlanTarget         `json:"target"`
+	NoOp                bool               `json:"no_op"`
+	Blocked             bool               `json:"blocked,omitempty"`
+	BlockedReasons      []string           `json:"blocked_reasons,omitempty"`
+	Changes             []PlanChange       `json:"changes"`
+	AffectedCounts      PlanAffectedCounts `json:"affected_counts"`
+	Risk                string             `json:"risk"`
+	Effects             []string           `json:"effects,omitempty"`
+	PrivilegeEscalation string             `json:"privilege_escalation"`
+	EscalationReasons   []string           `json:"escalation_reasons,omitempty"`
+	RequiresApproval    bool               `json:"requires_approval"`
+	CreatedAt           time.Time          `json:"created_at"`
+	ExpiresAt           *time.Time         `json:"expires_at,omitempty"`
+}
+
+// PlanApplyResponse is returned by POST /v1/plans/{id}/apply after committing
+// an approved plan or replaying a recorded completion receipt.
+type PlanApplyResponse struct {
+	PlanID    string          `json:"plan_id"`
+	Operation string          `json:"operation"`
+	Action    string          `json:"action"`
+	Status    string          `json:"status"`
+	Replayed  bool            `json:"replayed,omitempty"`
+	Target    PlanTarget      `json:"target"`
+	AppliedAt time.Time       `json:"applied_at"`
+	Identity  *Identity       `json:"identity,omitempty"`
+	Secret    *SecretMetadata `json:"secret,omitempty"`
+	Deleted   bool            `json:"deleted,omitempty"`
 }
