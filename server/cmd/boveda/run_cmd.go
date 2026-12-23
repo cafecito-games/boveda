@@ -31,6 +31,9 @@ func (app *cliApp) newRunCommand() *cobra.Command {
 		Short: "Inject secrets into a child process environment without writing files to disk",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.agentSafeActive {
+				return app.executeAgentSafeRun(cmd, project, env, folderPath, prefix, args)
+			}
 			if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
 				return usageError("--project and --env are required")
 			}
@@ -140,7 +143,7 @@ func overriddenInheritedKeys(noInheritEnv bool, injected map[string]string) []st
 }
 
 func buildChildEnvironment(noInheritEnv bool, injected map[string]string) []string {
-	var environment []string
+	environment := make([]string, 0, len(injected))
 	if !noInheritEnv {
 		for _, entry := range os.Environ() {
 			key, _, hasEquals := strings.Cut(entry, "=")

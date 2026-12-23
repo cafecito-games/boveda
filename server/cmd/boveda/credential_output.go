@@ -276,6 +276,14 @@ func validateProtectedServerURL(rawURL string) (string, error) {
 func (app *cliApp) buildCredentialIssuanceClients(
 	requireAuth, resolveProfileSecrets bool,
 ) (*client.Client, *client.Client, resolvedConnection, string, error) {
+	if app.agentSafeActive && requireAuth {
+		pinnedClient, connection, resolvedServerURL, err := app.buildPinnedAgentSafeClient(app.commandContext())
+		if err != nil {
+			return nil, nil, resolvedConnection{}, "", err
+		}
+		return pinnedClient, pinnedClient, connection, resolvedServerURL, nil
+	}
+
 	connection, err := app.resolveConnectionWithOptions(resolveProfileSecrets)
 	if err != nil {
 		return nil, nil, resolvedConnection{}, "", err
@@ -287,7 +295,9 @@ func (app *cliApp) buildCredentialIssuanceClients(
 	connection.baseURL = resolvedServerURL
 
 	baseOptions := make([]client.Option, 0, 4)
-	if app.httpClient != nil {
+	if app.agentSafeActive {
+		baseOptions = append(baseOptions, client.WithHTTPClient(app.agentSafeHTTPClient()))
+	} else if app.httpClient != nil {
 		baseOptions = append(baseOptions, client.WithHTTPClient(app.httpClient))
 	}
 

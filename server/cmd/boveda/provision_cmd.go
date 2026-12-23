@@ -94,6 +94,10 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 			secretRequest := client.CreateClientSecretRequest{
 				Description: strings.TrimSpace(secretDescription),
 			}
+			var (
+				secretTTLDuration time.Duration
+				hasSecretTTL      bool
+			)
 			if strings.TrimSpace(secretTTL) != "" {
 				duration, err := parseExtendedDuration(secretTTL)
 				if err != nil {
@@ -102,28 +106,17 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				if duration <= 0 {
 					return usageError("invalid --secret-ttl %q: duration must be positive", secretTTL)
 				}
+				secretTTLDuration = duration
+				hasSecretTTL = true
 				expiresAt := time.Now().UTC().Add(duration)
 				secretRequest.ExpiresAt = &expiresAt
 			}
 
-			if trimmedExplicitURL := strings.TrimRight(strings.TrimSpace(publicURL), "/"); trimmedExplicitURL != "" {
-				if !validEnrollmentURL(trimmedExplicitURL) {
+			trimmedPublicURL := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+			if trimmedPublicURL != "" {
+				if !validEnrollmentURL(trimmedPublicURL) {
 					return usageError("enrollment server URL must use HTTPS or loopback HTTP, without credentials, query, or fragment")
 				}
-			}
-
-			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
-				return err
-			}
-
-			apiClient, issuanceClient, _, _, err := app.buildCredentialIssuanceClients(true, true)
-			if err != nil {
-				return err
-			}
-
-			resolvedURL, err := resolveEnrollmentURL(cmd, apiClient, publicURL)
-			if err != nil {
-				return err
 			}
 
 			resolvedAgentAccess := strings.TrimSpace(agentAccess)
@@ -149,6 +142,65 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 			}
 
 			requestedID := strings.TrimSpace(identityID)
+			resolvedCIDRs := splitCommaList(allowedCIDRs)
+			provisionParams := agentSafeProvisionParams{
+				Name:              resolvedName,
+				ID:                requestedID,
+				Description:       strings.TrimSpace(description),
+				SecretDescription: secretRequest.Description,
+				SecretTTL:         secretTTLDuration,
+				HasSecretTTL:      hasSecretTTL,
+				Admin:             isAdmin,
+				AgentAccess:       resolvedAgentAccess,
+				Network:           resolvedNetworkScope,
+				CIDRs:             resolvedCIDRs,
+				TokenTTLSeconds:   int(resolvedTokenTTL.Seconds()),
+				MaxTTLSeconds:     int(resolvedMaxTTL.Seconds()),
+				Policies:          rules,
+				PublicURL:         trimmedPublicURL,
+			}
+
+			if app.agentSafeActive {
+				destCopy := destination
+				paramsCopy := provisionParams
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation:       agentSafeOpIdentityProvision,
+					Target:          canonicalIdentityTarget(provisionParams.ID, provisionParams.Name),
+					Destination:     &destCopy,
+					ProvisionParams: &paramsCopy,
+				}); err != nil {
+					return err
+				}
+			}
+
+			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
+				return err
+			}
+
+			apiClient, issuanceClient, _, _, err := app.buildCredentialIssuanceClients(true, true)
+			if err != nil {
+				return err
+			}
+
+			var approvedProvision agentSafeException
+			if app.agentSafeActive {
+				approvedProvision, err = app.authorizeAgentSafeProvision(cmd.Context(), apiClient, destination, provisionParams)
+				if err != nil {
+					return err
+				}
+			}
+
+			resolvedURL, err := resolveEnrollmentURL(cmd, apiClient, publicURL)
+			if err != nil {
+				return err
+			}
+
+			if app.agentSafeActive {
+				if err := app.checkAgentSafeExceptionNotExpired(approvedProvision); err != nil {
+					return err
+				}
+			}
+
 			identity, err := issuanceClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
 				ID:              requestedID,
 				Name:            resolvedName,
@@ -157,7 +209,7 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				IsAdmin:         isAdmin,
 				AgentAccess:     resolvedAgentAccess,
 				NetworkScope:    resolvedNetworkScope,
-				AllowedCIDRs:    splitCommaList(allowedCIDRs),
+				AllowedCIDRs:    resolvedCIDRs,
 				TokenTTLSeconds: int(resolvedTokenTTL.Seconds()),
 				MaxTTLSeconds:   int(resolvedMaxTTL.Seconds()),
 				Policies:        rules,
@@ -166,9 +218,23 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return formatIssuanceError("provision.create_identity", requestedID, err)
 			}
 
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedProvision); expiredErr != nil {
+					_ = compensateProvisionFailure(cmd.Context(), apiClient, identity, nil, expiredErr)
+					return expiredErr
+				}
+			}
+
 			mintedSecret, err := issuanceClient.CreateClientSecret(cmd.Context(), identity.ID, secretRequest)
 			if err != nil {
 				return compensateProvisionFailure(cmd.Context(), apiClient, identity, nil, err)
+			}
+
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedProvision); expiredErr != nil {
+					_ = compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, expiredErr, mintedSecret.ClientSecret)
+					return expiredErr
+				}
 			}
 
 			payload := enrollmentPayload{

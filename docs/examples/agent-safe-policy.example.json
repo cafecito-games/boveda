@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "exceptions": [
+    {
+      "id": "provision-dev-agent",
+      "description": "Provision a metadata-only agent identity into a private operator directory",
+      "server": "https://boveda.example.com",
+      "listener": "admin",
+      "identity": "ops-admin",
+      "operation": "identity.provision",
+      "target": "identity/dev-agent",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "issuance": {
+        "destination_kind": "file",
+        "out_file": "/var/lib/boveda-enroll/dev-agent.json",
+        "provision": {
+          "name": "dev-agent",
+          "id": "dev-agent",
+          "description": "Metadata-only dev agent",
+          "secret_description": "device enrollment",
+          "secret_ttl": "24h",
+          "admin": false,
+          "agent_access": "metadata",
+          "network": "private_only",
+          "cidrs": [
+            "100.64.0.0/10"
+          ],
+          "token_ttl_seconds": 900,
+          "max_ttl_seconds": 3600,
+          "allow": [
+            "app:dev:/=list"
+          ],
+          "deny": [],
+          "public_url": "https://boveda.example.com"
+        }
+      }
+    },
+    {
+      "id": "mint-deploy-secret",
+      "description": "Mint a rotating Universal Auth secret into a designated vaulted profile",
+      "server": "https://boveda.example.com",
+      "listener": "admin",
+      "identity": "ops-admin",
+      "operation": "identity.secret.create",
+      "target": "identity/deploy-bot",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "issuance": {
+        "destination_kind": "profile",
+        "save_profile": "deploy-bot-staging",
+        "identity_secret_create": {
+          "description": "staging rotation",
+          "expires_in": "168h"
+        }
+      }
+    },
+    {
+      "id": "login-deploy-bot",
+      "description": "Exchange vaulted Universal Auth credentials into a protected session profile",
+      "server": "https://boveda.example.com",
+      "listener": "workload",
+      "identity": "deploy-bot",
+      "operation": "auth.login",
+      "target": "identity/deploy-bot",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "issuance": {
+        "destination_kind": "profile",
+        "save_profile": "deploy-bot-session",
+        "auth_login": {
+          "auth_method": "universal",
+          "client_id": "deploy-bot"
+        }
+      }
+    },
+    {
+      "id": "apply-reviewed-secret-put",
+      "description": "Apply a single reviewed #88 change plan for DB_PASS",
+      "server": "https://boveda.example.com",
+      "listener": "workload",
+      "identity": "release-agent",
+      "operation": "secret.put",
+      "target": "app/prod/db/DB_PASS",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "plan": {
+        "plan_id": "pln_example_replace_with_live_plan_id"
+      }
+    },
+    {
+      "id": "run-pinned-deployer",
+      "description": "Run a pinned non-shell deployment binary with clean environment and suppressed streams",
+      "server": "https://boveda.example.com",
+      "listener": "workload",
+      "identity": "release-agent",
+      "operation": "run",
+      "target": "app/prod/deploy",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "run": {
+        "executable": "/usr/local/bin/boveda-deployer",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "args": [
+          "--apply",
+          "--cluster=prod"
+        ],
+        "working_dir": "/opt/deploy",
+        "project": "app",
+        "env": "prod",
+        "path": "/deploy",
+        "prefix": ""
+      }
+    }
+  ]
+}

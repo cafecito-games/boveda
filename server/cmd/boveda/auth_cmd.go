@@ -129,11 +129,31 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				return usageError("specify --universal with --client-id/--client-secret or --oidc with --identity-id")
 			}
 
+			var approvedLogin agentSafeException
+			if app.agentSafeActive {
+				loginParams := agentSafeLoginParams{AuthMethod: mode}
+				if mode == "universal" {
+					loginParams.ClientID = resolvedClientID
+				} else {
+					loginParams.IdentityID = resolvedIdentityID
+					loginParams.Audience = resolvedAudience
+				}
+				approvedLogin, err = app.authorizeAgentSafeLoginPre(cmd.Context(), apiClient, destination, loginParams)
+				if err != nil {
+					return err
+				}
+			}
+
 			var tokenResponse client.TokenResponse
 			switch mode {
 			case "universal":
 				if resolvedClientID == "" || resolvedClientSecret == "" {
 					return usageError("universal auth login requires both --client-id and --client-secret (or BOVEDA_CLIENT_ID / BOVEDA_CLIENT_SECRET)")
+				}
+				if app.agentSafeActive {
+					if err := app.checkAgentSafeExceptionNotExpired(approvedLogin); err != nil {
+						return err
+					}
 				}
 				tokenResponse, err = apiClient.LoginUniversal(cmd.Context(), resolvedClientID, resolvedClientSecret)
 				if err != nil {
@@ -146,9 +166,18 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				}
 				jwtToken := resolvedJWT
 				if jwtToken == "" {
-					jwtToken, err = fetchGitHubOIDCToken(cmd.Context(), app.httpClient, resolvedAudience)
+					oidcHTTP := app.httpClient
+					if app.agentSafeActive {
+						oidcHTTP = app.agentSafeHTTPClient()
+					}
+					jwtToken, err = fetchGitHubOIDCToken(cmd.Context(), oidcHTTP, resolvedAudience)
 					if err != nil {
 						return runtimeError(err)
+					}
+				}
+				if app.agentSafeActive {
+					if err := app.checkAgentSafeExceptionNotExpired(approvedLogin); err != nil {
+						return err
 					}
 				}
 				tokenResponse, err = apiClient.LoginOIDC(cmd.Context(), resolvedIdentityID, jwtToken)
@@ -160,6 +189,17 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 			accessToken := strings.TrimSpace(tokenResponse.AccessToken)
 			if accessToken == "" {
 				return runtimeError(errors.New("server response contained no access token"))
+			}
+
+			if app.agentSafeActive {
+				if strings.TrimSpace(tokenResponse.IdentityID) != approvedLogin.Identity {
+					_ = compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.agentSafeHTTPClient(), tokenResponse, errors.New("identity mismatch"))
+					return newAgentSafeError(exitCodeAuth, reasonActorMismatch, "authenticated identity does not match operator policy")
+				}
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedLogin); expiredErr != nil {
+					_ = compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.agentSafeHTTPClient(), tokenResponse, expiredErr)
+					return expiredErr
+				}
 			}
 
 			tokenExpiry := resolveTokenResponseExpiry(tokenResponse)

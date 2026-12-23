@@ -401,6 +401,22 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				return usageError("specify only one of --from-file, --stdin, or --value")
 			}
 
+			var secretPutTarget string
+			if app.agentSafeActive && approvePlanID != "" {
+				target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+				if targetErr != nil {
+					return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+				}
+				secretPutTarget = target
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation: agentSafeOpSecretPut,
+					Target:    target,
+					PlanID:    approvePlanID,
+				}); err != nil {
+					return err
+				}
+			}
+
 			var rawBytes []byte
 			switch {
 			case strings.TrimSpace(fromFile) != "":
@@ -443,9 +459,24 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				request.ExpectedVersion = &versionCopy
 			}
 
-			apiClient, _, err := app.buildClient(true)
-			if err != nil {
-				return err
+			var apiClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
+				if err != nil {
+					return err
+				}
+				approvedPlan, authErr := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretPut, secretPutTarget, approvePlanID)
+				if authErr != nil {
+					return authErr
+				}
+				if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
+					return err
+				}
+			} else {
+				apiClient, _, err = app.buildClient(true)
+				if err != nil {
+					return err
+				}
 			}
 
 			if dryRun || approvePlanID != "" {
@@ -774,12 +805,44 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 				return usageError("--to <version> must be a positive version number")
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			if app.agentSafeActive && approvePlanID != "" {
+				target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+				if targetErr != nil {
+					return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+				}
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation: agentSafeOpSecretRollback,
+					Target:    target,
+					PlanID:    approvePlanID,
+				}); err != nil {
+					return err
+				}
+			}
+
+			var apiClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
+			} else {
+				apiClient, _, err = app.buildClient(true)
+			}
 			if err != nil {
 				return err
 			}
 
 			if dryRun || approvePlanID != "" {
+				if app.agentSafeActive && approvePlanID != "" {
+					target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+					if targetErr != nil {
+						return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+					}
+					approvedPlan, authErr := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretRollback, target, approvePlanID)
+					if authErr != nil {
+						return authErr
+					}
+					if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
+						return err
+					}
+				}
 				planReq := client.PlanRequest{
 					Operation: client.PlanOperationSecretRollback,
 					SecretRollback: &client.PlanSecretRollbackInput{

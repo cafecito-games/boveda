@@ -656,12 +656,42 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				return err
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			if app.agentSafeActive && approvePlanID != "" {
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation: agentSafeOpIdentityApply,
+					Target:    canonicalIdentityTarget(manifest.ID, manifest.Name),
+					PlanID:    approvePlanID,
+				}); err != nil {
+					return err
+				}
+			}
+
+			var apiClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
+			} else {
+				apiClient, _, err = app.buildClient(true)
+			}
 			if err != nil {
 				return err
 			}
 
 			if dryRun || approvePlanID != "" {
+				if app.agentSafeActive && approvePlanID != "" {
+					approvedPlan, authErr := app.authorizeAgentSafePlanApply(
+						cmd.Context(),
+						apiClient,
+						agentSafeOpIdentityApply,
+						canonicalIdentityTarget(manifest.ID, manifest.Name),
+						approvePlanID,
+					)
+					if authErr != nil {
+						return authErr
+					}
+					if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
+						return err
+					}
+				}
 				planInput := &client.PlanIdentityApplyInput{
 					ID:              manifest.ID,
 					Name:            manifest.Name,
@@ -921,6 +951,10 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 			request := client.CreateClientSecretRequest{
 				Description: strings.TrimSpace(description),
 			}
+			var (
+				expiresInDuration time.Duration
+				hasExpiresIn      bool
+			)
 			if strings.TrimSpace(expiresIn) != "" {
 				duration, err := parseExtendedDuration(expiresIn)
 				if err != nil {
@@ -929,8 +963,29 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 				if duration <= 0 {
 					return usageError("invalid --expires-in %q: duration must be positive", expiresIn)
 				}
+				expiresInDuration = duration
+				hasExpiresIn = true
 				expiresAt := time.Now().UTC().Add(duration)
 				request.ExpiresAt = &expiresAt
+			}
+
+			secretCreateParams := agentSafeSecretCreateParams{
+				Description:  request.Description,
+				ExpiresIn:    expiresInDuration,
+				HasExpiresIn: hasExpiresIn,
+			}
+
+			if app.agentSafeActive {
+				destCopy := destination
+				paramsCopy := secretCreateParams
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation:    agentSafeOpIdentitySecretCreate,
+					Target:       "identity/" + identityID,
+					Destination:  &destCopy,
+					SecretCreate: &paramsCopy,
+				}); err != nil {
+					return err
+				}
 			}
 
 			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
@@ -942,9 +997,28 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 				return err
 			}
 
+			var approvedCreate agentSafeException
+			if app.agentSafeActive {
+				var authErr error
+				approvedCreate, authErr = app.authorizeAgentSafeSecretCreate(cmd.Context(), apiClient, identityID, destination, secretCreateParams)
+				if authErr != nil {
+					return authErr
+				}
+				if err := app.checkAgentSafeExceptionNotExpired(approvedCreate); err != nil {
+					return err
+				}
+			}
+
 			response, err := issuanceClient.CreateClientSecret(cmd.Context(), identityID, request)
 			if err != nil {
 				return formatIssuanceError("identity.secret.create", identityID, err)
+			}
+
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedCreate); expiredErr != nil {
+					_ = compensateClientSecretFailure(cmd.Context(), apiClient, identityID, response, expiredErr)
+					return expiredErr
+				}
 			}
 
 			switch destination.kind {

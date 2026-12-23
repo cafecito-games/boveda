@@ -16,6 +16,7 @@
     "BOVEDA_TOKEN",
     "BOVEDA_TOKEN_FILE",
     "BOVEDA_PROFILE",
+    "BOVEDA_AGENT_SAFE",
     "BOVEDA_CLIENT_ID",
     "BOVEDA_CLIENT_SECRET",
     "BOVEDA_IDENTITY_ID",
@@ -29,6 +30,12 @@
     "BOVEDA_VAULT_KEY_FILE"
   ],
   "global_flags": [
+    {
+      "name": "agent-safe",
+      "type": "bool",
+      "default": "false",
+      "usage": "Enable fail-closed agent-safe execution mode (env: BOVEDA_AGENT_SAFE)"
+    },
     {
       "name": "json",
       "type": "bool",

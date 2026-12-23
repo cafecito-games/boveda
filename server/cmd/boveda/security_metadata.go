@@ -17,6 +17,8 @@ import (
 	"github.com/spf13/pflag"
 )
 
+var errSecurityModeConflict = errors.New("conflicting flags")
+
 const (
 	// SecuritySchemaVersion is the current machine-readable schema version for
 	// command security metadata published by `boveda describe --json`.
@@ -851,7 +853,7 @@ func resolveCommandMetadataWithLookup(
 			return UnknownCommandSecurity(commandPath), err
 		}
 		if matched {
-			return UnknownCommandSecurity(commandPath), fmt.Errorf("conflicting flags for %q: %s", canonicalPath, conflict.Reason)
+			return UnknownCommandSecurity(commandPath), fmt.Errorf("%w for %q: %s", errSecurityModeConflict, canonicalPath, conflict.Reason)
 		}
 	}
 
