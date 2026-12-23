@@ -218,6 +218,12 @@ func (v *Vault) ApplyPlan(ctx context.Context, caller *Caller, planID string, re
 		return model.PlanApplyResponse{}, fmt.Errorf("%w: plan commit outcome is indeterminate; reconcile current state before creating a new plan", model.ErrPlanIndeterminate)
 	}
 
+	currentScopeHash := v.computeEffectiveScopeHash(liveCaller)
+	if plan.effectiveScopeHash != currentScopeHash {
+		v.recordCallerAudit(ctx, liveCaller, "plan.apply", auditScope.project, auditScope.env, auditScope.path, auditScope.secret, "conflict", "plan_conflict", fmt.Sprintf("operation=%s plan_id=%s reason=scope_changed", request.Operation, plan.planID))
+		return model.PlanApplyResponse{}, fmt.Errorf("%w: caller effective scope changed since plan preview; run a fresh preview", model.ErrPlanConflict)
+	}
+
 	if plan.state == planStateCompleted && plan.receipt != nil {
 		receiptCopy := clonePlanApplyResponse(*plan.receipt)
 		receiptCopy.Replayed = true
@@ -229,12 +235,6 @@ func (v *Vault) ApplyPlan(ctx context.Context, caller *Caller, planID string, re
 	if plan.state != planStatePending {
 		v.recordCallerAudit(ctx, liveCaller, "plan.apply", auditScope.project, auditScope.env, auditScope.path, auditScope.secret, "conflict", "plan_conflict", fmt.Sprintf("operation=%s plan_id=%s reason=invalid_state", request.Operation, plan.planID))
 		return model.PlanApplyResponse{}, fmt.Errorf("%w: plan cannot be applied; run a fresh preview", model.ErrPlanConflict)
-	}
-
-	currentScopeHash := v.computeEffectiveScopeHash(liveCaller)
-	if plan.effectiveScopeHash != currentScopeHash {
-		v.recordCallerAudit(ctx, liveCaller, "plan.apply", auditScope.project, auditScope.env, auditScope.path, auditScope.secret, "conflict", "plan_conflict", fmt.Sprintf("operation=%s plan_id=%s reason=scope_changed", request.Operation, plan.planID))
-		return model.PlanApplyResponse{}, fmt.Errorf("%w: caller effective scope changed since plan preview; run a fresh preview", model.ErrPlanConflict)
 	}
 
 	// Re-prepare against live state to verify current revisions and any descendant authorizations.
@@ -732,7 +732,7 @@ func (v *Vault) canonicalizeIdentityApplyInput(input model.PlanIdentityApplyInpu
 		Name:            name,
 		Description:     strings.TrimSpace(input.Description),
 		AuthType:        authType,
-		IsAdmin:         input.IsAdmin || authType == model.AuthTypeAdmin,
+		IsAdmin:         input.IsAdmin,
 		AgentAccess:     agentAccessCopy,
 		Disabled:        disabledCopy,
 		NetworkScope:    input.NetworkScope,
@@ -1514,12 +1514,17 @@ func (v *Vault) buildNoOpReceiptLocked(planID string, request model.PlanRequest,
 		if record, ok := v.findSecretLocked(target.Project, target.Environment, target.Path, target.Name); ok {
 			if latest, hasLatest := record.LatestVersion(); hasLatest {
 				item := secretItemFromVersion(record, latest, false)
-				meta := item.SecretMetadata
+				meta := redactPlanReceiptSecretMetadata(item.SecretMetadata)
 				receipt.Secret = &meta
 			}
 		}
 	}
 	return receipt
+}
+
+func redactPlanReceiptSecretMetadata(meta model.SecretMetadata) model.SecretMetadata {
+	meta.SHA256 = ""
+	return meta
 }
 
 func (v *Vault) executePlannedOperationLocked(
@@ -1609,7 +1614,7 @@ func (v *Vault) executePlannedOperationLocked(
 		if existedBefore {
 			action = "updated"
 		}
-		meta := item.SecretMetadata
+		meta := redactPlanReceiptSecretMetadata(item.SecretMetadata)
 		return model.PlanApplyResponse{
 			PlanID:    planID,
 			Operation: request.Operation,
@@ -1660,7 +1665,7 @@ func (v *Vault) executePlannedOperationLocked(
 		if err != nil {
 			return model.PlanApplyResponse{}, err
 		}
-		meta := item.SecretMetadata
+		meta := redactPlanReceiptSecretMetadata(item.SecretMetadata)
 		return model.PlanApplyResponse{
 			PlanID:    planID,
 			Operation: request.Operation,

@@ -529,7 +529,18 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 			},
 			planModeConflict(),
 		},
-		Overrides: []SecurityOverride{planDryRunOverride(false)},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --dry-run, reads the candidate secret input and requests a server-computed redacted preview without modifying vault state.",
+				AllOf:                []SecurityFlagPredicate{flagBool("dry-run", true)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+			},
+		},
 	})
 	return cmd
 }

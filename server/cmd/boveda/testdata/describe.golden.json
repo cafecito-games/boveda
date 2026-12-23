@@ -3808,7 +3808,7 @@
             ],
             "overrides": [
               {
-                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "description": "With --dry-run, reads the candidate secret input and requests a server-computed redacted preview without modifying vault state.",
                 "all_of": [
                   {
                     "flag": "dry-run",
@@ -3819,8 +3819,9 @@
                 "emits_credentials": false,
                 "requires_admin": false,
                 "supports_secure_output": false,
-                "risk": "low",
+                "risk": "medium",
                 "effects": [
+                  "credential_access",
                   "metadata_read"
                 ]
               }

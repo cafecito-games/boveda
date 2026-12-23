@@ -72,11 +72,20 @@ func TestCLIPlansEndToEndAllSupportedCommandsFileAndStdin(t *testing.T) {
 	code, stdout, stderr = run("", "--json", "secret", "set", "DB_PASS", "--project", "demo", "--env", "prod", "--path", "/db", "--from-file", secretFile, "--approve-plan", putPreview.PlanID)
 	require.Equal(t, exitCodeOK, code, stderr)
 	assert.NotContains(t, stdout, sentinelSecret)
+	assert.NotContains(t, stdout, sentinelSHA)
 	var putApplied client.PlanApplyResponse
 	require.NoError(t, json.Unmarshal([]byte(stdout), &putApplied))
 	assert.Equal(t, client.PlanApplyStatusApplied, putApplied.Status)
 	require.NotNil(t, putApplied.Secret)
 	assert.Equal(t, 1, putApplied.Secret.Version)
+	assert.Empty(t, putApplied.Secret.SHA256)
+
+	// Human-readable replay output must also omit secret value and SHA-256 digest.
+	code, humanReplay, stderr := run("", "secret", "set", "DB_PASS", "--project", "demo", "--env", "prod", "--path", "/db", "--from-file", secretFile, "--approve-plan", putPreview.PlanID)
+	require.Equal(t, exitCodeOK, code, stderr)
+	assert.Contains(t, humanReplay, "[replayed]")
+	assert.NotContains(t, humanReplay, sentinelSecret)
+	assert.NotContains(t, humanReplay, sentinelSHA)
 
 	// 2. secret set via --stdin resubmission (creates v2).
 	stdinSecret := "CLI_STDIN_SECRET_V2"
@@ -286,14 +295,16 @@ func TestSecurityMetadataPlanDryRunOverridesAndConflicts(t *testing.T) {
 	planCommands := []struct {
 		path          string
 		requiresAdmin bool
+		expectedRisk  SecurityRisk
+		effects       []SecurityEffect
 	}{
-		{path: "identity apply", requiresAdmin: true},
-		{path: "secret set", requiresAdmin: false},
-		{path: "secret delete", requiresAdmin: false},
-		{path: "secret rollback", requiresAdmin: false},
-		{path: "project delete", requiresAdmin: true},
-		{path: "env delete", requiresAdmin: true},
-		{path: "folder delete", requiresAdmin: false},
+		{path: "identity apply", requiresAdmin: true, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
+		{path: "secret set", requiresAdmin: false, expectedRisk: SecurityRiskMedium, effects: []SecurityEffect{EffectCredentialAccess, EffectMetadataRead}},
+		{path: "secret delete", requiresAdmin: false, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
+		{path: "secret rollback", requiresAdmin: false, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
+		{path: "project delete", requiresAdmin: true, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
+		{path: "env delete", requiresAdmin: true, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
+		{path: "folder delete", requiresAdmin: false, expectedRisk: SecurityRiskLow, effects: []SecurityEffect{EffectMetadataRead}},
 	}
 
 	for _, tc := range planCommands {
@@ -310,8 +321,8 @@ func TestSecurityMetadataPlanDryRunOverridesAndConflicts(t *testing.T) {
 			assert.False(t, resolved.MutatesState, "--dry-run must resolve to mutates_state=false")
 			assert.False(t, resolved.EmitsCredentials)
 			assert.Equal(t, tc.requiresAdmin, resolved.RequiresAdmin)
-			assert.Equal(t, SecurityRiskLow, resolved.Risk)
-			assert.Equal(t, []SecurityEffect{EffectMetadataRead}, resolved.Effects)
+			assert.Equal(t, tc.expectedRisk, resolved.Risk)
+			assert.Equal(t, tc.effects, resolved.Effects)
 
 			conflictApp := newCLIApp(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
 			conflictRoot := conflictApp.newRootCommand()

@@ -237,6 +237,7 @@ func TestPlansAllOperationsPreviewApplyAndSnapshotInvariance(t *testing.T) {
 	assert.False(t, appliedPut.Replayed)
 	require.NotNil(t, appliedPut.Secret)
 	assert.Equal(t, 1, appliedPut.Secret.Version)
+	assert.Empty(t, appliedPut.Secret.SHA256, "apply receipt must not expose reusable SHA-256 value digest")
 
 	// Identical authorized retry returns recorded receipt with Replayed=true and zero extra writes.
 	beforeReplay := snapshotStorage(t, baseStore)
@@ -246,6 +247,7 @@ func TestPlansAllOperationsPreviewApplyAndSnapshotInvariance(t *testing.T) {
 	assertStorageSnapshotsEqual(t, beforeReplay, afterReplay, "secret.put receipt replay")
 	assert.True(t, replayedPut.Replayed)
 	assert.Equal(t, 1, replayedPut.Secret.Version)
+	assert.Empty(t, replayedPut.Secret.SHA256, "replayed receipt must not expose reusable SHA-256 value digest")
 
 	// Update secret to v2 so we can test rollback.
 	_, err = v.PutSecret(ctx, admin, "app", "prod", "PASSWORD", model.PutSecretRequest{
@@ -276,6 +278,8 @@ func TestPlansAllOperationsPreviewApplyAndSnapshotInvariance(t *testing.T) {
 	afterNoOp := snapshotStorage(t, baseStore)
 	assertStorageSnapshotsEqual(t, beforeNoOp, afterNoOp, "no-op secret.rollback")
 	assert.Equal(t, model.PlanApplyStatusNoOp, noOpRollbackApplied.Status)
+	require.NotNil(t, noOpRollbackApplied.Secret)
+	assert.Empty(t, noOpRollbackApplied.Secret.SHA256, "no-op rollback receipt must not expose reusable SHA-256 value digest")
 
 	// Real rollback to v1 -> creates v3.
 	rollbackReq := model.PlanRequest{
@@ -295,6 +299,7 @@ func TestPlansAllOperationsPreviewApplyAndSnapshotInvariance(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rollbackApplied.Secret)
 	assert.Equal(t, 3, rollbackApplied.Secret.Version)
+	assert.Empty(t, rollbackApplied.Secret.SHA256, "rollback receipt must not expose reusable SHA-256 value digest")
 
 	// 3. secret.delete preview and apply.
 	deleteSecretReq := model.PlanRequest{
@@ -548,6 +553,46 @@ func TestIdentityApplyDisabledSingleWriteEscalationAndAmbiguity(t *testing.T) {
 	})
 	require.ErrorIs(t, err, model.ErrInvalidInput)
 	assert.Contains(t, err.Error(), "ambiguous")
+
+	// Direct-vs-planned parity: updating an existing auth_type=admin identity with
+	// explicit is_admin=false must remove admin privileges identically in both paths.
+	_, err = v.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "admin-downgrade-direct",
+		Name:     "admin-downgrade-direct",
+		AuthType: model.AuthTypeAdmin,
+	})
+	require.NoError(t, err)
+	isAdminFalse := false
+	directDowngraded, err := v.UpdateIdentity(ctx, admin, "admin-downgrade-direct", model.UpdateIdentityRequest{
+		IsAdmin: &isAdminFalse,
+	})
+	require.NoError(t, err)
+	assert.False(t, directDowngraded.IsAdmin)
+
+	_, err = v.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		ID:       "admin-downgrade-planned",
+		Name:     "admin-downgrade-planned",
+		AuthType: model.AuthTypeAdmin,
+	})
+	require.NoError(t, err)
+	plannedDowngradeReq := model.PlanRequest{
+		Operation: model.PlanOperationIdentityApply,
+		IdentityApply: &model.PlanIdentityApplyInput{
+			ID:       "admin-downgrade-planned",
+			Name:     "admin-downgrade-planned",
+			AuthType: model.AuthTypeAdmin,
+			IsAdmin:  false,
+		},
+	}
+	downgradePreview, err := v.CreatePlan(ctx, admin, plannedDowngradeReq)
+	require.NoError(t, err)
+	assert.Equal(t, "update", downgradePreview.Action)
+	assert.False(t, downgradePreview.NoOp)
+	assert.Equal(t, model.PrivilegeEscalationFalse, downgradePreview.PrivilegeEscalation)
+	downgradeApplied, err := v.ApplyPlan(ctx, admin, downgradePreview.PlanID, plannedDowngradeReq)
+	require.NoError(t, err)
+	require.NotNil(t, downgradeApplied.Identity)
+	assert.False(t, downgradeApplied.Identity.IsAdmin)
 }
 
 func TestPlansExpiryEvictionCrossActorRestartRevocationAndUnauthorizedChildren(t *testing.T) {
@@ -693,6 +738,32 @@ func TestPlansExpiryEvictionCrossActorRestartRevocationAndUnauthorizedChildren(t
 	_, err = v.ApplyPlan(ctx, caller1, firstPlan.PlanID, putReq)
 	require.ErrorIs(t, err, model.ErrPlanConflict)
 	assertStorageSnapshotsEqual(t, snap, snapshotStorage(t, baseStore), "evicted plan apply")
+
+	// Completed-plan replay must reject if caller's effective scope changed even when
+	// the caller still retains permission for the original operation.
+	scopeChangePlan, err := v.CreatePlan(ctx, caller1, putReq)
+	require.NoError(t, err)
+	appliedOnce, err := v.ApplyPlan(ctx, caller1, scopeChangePlan.PlanID, putReq)
+	require.NoError(t, err)
+	assert.False(t, appliedOnce.Replayed)
+
+	// Broaden writer-1 policy with an extra project while keeping write on app/prod/team/**.
+	broadenedPolicies := append(slices.Clone(w1.Policies), model.PolicyRule{
+		Effect:       model.PolicyEffectAllow,
+		Projects:     []string{"other-project"},
+		Environments: []string{"prod"},
+		Paths:        []string{"/extra/**"},
+		Actions:      []model.Action{model.ActionRead},
+	})
+	_, err = v.UpdateIdentity(ctx, admin, "writer-1", model.UpdateIdentityRequest{
+		Policies: &broadenedPolicies,
+	})
+	require.NoError(t, err)
+
+	snapAfterScopeChange := snapshotStorage(t, baseStore)
+	_, err = v.ApplyPlan(ctx, caller1, scopeChangePlan.PlanID, putReq)
+	require.ErrorIs(t, err, model.ErrPlanConflict)
+	assertStorageSnapshotsEqual(t, snapAfterScopeChange, snapshotStorage(t, baseStore), "replay after scope change")
 
 	// Permission revocation between preview and apply fails closed inside critical section.
 	freshPlan, err := v.CreatePlan(ctx, caller1, putReq)

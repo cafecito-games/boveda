@@ -186,14 +186,13 @@ func writeHumanPlanApply(cmd *cobra.Command, applied client.PlanApplyResponse) {
 	if applied.Secret != nil {
 		_, _ = fmt.Fprintf(
 			output,
-			"Secret:   %s at %s/%s%s (v%d, %d bytes, sha256=%s)\n",
+			"Secret:   %s at %s/%s%s (v%d, %d bytes)\n",
 			applied.Secret.Name,
 			applied.Secret.Project,
 			applied.Secret.Environment,
 			applied.Secret.Path,
 			applied.Secret.Version,
 			applied.Secret.ByteLength,
-			applied.Secret.SHA256,
 		)
 	}
 }
