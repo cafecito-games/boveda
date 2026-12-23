@@ -218,9 +218,23 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return formatIssuanceError("provision.create_identity", requestedID, err)
 			}
 
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedProvision); expiredErr != nil {
+					_ = compensateProvisionFailure(cmd.Context(), apiClient, identity, nil, expiredErr)
+					return expiredErr
+				}
+			}
+
 			mintedSecret, err := issuanceClient.CreateClientSecret(cmd.Context(), identity.ID, secretRequest)
 			if err != nil {
 				return compensateProvisionFailure(cmd.Context(), apiClient, identity, nil, err)
+			}
+
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedProvision); expiredErr != nil {
+					_ = compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, expiredErr, mintedSecret.ClientSecret)
+					return expiredErr
+				}
 			}
 
 			payload := enrollmentPayload{

@@ -997,8 +997,10 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 				return err
 			}
 
+			var approvedCreate agentSafeException
 			if app.agentSafeActive {
-				approvedCreate, authErr := app.authorizeAgentSafeSecretCreate(cmd.Context(), apiClient, identityID, destination, secretCreateParams)
+				var authErr error
+				approvedCreate, authErr = app.authorizeAgentSafeSecretCreate(cmd.Context(), apiClient, identityID, destination, secretCreateParams)
 				if authErr != nil {
 					return authErr
 				}
@@ -1010,6 +1012,13 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 			response, err := issuanceClient.CreateClientSecret(cmd.Context(), identityID, request)
 			if err != nil {
 				return formatIssuanceError("identity.secret.create", identityID, err)
+			}
+
+			if app.agentSafeActive {
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedCreate); expiredErr != nil {
+					_ = compensateClientSecretFailure(cmd.Context(), apiClient, identityID, response, expiredErr)
+					return expiredErr
+				}
 			}
 
 			switch destination.kind {

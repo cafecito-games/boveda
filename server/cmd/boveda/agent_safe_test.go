@@ -1748,3 +1748,97 @@ func TestAgentSafePlanExpiryDuringBlockingStdinDenied(t *testing.T) {
 	assert.Contains(t, errBuf.String(), reasonPolicyExpired)
 	assert.Equal(t, int32(0), applyHits.Load(), "expired exception after blocking stdin must NEVER call ApplyPlan")
 }
+
+func TestAgentSafeProvisionExpiryBeforeSecretMintDenied(t *testing.T) {
+	harness := newTestHarness(t)
+	tokenFile := writeTestTokenFile(t, harness.bootstrapToken)
+	harness.mustAdmin("", "project", "create", "demo", "--env", "prod")
+
+	startTime := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	expiresAt := startTime.Add(time.Second)
+	var nowAtomic atomic.Int64
+	nowAtomic.Store(startTime.UnixNano())
+
+	var secretMintCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasSuffix(request.URL.Path, "/secrets") && request.Method == http.MethodPost {
+			secretMintCalls.Add(1)
+		}
+		targetURL := harness.adminURL + request.URL.RequestURI()
+		proxyReq, err := http.NewRequestWithContext(request.Context(), request.Method, targetURL, request.Body)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		proxyReq.Header = request.Header.Clone()
+		resp, err := http.DefaultClient.Do(proxyReq)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				writer.Header().Add(k, v)
+			}
+		}
+		writer.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(writer, resp.Body)
+
+		// Advance clock past expiry as soon as CreateIdentity completes!
+		if request.URL.Path == "/v1/admin/identities" && request.Method == http.MethodPost {
+			nowAtomic.Store(expiresAt.Add(5 * time.Second).UnixNano())
+		}
+	}))
+	t.Cleanup(proxy.Close)
+
+	rootDir := canonicalTempDir(t)
+	privateDir := filepath.Join(canonicalTempDir(t), "priv")
+	require.NoError(t, os.MkdirAll(privateDir, 0o700))
+	require.NoError(t, os.Chmod(privateDir, 0o700))
+	outFile := filepath.Join(privateDir, "late-agent.json")
+
+	_, fsCfg := writeTestAgentSafePolicy(t, rootDir, agentSafePolicy{
+		SchemaVersion: 1,
+		Exceptions: []agentSafeException{
+			{
+				Server:    proxy.URL,
+				Listener:  client.ListenerAdmin,
+				Identity:  "bootstrap-admin",
+				Operation: agentSafeOpIdentityProvision,
+				Target:    "identity/late-agent",
+				ExpiresAt: &expiresAt,
+				Issuance: &agentSafeIssuanceRule{
+					DestinationKind: string(credentialDestinationFile),
+					OutFile:         outFile,
+					Provision: &agentSafeProvisionRule{
+						Name:              "late-agent",
+						ID:                "late-agent",
+						SecretDescription: "device enrollment",
+						AgentAccess:       client.AgentAccessMetadata,
+						Network:           client.NetworkScopePrivateOnly,
+						TokenTTLSeconds:   model.AgentMaxTokenTTLSeconds,
+						MaxTTLSeconds:     model.AgentMaxLifetimeSeconds,
+						Allow:             []string{"demo:prod:/=list"},
+					},
+				},
+			},
+		},
+	})
+
+	var outBuf, errBuf bytes.Buffer
+	app := newCLIApp(strings.NewReader(""), &outBuf, &errBuf)
+	app.agentSafeFS = fsCfg
+	app.nowFunc = func() time.Time { return time.Unix(0, nowAtomic.Load()).UTC() }
+
+	code := app.execute(context.Background(), []string{
+		"--agent-safe", "--json", "--url", proxy.URL, "--token-file", tokenFile,
+		"identity", "provision", "late-agent", "--id", "late-agent", "--agent",
+		"--allow", "demo:prod:/=list", "--out-file", outFile,
+	})
+	assert.Equal(t, exitCodeAuth, code, "stdout=%s stderr=%s", outBuf.String(), errBuf.String())
+	assert.Contains(t, errBuf.String(), reasonPolicyExpired)
+	assert.Equal(t, int32(0), secretMintCalls.Load(), "expired exception after CreateIdentity must NEVER call CreateClientSecret")
+	_, statErr := os.Stat(outFile)
+	assert.True(t, os.IsNotExist(statErr))
+}

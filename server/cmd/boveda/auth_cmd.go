@@ -150,6 +150,11 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				if resolvedClientID == "" || resolvedClientSecret == "" {
 					return usageError("universal auth login requires both --client-id and --client-secret (or BOVEDA_CLIENT_ID / BOVEDA_CLIENT_SECRET)")
 				}
+				if app.agentSafeActive {
+					if err := app.checkAgentSafeExceptionNotExpired(approvedLogin); err != nil {
+						return err
+					}
+				}
 				tokenResponse, err = apiClient.LoginUniversal(cmd.Context(), resolvedClientID, resolvedClientSecret)
 				if err != nil {
 					return formatIssuanceError("auth.login", resolvedClientID, err, resolvedClientSecret)
@@ -186,9 +191,15 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				return runtimeError(errors.New("server response contained no access token"))
 			}
 
-			if app.agentSafeActive && strings.TrimSpace(tokenResponse.IdentityID) != approvedLogin.Identity {
-				_ = compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.agentSafeHTTPClient(), tokenResponse, errors.New("identity mismatch"))
-				return newAgentSafeError(exitCodeAuth, reasonActorMismatch, "authenticated identity does not match operator policy")
+			if app.agentSafeActive {
+				if strings.TrimSpace(tokenResponse.IdentityID) != approvedLogin.Identity {
+					_ = compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.agentSafeHTTPClient(), tokenResponse, errors.New("identity mismatch"))
+					return newAgentSafeError(exitCodeAuth, reasonActorMismatch, "authenticated identity does not match operator policy")
+				}
+				if expiredErr := app.checkAgentSafeExceptionNotExpired(approvedLogin); expiredErr != nil {
+					_ = compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.agentSafeHTTPClient(), tokenResponse, expiredErr)
+					return expiredErr
+				}
 			}
 
 			tokenExpiry := resolveTokenResponseExpiry(tokenResponse)
