@@ -17,6 +17,14 @@ func canPromptInteractive(stdin io.Reader) bool {
 	if !ok || file == nil {
 		return false
 	}
+	return IsTerminalFile(file)
+}
+
+// IsTerminalFile reports whether file refers to an interactive terminal device.
+func IsTerminalFile(file *os.File) bool {
+	if file == nil {
+		return false
+	}
 	return isTerminalFD(int(file.Fd()))
 }
 

@@ -432,7 +432,7 @@ policies:
 		"--allow", "uzirctl:prod:/**=list,read",
 		"--json",
 	)
-	secretOut := harness.mustAdmin("", "identity", "secret", "create", "agent-box", "--description", "ci test", "--expires-in", "24h", "--json")
+	secretOut := harness.mustAdmin("", "identity", "secret", "create", "agent-box", "--description", "ci test", "--expires-in", "24h", "--stdout", "--json")
 	var minted client.CreateClientSecretResponse
 	require.NoError(t, json.Unmarshal([]byte(secretOut), &minted))
 

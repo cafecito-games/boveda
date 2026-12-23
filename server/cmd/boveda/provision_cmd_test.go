@@ -4,11 +4,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +28,16 @@ import (
 	"github.com/cafecito-games/boveda/server/internal/vault"
 )
 
+func (h *testHarness) runAdminTTY(stdin string, args ...string) (int, string, string) {
+	h.t.Helper()
+	var stdout, stderr bytes.Buffer
+	app := newCLIApp(strings.NewReader(stdin), &stdout, &stderr)
+	app.isTerminalWriter = func(io.Writer) bool { return true }
+	fullArgs := append([]string{"--url", h.adminURL, "--token", h.bootstrapToken}, args...)
+	code := app.execute(context.Background(), fullArgs)
+	return code, stdout.String(), stderr.String()
+}
+
 func TestIdentityProvisionJSONAndLogin(t *testing.T) {
 	harness := newTestHarness(t)
 	harness.mustAdmin("", "project", "create", "uzirctl", "--env", "prod", "--json")
@@ -37,6 +50,7 @@ func TestIdentityProvisionJSONAndLogin(t *testing.T) {
 		"--secret-ttl", "24h",
 		"--network", "any",
 		"--allow", "uzirctl:prod:/**=list,read",
+		"--stdout",
 		"--json",
 	)
 	require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
@@ -95,7 +109,7 @@ func TestIdentityProvisionQR(t *testing.T) {
 	t.Chdir(workDir)
 
 	before := time.Now().UTC()
-	code, stdout, stderr := harness.runAdmin(
+	code, stdout, stderr := harness.runAdminTTY(
 		"",
 		"identity", "provision", "boveda-ios-iphone",
 		"--secret-ttl", "15m",
@@ -147,7 +161,7 @@ func TestIdentityProvisionQR(t *testing.T) {
 func TestIdentityProvisionQRWithoutSecretTTL(t *testing.T) {
 	harness := newTestHarness(t)
 
-	code, stdout, stderr := harness.runAdmin(
+	code, stdout, stderr := harness.runAdminTTY(
 		"",
 		"identity", "provision", "boveda-ios-persistent",
 		"--public-url", "https://vault.example.ts.net/",
@@ -168,7 +182,7 @@ func TestIdentityProvisionQRWithoutSecretTTL(t *testing.T) {
 	assert.Nil(t, identity.ClientSecrets[0].ExpiresAt)
 }
 
-func TestIdentityProvisionDefaultTextOutput(t *testing.T) {
+func TestIdentityProvisionExplicitStdoutTextOutput(t *testing.T) {
 	harness := newTestHarness(t)
 
 	code, stdout, stderr := harness.runAdmin(
@@ -176,6 +190,7 @@ func TestIdentityProvisionDefaultTextOutput(t *testing.T) {
 		"identity", "provision",
 		"--name", "boveda-ios-ipad",
 		"--secret-ttl", "7d",
+		"--stdout",
 	)
 	require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	assert.Empty(t, stderr)
@@ -191,53 +206,82 @@ func TestIdentityProvisionValidationErrors(t *testing.T) {
 	testCases := []struct {
 		name          string
 		args          []string
+		tty           bool
 		wantErrSubstr string
 	}{
 		{
+			name:          "missing destination",
+			args:          []string{"identity", "provision", "phone-a"},
+			wantErrSubstr: "credential output destination is required",
+		},
+		{
+			name:          "json alone does not enable stdout",
+			args:          []string{"identity", "provision", "phone-a", "--json"},
+			wantErrSubstr: "credential output destination is required",
+		},
+		{
+			name:          "redirected qr rejected",
+			args:          []string{"identity", "provision", "phone-a", "--qr"},
+			wantErrSubstr: "--qr requires an interactive terminal",
+		},
+		{
 			name:          "missing name",
 			args:          []string{"identity", "provision", "--qr"},
+			tty:           true,
 			wantErrSubstr: "device identity name is required",
 		},
 		{
 			name:          "conflicting positional and flag name",
-			args:          []string{"identity", "provision", "phone-a", "--name", "phone-b"},
+			args:          []string{"identity", "provision", "phone-a", "--name", "phone-b", "--stdout"},
 			wantErrSubstr: "conflicting identity names",
 		},
 		{
 			name:          "qr combined with json",
 			args:          []string{"identity", "provision", "phone-a", "--qr", "--json"},
+			tty:           true,
 			wantErrSubstr: "--qr and --json cannot be combined",
 		},
 		{
 			name:          "invalid secret-ttl",
-			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "not-a-duration"},
+			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "not-a-duration", "--stdout"},
 			wantErrSubstr: "invalid --secret-ttl",
 		},
 		{
 			name:          "zero secret-ttl",
-			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "0s"},
+			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "0s", "--stdout"},
 			wantErrSubstr: "duration must be positive",
 		},
 		{
 			name:          "negative secret-ttl",
-			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "-5m"},
+			args:          []string{"identity", "provision", "phone-a", "--secret-ttl", "-5m", "--stdout"},
 			wantErrSubstr: "invalid --secret-ttl",
 		},
 		{
 			name:          "negative token-ttl",
-			args:          []string{"identity", "provision", "phone-a", "--token-ttl", "-1m"},
+			args:          []string{"identity", "provision", "phone-a", "--token-ttl", "-1m", "--stdout"},
 			wantErrSubstr: "--token-ttl and --max-ttl must be non-negative",
 		},
 		{
 			name:          "invalid allow policy",
-			args:          []string{"identity", "provision", "phone-a", "--allow", "bad-spec"},
+			args:          []string{"identity", "provision", "phone-a", "--allow", "bad-spec", "--stdout"},
 			wantErrSubstr: "invalid --allow",
+		},
+		{
+			name:          "invalid public-url non-loopback http",
+			args:          []string{"identity", "provision", "phone-a", "--public-url", "http://example.com", "--stdout"},
+			wantErrSubstr: "enrollment server URL must use HTTPS or loopback HTTP",
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			code, stdout, stderr := harness.runAdmin("", testCase.args...)
+			var code int
+			var stdout, stderr string
+			if testCase.tty {
+				code, stdout, stderr = harness.runAdminTTY("", testCase.args...)
+			} else {
+				code, stdout, stderr = harness.runAdmin("", testCase.args...)
+			}
 			assert.Equal(t, exitCodeUsage, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, testCase.wantErrSubstr)
@@ -268,7 +312,7 @@ func TestEnrollmentPayloadAndDescribeSchema(t *testing.T) {
 	assert.NotEmpty(t, rendered)
 	assert.True(t, strings.ContainsAny(rendered, "█▀▄"))
 
-	// Verify describe --json exposes `identity provision` with no file-output flag.
+	// Verify describe --json exposes protected and sensitive output modes for all three credential commands.
 	harness := newTestHarness(t)
 	code, stdout, stderr := harness.run("", "describe", "--json")
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
@@ -276,26 +320,54 @@ func TestEnrollmentPayloadAndDescribeSchema(t *testing.T) {
 	var schema describeSchema
 	require.NoError(t, json.Unmarshal([]byte(stdout), &schema))
 
-	var provisionCmd *commandSchema
-	for index := range schema.Commands {
-		if schema.Commands[index].Path == "identity" {
-			for subIndex := range schema.Commands[index].Subcommands {
-				if schema.Commands[index].Subcommands[subIndex].Path == "identity provision" {
-					provisionCmd = &schema.Commands[index].Subcommands[subIndex]
-					break
+	findCommand := func(targetPath string) *commandSchema {
+		var walk func(commands []commandSchema) *commandSchema
+		walk = func(commands []commandSchema) *commandSchema {
+			for index := range commands {
+				if commands[index].Path == targetPath {
+					return &commands[index]
+				}
+				if found := walk(commands[index].Subcommands); found != nil {
+					return found
 				}
 			}
+			return nil
 		}
+		return walk(schema.Commands)
 	}
+
+	provisionCmd := findCommand("identity provision")
 	require.NotNil(t, provisionCmd, "expected `identity provision` in describe schema")
+	assert.Equal(t, []string{"out-file", "save-profile"}, provisionCmd.ProtectedModes)
+	assert.Equal(t, []string{"stdout", "qr"}, provisionCmd.SensitiveModes)
+	assert.Equal(t, []string{"qr"}, provisionCmd.TerminalOnlyModes)
+
+	var flagNames []string
 	var secretTTLFlag *flagSchema
 	for index := range provisionCmd.Flags {
 		flag := provisionCmd.Flags[index]
-		assert.NotContains(t, []string{"out", "out-file", "output-file"}, flag.Name, "provision must never expose a file output flag")
+		flagNames = append(flagNames, flag.Name)
 		if flag.Name == "secret-ttl" {
 			secretTTLFlag = &provisionCmd.Flags[index]
 		}
 	}
+	assert.Contains(t, flagNames, "out-file")
+	assert.Contains(t, flagNames, "save-profile")
+	assert.Contains(t, flagNames, "stdout")
+	assert.Contains(t, flagNames, "qr")
+
+	secretCreateCmd := findCommand("identity secret create")
+	require.NotNil(t, secretCreateCmd, "expected `identity secret create` in describe schema")
+	assert.Equal(t, []string{"out-file", "save-profile"}, secretCreateCmd.ProtectedModes)
+	assert.Equal(t, []string{"stdout"}, secretCreateCmd.SensitiveModes)
+	assert.Empty(t, secretCreateCmd.TerminalOnlyModes)
+
+	authLoginCmd := findCommand("auth login")
+	require.NotNil(t, authLoginCmd, "expected `auth login` in describe schema")
+	assert.Equal(t, []string{"out-file", "save-profile"}, authLoginCmd.ProtectedModes)
+	assert.Equal(t, []string{"stdout", "raw"}, authLoginCmd.SensitiveModes)
+	assert.Empty(t, authLoginCmd.TerminalOnlyModes)
+
 	require.NotNil(t, secretTTLFlag, "expected --secret-ttl flag in describe schema")
 	assert.Contains(t, secretTTLFlag.Usage, "minted client secret")
 	assert.Contains(t, secretTTLFlag.Usage, "re-enrolled")
@@ -313,7 +385,7 @@ func TestIdentityProvisionEnrollmentURLResolution(t *testing.T) {
 	t.Run("fails fast without creating identity when both public-url flag and server public_url are empty", func(t *testing.T) {
 		harness := newTestHarnessWithoutPublicURL(t)
 
-		code, stdout, stderr := harness.runAdmin("", "identity", "provision", "boveda-ios-orphan", "--json")
+		code, stdout, stderr := harness.runAdmin("", "identity", "provision", "boveda-ios-orphan", "--stdout", "--json")
 		assert.Equal(t, exitCodeUsage, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, "--public-url")
@@ -332,6 +404,7 @@ func TestIdentityProvisionEnrollmentURLResolution(t *testing.T) {
 			"",
 			"identity", "provision", "boveda-ios-explicit",
 			"--public-url", "https://override.example.ts.net/",
+			"--stdout",
 			"--json",
 		)
 		require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
@@ -350,6 +423,7 @@ func TestIdentityProvisionEnrollmentURLResolution(t *testing.T) {
 			"",
 			"identity", "provision", "boveda-ios-override",
 			"--public-url", "https://custom.example.ts.net/",
+			"--stdout",
 			"--json",
 		)
 		require.Equal(t, exitCodeOK, code, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
@@ -444,13 +518,16 @@ func newTestHarnessWithoutPublicURL(t *testing.T) *testHarness {
 
 func TestAuthEnrollProvisionedCredential(t *testing.T) {
 	harness := newTestHarness(t)
-	enrollment := harness.mustAdmin("", "identity", "provision", "workstation",
-		"--public-url", harness.adminURL, "--json")
-	var payload enrollmentPayload
-	require.NoError(t, json.Unmarshal([]byte(enrollment), &payload))
+	filePath := filepath.Join(newPrivateTempDir(t), "enrollment.json")
+	receiptOut := harness.mustAdmin("", "identity", "provision", "workstation",
+		"--public-url", harness.adminURL, "--out-file", filePath, "--json")
 
-	filePath := t.TempDir() + "/enrollment.json"
-	require.NoError(t, os.WriteFile(filePath, []byte(enrollment), 0o600))
+	enrollmentBytes, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+	var payload enrollmentPayload
+	require.NoError(t, json.Unmarshal(enrollmentBytes, &payload))
+	assert.NotContains(t, receiptOut, payload.ClientSecret)
+
 	code, stdout, stderr := harness.run("", "auth", "enroll", "--from-file", filePath, "--json")
 	require.Equal(t, exitCodeOK, code, "%s", stderr)
 	assert.NotContains(t, stdout, payload.ClientSecret)

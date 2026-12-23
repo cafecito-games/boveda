@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +17,7 @@ import (
 
 	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/auth"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
 	"github.com/cafecito-games/boveda/server/internal/model"
 	"github.com/cafecito-games/boveda/server/internal/policy"
 )
@@ -744,13 +747,34 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 	var (
 		description string
 		expiresIn   string
+		outputOpts  credentialOutputOptions
 	)
+
+	outputSpec := credentialOutputSpec{
+		commandLabel: "identity secret create",
+	}
 
 	cmd := &cobra.Command{
 		Use:   "create <id>",
-		Short: "Mint a new Universal Auth client secret (displayed once)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Mint a new Universal Auth client secret and deliver it safely",
+		Long: "Mint a new Universal Auth client secret for an existing identity.\n\n" +
+			"An explicit output destination is required before minting:\n" +
+			"  --out-file <path>      Write mint JSON atomically to a new 0600 file in a private directory\n" +
+			"  --save-profile <name>  Save credentials to a new local client profile in the credential vault\n" +
+			"  --stdout               Explicitly print the client secret to stdout (sensitive mode)\n\n" +
+			"--json controls output formatting only (metadata receipt for protected modes, payload for --stdout).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			destination, err := app.resolveCredentialDestination(cmd, outputSpec, outputOpts)
+			if err != nil {
+				return err
+			}
+
+			identityID := strings.TrimSpace(args[0])
+			if identityID == "" {
+				return usageError("identity ID cannot be empty")
+			}
+
 			request := client.CreateClientSecretRequest{
 				Description: strings.TrimSpace(description),
 			}
@@ -759,45 +783,152 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 				if err != nil {
 					return usageError("invalid --expires-in %q: %v", expiresIn, err)
 				}
+				if duration <= 0 {
+					return usageError("invalid --expires-in %q: duration must be positive", expiresIn)
+				}
 				expiresAt := time.Now().UTC().Add(duration)
 				request.ExpiresAt = &expiresAt
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
+				return err
+			}
+
+			apiClient, issuanceClient, _, resolvedServerURL, err := app.buildCredentialIssuanceClients(true, true)
 			if err != nil {
 				return err
 			}
-			response, err := apiClient.CreateClientSecret(cmd.Context(), strings.TrimSpace(args[0]), request)
+
+			response, err := issuanceClient.CreateClientSecret(cmd.Context(), identityID, request)
 			if err != nil {
-				return apiError(err)
-			}
-			if app.jsonOutput {
-				return app.writeJSON(cmd, response)
+				return formatIssuanceError("identity.secret.create", identityID, err)
 			}
 
-			output := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(output, "Secret ID:     %s\n", response.SecretID)
-			_, _ = fmt.Fprintf(output, "Client ID:     %s\n", response.ClientID)
-			_, _ = fmt.Fprintf(output, "Client Secret: %s\n", response.ClientSecret)
-			_, _ = fmt.Fprintf(output, "Prefix:        %s\n", response.Prefix)
-			if response.ExpiresAt != nil {
-				_, _ = fmt.Fprintf(output, "Expires At:    %s\n", response.ExpiresAt.UTC().Format(time.RFC3339))
+			switch destination.kind {
+			case credentialDestinationFile:
+				var buffer bytes.Buffer
+				encoder := json.NewEncoder(&buffer)
+				encoder.SetIndent("", "  ")
+				encoder.SetEscapeHTML(false)
+				if err := encoder.Encode(response); err != nil {
+					return compensateClientSecretFailure(cmd.Context(), apiClient, identityID, response, fmt.Errorf("encode client secret response: %w", err))
+				}
+				publishedPath, err := app.deliverCredentialToFile(destination, buffer.Bytes(), response.ClientSecret)
+				if err != nil {
+					return compensateClientSecretFailure(cmd.Context(), apiClient, identityID, response, err)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationFile,
+					Path:            publishedPath,
+					URL:             resolvedServerURL,
+					IdentityID:      identityID,
+					SecretID:        response.SecretID,
+					ExpiresAt:       response.ExpiresAt,
+				})
+
+			case credentialDestinationProfile:
+				backendName, err := app.deliverCredentialToNewProfile(
+					cmd.Context(),
+					destination.saveProfile,
+					profileSecretKindClientSecret,
+					response.ClientSecret,
+					func(backend credstore.BackendName) clientProfile {
+						return clientProfile{
+							URL:                 resolvedServerURL,
+							ClientID:            response.ClientID,
+							ClientSecretBackend: string(backend),
+						}
+					},
+				)
+				if err != nil {
+					return compensateClientSecretFailure(cmd.Context(), apiClient, identityID, response, err)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationProfile,
+					Profile:         destination.saveProfile,
+					VaultBackend:    string(backendName),
+					URL:             resolvedServerURL,
+					IdentityID:      identityID,
+					SecretID:        response.SecretID,
+					ExpiresAt:       response.ExpiresAt,
+				})
+
+			default: // credentialDestinationStdout
+				if app.jsonOutput {
+					return app.writeJSON(cmd, response)
+				}
+
+				output := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(output, "Secret ID:     %s\n", response.SecretID)
+				_, _ = fmt.Fprintf(output, "Client ID:     %s\n", response.ClientID)
+				_, _ = fmt.Fprintf(output, "Client Secret: %s\n", response.ClientSecret)
+				_, _ = fmt.Fprintf(output, "Prefix:        %s\n", response.Prefix)
+				if response.ExpiresAt != nil {
+					_, _ = fmt.Fprintf(output, "Expires At:    %s\n", response.ExpiresAt.UTC().Format(time.RFC3339))
+				}
+				_, _ = fmt.Fprintln(output, "Store this client secret now; it cannot be retrieved again. Prefer --out-file or --save-profile to avoid printing secrets.")
+				return nil
 			}
-			_, _ = fmt.Fprintln(output, "Store this client secret now; it cannot be retrieved again.")
-			return nil
 		},
 	}
 
 	flags := cmd.Flags()
 	flags.StringVar(&description, "description", "", "Label describing where this secret is used")
 	flags.StringVar(&expiresIn, "expires-in", "", "Optional secret expiration duration (e.g. 720h, 30d)")
+	registerCredentialOutputFlags(cmd, outputSpec, &outputOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     true,
 		RequiresAdmin:        true,
-		SupportsSecureOutput: false,
+		SupportsSecureOutput: true,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "conflicting output destinations (--out-file, --save-profile)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagChanged("save-profile", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagBool("stdout", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--save-profile, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("save-profile", true), flagBool("stdout", true)},
+			},
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --out-file, the mint JSON response is written atomically to a 0600 file in a private directory and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", true), flagPresent("save-profile", false), flagBool("stdout", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
+			},
+			{
+				Description:          "With --save-profile, the minted client secret is saved into a new vaulted profile and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("save-profile", true), flagPresent("out-file", false), flagBool("stdout", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
+			},
+			{
+				Description:          "With --stdout, the minted client secret is printed directly to stdout without writing local files.",
+				AllOf:                []SecurityFlagPredicate{flagBool("stdout", true)},
+				MutatesState:         true,
+				EmitsCredentials:     true,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+			},
+		},
 	})
 	return cmd
 }

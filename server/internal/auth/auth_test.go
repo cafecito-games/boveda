@@ -342,9 +342,13 @@ func TestSimulateClaimsBuildGitHubConfigAndSnippets(t *testing.T) {
 			assert.Contains(t, snippet, "identity-id: \"id-gh-deploy\"")
 			assert.NotContains(t, snippet, "audience:")
 		case "github-actions-cli":
-			assert.Contains(t, snippet, "boveda auth login --oidc")
+			assert.Contains(t, snippet, "boveda auth login --oidc --out-file")
+			assert.Contains(t, snippet, "BOVEDA_TOKEN_FILE=")
 		case "github-actions-curl":
 			assert.Contains(t, snippet, "/v1/auth/oidc/login")
+		case "universal-cli":
+			assert.Contains(t, snippet, "boveda auth login")
+			assert.Contains(t, snippet, "--save-profile")
 		}
 	}
 

@@ -23,13 +23,16 @@ type flagSchema struct {
 }
 
 type commandSchema struct {
-	Path        string                   `json:"path"`
-	Use         string                   `json:"use"`
-	Short       string                   `json:"short"`
-	Aliases     []string                 `json:"aliases,omitempty"`
-	Flags       []flagSchema             `json:"flags,omitempty"`
-	Security    *CommandSecurityMetadata `json:"security,omitempty"`
-	Subcommands []commandSchema          `json:"subcommands,omitempty"`
+	Path              string                   `json:"path"`
+	Use               string                   `json:"use"`
+	Short             string                   `json:"short"`
+	Aliases           []string                 `json:"aliases,omitempty"`
+	ProtectedModes    []string                 `json:"protected_modes,omitempty"`
+	SensitiveModes    []string                 `json:"sensitive_modes,omitempty"`
+	TerminalOnlyModes []string                 `json:"terminal_only_modes,omitempty"`
+	Flags             []flagSchema             `json:"flags,omitempty"`
+	Security          *CommandSecurityMetadata `json:"security,omitempty"`
+	Subcommands       []commandSchema          `json:"subcommands,omitempty"`
 }
 
 type describeSchema struct {
@@ -193,6 +196,11 @@ func buildCommandSchema(cmd *cobra.Command, registry *CommandSecurityRegistry) c
 	if cmd.Runnable() && !IsInternalCobraHelper(path) {
 		security := resolveSchemaSecurityMetadata(cmd, registry)
 		schema.Security = &security
+	}
+	if outputInfo := credentialOutputDescribeInfoForCommand(cmd); outputInfo != nil {
+		schema.ProtectedModes = outputInfo.ProtectedModes
+		schema.SensitiveModes = outputInfo.SensitiveModes
+		schema.TerminalOnlyModes = outputInfo.TerminalOnlyModes
 	}
 	for _, subcommand := range cmd.Commands() {
 		if subcommand.Hidden || subcommand.Name() == "help" {

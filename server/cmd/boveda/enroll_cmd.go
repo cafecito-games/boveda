@@ -29,7 +29,7 @@ func (app *cliApp) newAuthEnrollCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "enroll",
 		Short: "Verify an enrollment file and save a client profile",
-		Long: "Import a JSON file produced by boveda identity provision --json. The file contains a client secret.\n\n" +
+		Long: "Import a JSON file produced by boveda identity provision --out-file. The file contains a client secret.\n\n" +
 			"By default, the client secret is stored in the local credential vault (OS keyring with\n" +
 			"XChaCha20-Poly1305 encrypted-file fallback) and never written in plaintext to profiles.json.\n" +
 			"Pass --session-only to exchange the client secret for a short-lived session token and store\n" +

@@ -262,6 +262,24 @@ func (m *Manager) ResolveWriteBackend(ctx context.Context) (Backend, error) {
 	}
 }
 
+// PreflightWrite validates that the active write backend is available and ready to accept
+// writes without mutating stored credentials.
+func (m *Manager) PreflightWrite(ctx context.Context) (Backend, error) {
+	backend, err := m.ResolveWriteBackend(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type writePreflighter interface {
+		PreflightWrite(ctx context.Context) error
+	}
+	if preflighter, ok := backend.(writePreflighter); ok {
+		if err := preflighter.PreflightWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return backend, nil
+}
+
 // GetFrom reads a secret from a specific named backend.
 func (m *Manager) GetFrom(ctx context.Context, backendName BackendName, account string) (string, error) {
 	backend, err := m.Backend(backendName)
@@ -278,7 +296,7 @@ func (m *Manager) SetActive(ctx context.Context, account, secret string) (Backen
 		return "", err
 	}
 	if err := backend.Set(ctx, account, secret); err != nil {
-		return "", err
+		return "", redactSecretFromError(err, secret)
 	}
 	return backend.Name(), nil
 }
@@ -289,7 +307,58 @@ func (m *Manager) SetIn(ctx context.Context, backendName BackendName, account, s
 	if err != nil {
 		return err
 	}
-	return backend.Set(ctx, account, secret)
+	if err := backend.Set(ctx, account, secret); err != nil {
+		return redactSecretFromError(err, secret)
+	}
+	return nil
+}
+
+type redactedBackendError struct {
+	message   string
+	sentinels []error
+}
+
+func (e *redactedBackendError) Error() string {
+	return e.message
+}
+
+func (e *redactedBackendError) Is(target error) bool {
+	for _, sentinel := range e.sentinels {
+		if errors.Is(sentinel, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactSecretFromError(err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return err
+	}
+	encoded := encodeStoredSecret(secret)
+	message := err.Error()
+	redacted := strings.ReplaceAll(message, secret, "[REDACTED]")
+	if trimmed != secret {
+		redacted = strings.ReplaceAll(redacted, trimmed, "[REDACTED]")
+	}
+	redacted = strings.ReplaceAll(redacted, encoded, "[REDACTED]")
+	if redacted == message {
+		return err
+	}
+	var sentinels []error
+	for _, candidate := range []error{ErrLocked, ErrUnavailable, ErrNotFound} {
+		if errors.Is(err, candidate) {
+			sentinels = append(sentinels, candidate)
+		}
+	}
+	return &redactedBackendError{
+		message:   redacted,
+		sentinels: sentinels,
+	}
 }
 
 // DeleteFrom deletes a secret from a specific named backend.

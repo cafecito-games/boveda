@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/credstore"
 )
 
 const enrollmentPayloadVersion = 1
@@ -42,19 +43,29 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 		allowSpecs        []string
 		denySpecs         []string
 		publicURL         string
-		renderQR          bool
+		outputOpts        credentialOutputOptions
 	)
+
+	outputSpec := credentialOutputSpec{
+		commandLabel: "identity provision",
+		allowQR:      true,
+	}
 
 	cmd := &cobra.Command{
 		Use:   "provision [name]",
-		Short: "Create a per-device identity and mint an enrollment credential (optionally as a terminal QR code)",
+		Short: "Create a per-device identity and deliver an enrollment credential safely",
 		Long: "Create a dedicated per-device Universal Auth identity and mint a client secret for device enrollment.\n\n" +
-			"With --qr, renders the enrollment payload directly to the terminal as a scannable QR code.\n" +
-			"The payload is never written to a file. Treat the terminal output as a bearer credential.",
+			"An explicit output destination is required before any identity or credential is created:\n" +
+			"  --out-file <path>      Write enrollment v1 JSON atomically to a new 0600 file in a private directory\n" +
+			"  --save-profile <name>  Save credentials to a new local client profile in the credential vault\n" +
+			"  --qr                   Render the enrollment payload as a terminal-only QR code (sensitive mode)\n" +
+			"  --stdout               Explicitly print the enrollment payload to stdout (sensitive mode)\n\n" +
+			"--json controls output formatting only (metadata receipt for protected modes, payload for --stdout).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if renderQR && app.jsonOutput {
-				return usageError("--qr and --json cannot be combined")
+			destination, err := app.resolveCredentialDestination(cmd, outputSpec, outputOpts)
+			if err != nil {
+				return err
 			}
 
 			resolvedName := strings.TrimSpace(name)
@@ -92,7 +103,17 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				secretRequest.ExpiresAt = &expiresAt
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			if trimmedExplicitURL := strings.TrimRight(strings.TrimSpace(publicURL), "/"); trimmedExplicitURL != "" {
+				if !validEnrollmentURL(trimmedExplicitURL) {
+					return usageError("enrollment server URL must use HTTPS or loopback HTTP, without credentials, query, or fragment")
+				}
+			}
+
+			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
+				return err
+			}
+
+			apiClient, issuanceClient, _, _, err := app.buildCredentialIssuanceClients(true, true)
 			if err != nil {
 				return err
 			}
@@ -102,8 +123,9 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return err
 			}
 
-			identity, err := apiClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
-				ID:              strings.TrimSpace(identityID),
+			requestedID := strings.TrimSpace(identityID)
+			identity, err := issuanceClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
+				ID:              requestedID,
 				Name:            resolvedName,
 				Description:     strings.TrimSpace(description),
 				AuthType:        client.AuthTypeUniversal,
@@ -115,14 +137,12 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				Policies:        rules,
 			})
 			if err != nil {
-				return apiError(err)
+				return formatIssuanceError("provision.create_identity", requestedID, err)
 			}
 
-			mintedSecret, err := apiClient.CreateClientSecret(cmd.Context(), identity.ID, secretRequest)
+			mintedSecret, err := issuanceClient.CreateClientSecret(cmd.Context(), identity.ID, secretRequest)
 			if err != nil {
-				// Clean up the newly created identity so failed provisioning does not leave an orphan behind.
-				_ = apiClient.DeleteIdentity(cmd.Context(), identity.ID)
-				return apiError(err)
+				return compensateProvisionFailure(cmd.Context(), apiClient, identity, nil, err)
 			}
 
 			payload := enrollmentPayload{
@@ -134,18 +154,61 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				Name:         identity.Name,
 			}
 
-			if app.jsonOutput {
-				return app.writeJSON(cmd, payload)
-			}
-
-			if renderQR {
+			switch destination.kind {
+			case credentialDestinationFile:
 				rawPayload, err := encodeEnrollmentPayload(payload)
 				if err != nil {
-					return runtimeError(err)
+					return compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, err, mintedSecret.ClientSecret)
+				}
+				rawPayload = append(rawPayload, '\n')
+				publishedPath, err := app.deliverCredentialToFile(destination, rawPayload, mintedSecret.ClientSecret)
+				if err != nil {
+					return compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, err, mintedSecret.ClientSecret)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationFile,
+					Path:            publishedPath,
+					URL:             resolvedURL,
+					IdentityID:      identity.ID,
+					SecretID:        mintedSecret.SecretID,
+					ExpiresAt:       mintedSecret.ExpiresAt,
+				})
+
+			case credentialDestinationProfile:
+				backendName, err := app.deliverCredentialToNewProfile(
+					cmd.Context(),
+					destination.saveProfile,
+					profileSecretKindClientSecret,
+					mintedSecret.ClientSecret,
+					func(backend credstore.BackendName) clientProfile {
+						return clientProfile{
+							URL:                 resolvedURL,
+							ClientID:            mintedSecret.ClientID,
+							ClientSecretBackend: string(backend),
+						}
+					},
+				)
+				if err != nil {
+					return compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, err, mintedSecret.ClientSecret)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationProfile,
+					Profile:         destination.saveProfile,
+					VaultBackend:    string(backendName),
+					URL:             resolvedURL,
+					IdentityID:      identity.ID,
+					SecretID:        mintedSecret.SecretID,
+					ExpiresAt:       mintedSecret.ExpiresAt,
+				})
+
+			case credentialDestinationQR:
+				rawPayload, err := encodeEnrollmentPayload(payload)
+				if err != nil {
+					return compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, err, mintedSecret.ClientSecret)
 				}
 				renderedQR, err := renderTerminalQR(string(rawPayload))
 				if err != nil {
-					return runtimeError(err)
+					return compensateProvisionFailure(cmd.Context(), apiClient, identity, &mintedSecret, err, mintedSecret.ClientSecret)
 				}
 
 				errOut := cmd.ErrOrStderr()
@@ -172,20 +235,25 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				}
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), renderedQR)
 				return nil
-			}
 
-			output := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(output, "Identity ID:   %s\n", payload.IdentityID)
-			_, _ = fmt.Fprintf(output, "Name:          %s\n", payload.Name)
-			_, _ = fmt.Fprintf(output, "URL:           %s\n", payload.URL)
-			_, _ = fmt.Fprintf(output, "Secret ID:     %s\n", mintedSecret.SecretID)
-			_, _ = fmt.Fprintf(output, "Client ID:     %s\n", payload.ClientID)
-			_, _ = fmt.Fprintf(output, "Client Secret: %s\n", payload.ClientSecret)
-			if mintedSecret.ExpiresAt != nil {
-				_, _ = fmt.Fprintf(output, "Expires At:    %s\n", mintedSecret.ExpiresAt.UTC().Format(time.RFC3339))
+			default: // credentialDestinationStdout
+				if app.jsonOutput {
+					return app.writeJSON(cmd, payload)
+				}
+
+				output := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(output, "Identity ID:   %s\n", payload.IdentityID)
+				_, _ = fmt.Fprintf(output, "Name:          %s\n", payload.Name)
+				_, _ = fmt.Fprintf(output, "URL:           %s\n", payload.URL)
+				_, _ = fmt.Fprintf(output, "Secret ID:     %s\n", mintedSecret.SecretID)
+				_, _ = fmt.Fprintf(output, "Client ID:     %s\n", payload.ClientID)
+				_, _ = fmt.Fprintf(output, "Client Secret: %s\n", payload.ClientSecret)
+				if mintedSecret.ExpiresAt != nil {
+					_, _ = fmt.Fprintf(output, "Expires At:    %s\n", mintedSecret.ExpiresAt.UTC().Format(time.RFC3339))
+				}
+				_, _ = fmt.Fprintln(output, "Store this client secret now; it cannot be retrieved again. Prefer --out-file or --save-profile to avoid printing secrets.")
+				return nil
 			}
-			_, _ = fmt.Fprintln(output, "Store this client secret now; it cannot be retrieved again. Pass --qr to render a terminal QR code.")
-			return nil
 		},
 	}
 
@@ -203,18 +271,85 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 	flags.StringArrayVar(&allowSpecs, "allow", nil, "Allow policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringVar(&publicURL, "public-url", "", "Override server URL embedded in the enrollment payload")
-	flags.BoolVar(&renderQR, "qr", false, "Render the enrollment payload as a terminal QR code (terminal-only, never written to a file)")
+	flags.BoolVar(&outputOpts.qr, "qr", false, "Render the enrollment payload as a terminal QR code (terminal-only sensitive mode, never written to a file)")
+	registerCredentialOutputFlags(cmd, outputSpec, &outputOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     true,
 		RequiresAdmin:        true,
-		SupportsSecureOutput: false,
+		SupportsSecureOutput: true,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
 		Conflicts: []SecurityModeConflict{
 			{
 				Reason: "--qr and --json cannot be combined",
 				AllOf:  []SecurityFlagPredicate{flagBool("qr", true), flagBool("json", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --save-profile)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagChanged("save-profile", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagBool("stdout", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --qr)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagBool("qr", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--save-profile, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("save-profile", true), flagBool("stdout", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--save-profile, --qr)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("save-profile", true), flagBool("qr", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--stdout, --qr)",
+				AllOf:  []SecurityFlagPredicate{flagBool("stdout", true), flagBool("qr", true)},
+			},
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --out-file, enrollment v1 JSON is written atomically to a 0600 file in a private directory and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", true), flagPresent("save-profile", false), flagBool("stdout", false), flagBool("qr", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
+			},
+			{
+				Description:          "With --save-profile, the provisioned client secret is saved into a new vaulted profile bound to the enrollment URL and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("save-profile", true), flagPresent("out-file", false), flagBool("stdout", false), flagBool("qr", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectLocalWrite, EffectRemoteWrite},
+			},
+			{
+				Description:          "With --qr, the enrollment payload is rendered directly to an interactive terminal without writing local files.",
+				AllOf:                []SecurityFlagPredicate{flagBool("qr", true)},
+				MutatesState:         true,
+				EmitsCredentials:     true,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+			},
+			{
+				Description:          "With --stdout, the enrollment payload is printed directly to stdout without writing local files.",
+				AllOf:                []SecurityFlagPredicate{flagBool("stdout", true)},
+				MutatesState:         true,
+				EmitsCredentials:     true,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
 			},
 		},
 	})
@@ -226,17 +361,21 @@ func resolveEnrollmentURL(
 	apiClient *client.Client,
 	explicit string,
 ) (string, error) {
-	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
-		return strings.TrimRight(trimmed, "/"), nil
+	resolved := strings.TrimRight(strings.TrimSpace(explicit), "/")
+	if resolved == "" {
+		status, err := apiClient.Status(cmd.Context())
+		if err != nil {
+			return "", apiError(err)
+		}
+		resolved = strings.TrimRight(strings.TrimSpace(status.PublicURL), "/")
 	}
-	status, err := apiClient.Status(cmd.Context())
-	if err != nil {
-		return "", apiError(err)
+	if resolved == "" {
+		return "", usageError("enrollment URL could not be resolved: server public_url is not configured; pass --public-url <url>")
 	}
-	if trimmed := strings.TrimSpace(status.PublicURL); trimmed != "" {
-		return strings.TrimRight(trimmed, "/"), nil
+	if !validEnrollmentURL(resolved) {
+		return "", usageError("enrollment server URL must use HTTPS or loopback HTTP, without credentials, query, or fragment")
 	}
-	return "", usageError("enrollment URL could not be resolved: server public_url is not configured; pass --public-url <url>")
+	return resolved, nil
 }
 
 func encodeEnrollmentPayload(payload enrollmentPayload) ([]byte, error) {

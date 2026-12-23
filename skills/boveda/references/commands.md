@@ -27,6 +27,7 @@ Use [secret hygiene rules](../SKILL.md#secret-hygiene-rules-mandatory) for all i
 | Command | Listener | Purpose |
 |---|---|---|
 | `boveda tui` | Admin / Workload | Interactive 4-view Bubble Tea TUI (Explorer, Identities & Policies, Audit Log, Status & S3) — interactive human terminals only |
+| `boveda auth login` | Workload / Admin | Exchange Universal Auth or OIDC credentials for a short-lived token (`--out-file <path>` in a `0700` dir or `--save-profile <new-name>` for protected delivery; sensitive modes `--stdout`/`--raw` require explicit opt-in) |
 | `boveda auth enroll\|whoami\|revoke` | Workload / Admin | Enroll from a protected file, inspect caller identity or revoke the active token |
 | `boveda auth profile set\|list\|use\|remove` | local | Manage named client profiles (`--session-only`, broker sink, or credential-vault-backed secrets) |
 | `boveda auth vault [status\|set\|migrate]` | local | Inspect/configure local credential vault (`auto`, `keyring`, `file`) and migrate legacy plaintext credentials |
@@ -42,7 +43,8 @@ Use [secret hygiene rules](../SKILL.md#secret-hygiene-rules-mandatory) for all i
 | `boveda identity list\|get\|create\|update\|delete` | Admin | CRUD on machine and operator identities |
 | `boveda identity apply -f <file\|->` | Admin | Declaratively create or update an identity from YAML/JSON |
 | `boveda identity create-github-oidc` | Admin | Preset helper for creating a GitHub Actions OIDC identity |
-| `boveda identity secret revoke` | Admin | Revoke a specific client credential by ID |
+| `boveda identity provision [name]` | Admin | Create a per-device Universal Auth identity and deliver its enrollment credential via `--out-file <path>` (`0600` in a `0700` dir) or `--save-profile <new-name>` (sensitive modes: terminal-only `--qr`, `--stdout`) |
+| `boveda identity secret create\|revoke` | Admin | Mint a client secret via `--out-file <path>` or `--save-profile <new-name>` (sensitive mode: `--stdout`), or revoke a specific client credential by ID |
 | `boveda identity oidc set\|test` | Admin | Configure OIDC trust or simulate claims/JWT line-by-line |
 | `boveda identity policy set\|check` | Admin | Set policy rules or dry-run `(action, project, env, path, listener, source_ip)` |
 | `boveda identity snippet <id>` | Admin | Generate ready-to-paste snippets (`--format github-actions-curl`, `github-actions-cli`, etc.) |

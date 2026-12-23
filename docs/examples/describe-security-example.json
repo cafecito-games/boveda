@@ -149,6 +149,14 @@
           "path": "auth login",
           "use": "login",
           "short": "Exchange Universal Auth or OIDC credentials for a short-lived Boveda token",
+          "protected_modes": [
+            "out-file",
+            "save-profile"
+          ],
+          "sensitive_modes": [
+            "stdout",
+            "raw"
+          ],
           "flags": [
             {
               "name": "audience",
@@ -182,10 +190,26 @@
               "usage": "Authenticate using GitHub/generic OIDC JWT exchange"
             },
             {
+              "name": "out-file",
+              "type": "string",
+              "usage": "Write issued credential atomically to a new 0600 file in a private directory (no overwrite; prints metadata receipt only)"
+            },
+            {
               "name": "raw",
               "type": "bool",
               "default": "false",
-              "usage": "Print only the raw access token on stdout"
+              "usage": "Print only the raw access token on stdout (sensitive output mode)"
+            },
+            {
+              "name": "save-profile",
+              "type": "string",
+              "usage": "Save issued credential to a new local client profile in the credential vault (prints metadata receipt only)"
+            },
+            {
+              "name": "stdout",
+              "type": "bool",
+              "default": "false",
+              "usage": "Explicitly print the sensitive credential payload to stdout (sensitive output mode)"
             },
             {
               "name": "universal",
@@ -195,13 +219,14 @@
             }
           ],
           "security": {
-            "mutates_state": false,
+            "mutates_state": true,
             "emits_credentials": true,
             "requires_admin": false,
-            "supports_secure_output": false,
+            "supports_secure_output": true,
             "risk": "high",
             "effects": [
-              "credential_access"
+              "credential_access",
+              "local_write"
             ],
             "conflicts": [
               {
@@ -215,6 +240,193 @@
                     "flag": "oidc",
                     "bool": true
                   }
+                ]
+              },
+              {
+                "reason": "--raw and --json cannot be combined",
+                "all_of": [
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  },
+                  {
+                    "flag": "json",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --save-profile)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --stdout)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --raw)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--save-profile, --stdout)",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--save-profile, --raw)",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--stdout, --raw)",
+                "all_of": [
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --out-file, raw token bytes are written atomically to a 0600 file in a private directory and stdout prints a metadata receipt only.",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "present": true
+                  },
+                  {
+                    "flag": "save-profile",
+                    "present": false
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": false
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "medium",
+                "effects": [
+                  "credential_access",
+                  "local_write"
+                ]
+              },
+              {
+                "description": "With --save-profile, the session token and expiry are saved into a new vaulted profile and stdout prints a metadata receipt only.",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "present": true
+                  },
+                  {
+                    "flag": "out-file",
+                    "present": false
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": false
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "medium",
+                "effects": [
+                  "credential_access",
+                  "local_write"
+                ]
+              },
+              {
+                "description": "With --stdout, the login token payload is printed directly to stdout without writing local state.",
+                "all_of": [
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": true,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "credential_access"
+                ]
+              },
+              {
+                "description": "With --raw, the raw bearer token is printed directly to stdout without writing local state.",
+                "all_of": [
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": true,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "credential_access"
                 ]
               }
             ]
@@ -436,7 +648,18 @@
         {
           "path": "identity provision",
           "use": "provision [name]",
-          "short": "Create a per-device identity and mint an enrollment credential (optionally as a terminal QR code)",
+          "short": "Create a per-device identity and deliver an enrollment credential safely",
+          "protected_modes": [
+            "out-file",
+            "save-profile"
+          ],
+          "sensitive_modes": [
+            "stdout",
+            "qr"
+          ],
+          "terminal_only_modes": [
+            "qr"
+          ],
           "flags": [
             {
               "name": "admin",
@@ -490,6 +713,11 @@
               "usage": "Network scope (private_only or any)"
             },
             {
+              "name": "out-file",
+              "type": "string",
+              "usage": "Write issued credential atomically to a new 0600 file in a private directory (no overwrite; prints metadata receipt only)"
+            },
+            {
               "name": "public-url",
               "type": "string",
               "usage": "Override server URL embedded in the enrollment payload"
@@ -498,7 +726,12 @@
               "name": "qr",
               "type": "bool",
               "default": "false",
-              "usage": "Render the enrollment payload as a terminal QR code (terminal-only, never written to a file)"
+              "usage": "Render the enrollment payload as a terminal QR code (terminal-only sensitive mode, never written to a file)"
+            },
+            {
+              "name": "save-profile",
+              "type": "string",
+              "usage": "Save issued credential to a new local client profile in the credential vault (prints metadata receipt only)"
             },
             {
               "name": "secret-description",
@@ -512,6 +745,12 @@
               "usage": "Expiration duration for the minted client secret; the enrolled device or host must be re-enrolled after it expires (e.g. 24h, 30d, 90d)"
             },
             {
+              "name": "stdout",
+              "type": "bool",
+              "default": "false",
+              "usage": "Explicitly print the sensitive credential payload to stdout (sensitive output mode)"
+            },
+            {
               "name": "token-ttl",
               "type": "duration",
               "default": "15m0s",
@@ -522,11 +761,12 @@
             "mutates_state": true,
             "emits_credentials": true,
             "requires_admin": true,
-            "supports_secure_output": false,
+            "supports_secure_output": true,
             "risk": "high",
             "effects": [
               "access_change",
               "credential_access",
+              "local_write",
               "remote_write"
             ],
             "conflicts": [
@@ -541,6 +781,188 @@
                     "flag": "json",
                     "bool": true
                   }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --save-profile)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --stdout)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--out-file, --qr)",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "changed": true
+                  },
+                  {
+                    "flag": "qr",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--save-profile, --stdout)",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--save-profile, --qr)",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "changed": true
+                  },
+                  {
+                    "flag": "qr",
+                    "bool": true
+                  }
+                ]
+              },
+              {
+                "reason": "conflicting output destinations (--stdout, --qr)",
+                "all_of": [
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  },
+                  {
+                    "flag": "qr",
+                    "bool": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --out-file, enrollment v1 JSON is written atomically to a 0600 file in a private directory and stdout prints a metadata receipt only.",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "present": true
+                  },
+                  {
+                    "flag": "save-profile",
+                    "present": false
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": false
+                  },
+                  {
+                    "flag": "qr",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": true,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "access_change",
+                  "credential_access",
+                  "local_write",
+                  "remote_write"
+                ]
+              },
+              {
+                "description": "With --save-profile, the provisioned client secret is saved into a new vaulted profile bound to the enrollment URL and stdout prints a metadata receipt only.",
+                "all_of": [
+                  {
+                    "flag": "save-profile",
+                    "present": true
+                  },
+                  {
+                    "flag": "out-file",
+                    "present": false
+                  },
+                  {
+                    "flag": "stdout",
+                    "bool": false
+                  },
+                  {
+                    "flag": "qr",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": true,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "access_change",
+                  "credential_access",
+                  "local_write",
+                  "remote_write"
+                ]
+              },
+              {
+                "description": "With --qr, the enrollment payload is rendered directly to an interactive terminal without writing local files.",
+                "all_of": [
+                  {
+                    "flag": "qr",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": true,
+                "requires_admin": true,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "access_change",
+                  "credential_access",
+                  "remote_write"
+                ]
+              },
+              {
+                "description": "With --stdout, the enrollment payload is printed directly to stdout without writing local files.",
+                "all_of": [
+                  {
+                    "flag": "stdout",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": true,
+                "requires_admin": true,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "access_change",
+                  "credential_access",
+                  "remote_write"
                 ]
               }
             ]

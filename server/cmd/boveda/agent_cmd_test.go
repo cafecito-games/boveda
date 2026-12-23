@@ -38,7 +38,7 @@ func TestAgentOnceReportsSinkBackingFilesystem(t *testing.T) {
 		"--network", "any",
 		"--json",
 	)
-	secretOut := harness.mustAdmin("", "identity", "secret", "create", "agent-fs-cli", "--description", "agent fs test", "--json")
+	secretOut := harness.mustAdmin("", "identity", "secret", "create", "agent-fs-cli", "--description", "agent fs test", "--stdout", "--json")
 	var minted struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
