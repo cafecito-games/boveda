@@ -509,7 +509,7 @@ func TestAuthProfileBrokerMigrationEndToEnd(t *testing.T) {
 		"--network", "any",
 		"--json",
 	)
-	secretOut := harness.mustAdmin("", "identity", "secret", "create", "broker-host", "--description", "host", "--json")
+	secretOut := harness.mustAdmin("", "identity", "secret", "create", "broker-host", "--description", "host", "--stdout", "--json")
 	var minted client.CreateClientSecretResponse
 	require.NoError(t, json.Unmarshal([]byte(secretOut), &minted))
 

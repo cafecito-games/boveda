@@ -44,7 +44,9 @@ boveda identity create deploy-bot     --auth-type universal --network private_on
 boveda identity create worker-us-east --auth-type universal --network private_only --description "Production worker (private listener only)" --allow "platform:prod:/db/**=read,list" >/dev/null
 
 # Mint a credential for worker-us-east so the demo can trigger a real 403 network_scope audit event
-CRED_JSON="$(boveda identity secret create worker-us-east --description "worker-us-east bootstrap" --json)"
-WORKER_SECRET="$(printf '%s' "$CRED_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["client_secret"])')"
+chmod 0700 "$RUN_DIR"
+boveda identity secret create worker-us-east --description "worker-us-east bootstrap" --out-file "$RUN_DIR/worker-us-east.cred.json" --json >/dev/null
+WORKER_SECRET="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["client_secret"])' "$RUN_DIR/worker-us-east.cred.json")"
 printf '%s' "$WORKER_SECRET" >"$RUN_DIR/worker-us-east.secret"
 chmod 0600 "$RUN_DIR/worker-us-east.secret"
+rm -f "$RUN_DIR/worker-us-east.cred.json"

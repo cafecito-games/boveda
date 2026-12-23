@@ -1057,6 +1057,89 @@ func TestFileBackendPreservesPreExistingParentDirectoryMode(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o750), dirInfo.Mode().Perm(), "Delete must not alter pre-existing parent directory permissions")
 }
 
+type errorEchoingBackend struct {
+	name BackendName
+	err  error
+}
+
+func (b *errorEchoingBackend) Name() BackendName                        { return b.name }
+func (b *errorEchoingBackend) Description() string                      { return "echoing mock" }
+func (b *errorEchoingBackend) Available(context.Context) (bool, string) { return true, "ok" }
+func (b *errorEchoingBackend) Get(context.Context, string) (string, error) {
+	return "", ErrNotFound
+}
+func (b *errorEchoingBackend) Set(_ context.Context, _, secret string) error {
+	return fmt.Errorf("%w: failed to store %s (%s)", b.err, secret, encodeStoredSecret(secret))
+}
+func (b *errorEchoingBackend) Delete(context.Context, string) error { return ErrNotFound }
+
+func TestManagerPreflightWriteAndSecretErrorRedaction(t *testing.T) {
+	ctx := context.Background()
+
+	keyBytes, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	keyPath := filepath.Join(t.TempDir(), "vault.key")
+	require.NoError(t, os.WriteFile(keyPath, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o600))
+
+	vaultPath := filepath.Join(t.TempDir(), DefaultFileName)
+
+	// New vault with missing key/passphrase fails preflight with ErrLocked without creating file.
+	lockedManager, err := NewManager(Options{
+		Mode:     ModeFile,
+		FilePath: vaultPath,
+		Stdin:    strings.NewReader(""),
+	})
+	require.NoError(t, err)
+	_, err = lockedManager.PreflightWrite(ctx)
+	require.ErrorIs(t, err, ErrLocked)
+	_, statErr := os.Stat(vaultPath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	// New vault with valid keyfile passes preflight without creating file.
+	readyManager, err := NewManager(Options{
+		Mode:        ModeFile,
+		FilePath:    vaultPath,
+		KeyFilePath: keyPath,
+	})
+	require.NoError(t, err)
+	backend, err := readyManager.PreflightWrite(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, BackendFile, backend.Name())
+	_, statErr = os.Stat(vaultPath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	// Create vault, then verify wrong keyfile fails preflight with ErrLocked.
+	_, err = readyManager.SetActive(ctx, ProfileClientSecretAccount("init"), "bvd_sec_init")
+	require.NoError(t, err)
+
+	wrongKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	wrongKeyPath := filepath.Join(t.TempDir(), "wrong.key")
+	require.NoError(t, os.WriteFile(wrongKeyPath, []byte(hex.EncodeToString(wrongKey)+"\n"), 0o600))
+
+	wrongKeyManager, err := NewManager(Options{
+		Mode:        ModeFile,
+		FilePath:    vaultPath,
+		KeyFilePath: wrongKeyPath,
+	})
+	require.NoError(t, err)
+	_, err = wrongKeyManager.PreflightWrite(ctx)
+	require.ErrorIs(t, err, ErrLocked)
+
+	// Secret redaction scrubs raw and encoded secret from backend errors while preserving sentinels.
+	const sentinel = "bvd_sec_NEVER_ECHO_IN_ERROR"
+	echoManager, err := NewManager(Options{
+		Mode:       ModeKeyring,
+		OSBackends: []Backend{&errorEchoingBackend{name: BackendKeychain, err: ErrLocked}},
+	})
+	require.NoError(t, err)
+	_, err = echoManager.SetActive(ctx, ProfileClientSecretAccount("x"), sentinel)
+	require.ErrorIs(t, err, ErrLocked)
+	assert.NotContains(t, err.Error(), sentinel)
+	assert.NotContains(t, err.Error(), encodeStoredSecret(sentinel))
+	assert.Contains(t, err.Error(), "[REDACTED]")
+}
+
 func flagValue(args []string, flag string) string {
 	for index := 0; index < len(args)-1; index++ {
 		if args[index] == flag {

@@ -121,6 +121,69 @@ func (f *FileBackend) Available(_ context.Context) (bool, string) {
 	}
 }
 
+// PreflightWrite verifies the encrypted-file vault can be opened or initialized
+// with the configured key material without modifying disk state.
+func (f *FileBackend) PreflightWrite(_ context.Context) error {
+	path := f.Path()
+	if path == "" {
+		return fmt.Errorf("%w: encrypted file vault path is empty", ErrUnavailable)
+	}
+
+	directory := filepath.Dir(path)
+	if info, err := os.Stat(directory); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%w: encrypted file vault parent %q is not a directory", ErrUnavailable, directory)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect vault directory %q: %w", directory, err)
+	}
+
+	vaultFile, exists, err := f.loadVaultFile()
+	if err != nil {
+		return err
+	}
+	if exists {
+		if vaultFile.KDF.Algorithm == kdfAlgorithmArgon2id &&
+			strings.TrimSpace(f.options.PassphraseFilePath) == "" &&
+			f.options.Passphrase == "" {
+			if f.options.Prompt != nil || canPromptInteractive(f.options.Stdin) {
+				// Avoid prompting interactively twice during preflight and commit.
+				return nil
+			}
+		}
+		key, err := f.deriveKeyForExistingVault(vaultFile.KDF)
+		if err != nil {
+			return err
+		}
+		defer clear(key)
+		return verifyVaultKey(key, vaultFile)
+	}
+
+	if strings.TrimSpace(f.options.KeyFilePath) != "" {
+		key, err := readVaultKeyFile(f.options.KeyFilePath)
+		if err != nil {
+			return err
+		}
+		clear(key)
+		return nil
+	}
+	if strings.TrimSpace(f.options.PassphraseFilePath) != "" {
+		passphrase, err := readVaultPassphraseFile(f.options.PassphraseFilePath)
+		if err != nil {
+			return err
+		}
+		clear(passphrase)
+		return nil
+	}
+	if f.options.Passphrase != "" || f.options.Prompt != nil || canPromptInteractive(f.options.Stdin) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: encrypted file vault requires a passphrase or key: set BOVEDA_VAULT_PASSPHRASE, BOVEDA_VAULT_PASSPHRASE_FILE, or BOVEDA_VAULT_KEY_FILE (or run in an interactive terminal)",
+		ErrLocked,
+	)
+}
+
 // Get decrypts and returns a credential from the encrypted-file vault.
 func (f *FileBackend) Get(_ context.Context, account string) (string, error) {
 	trimmedAccount := strings.TrimSpace(account)

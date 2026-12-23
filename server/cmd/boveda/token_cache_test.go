@@ -154,7 +154,7 @@ func provisionUniversalIdentity(t *testing.T, harness *testHarness, id string, i
 	args = append(args, "--json")
 	harness.mustAdmin("", args...)
 
-	secretOut := harness.mustAdmin("", "identity", "secret", "create", id, "--description", "test secret", "--expires-in", "24h", "--json")
+	secretOut := harness.mustAdmin("", "identity", "secret", "create", id, "--description", "test secret", "--expires-in", "24h", "--stdout", "--json")
 	var minted client.CreateClientSecretResponse
 	require.NoError(t, json.Unmarshal([]byte(secretOut), &minted))
 	return minted
@@ -433,7 +433,7 @@ func TestUniversalAuthSessionCacheIsolationAndBypass(t *testing.T) {
 	t.Setenv(envBovedaClientSecret, "")
 
 	// Rotating the client secret on prof-a must NOT reuse the old secret's cached token.
-	rotatedOut := harness.mustAdmin("", "identity", "secret", "create", "user-a", "--description", "rotated", "--expires-in", "24h", "--json")
+	rotatedOut := harness.mustAdmin("", "identity", "secret", "create", "user-a", "--description", "rotated", "--expires-in", "24h", "--stdout", "--json")
 	var rotatedCreds client.CreateClientSecretResponse
 	require.NoError(t, json.Unmarshal([]byte(rotatedOut), &rotatedCreds))
 

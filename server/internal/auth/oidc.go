@@ -411,8 +411,11 @@ steps:
       BOVEDA_OIDC_IDENTITY_ID: %q
       BOVEDA_OIDC_AUDIENCE: %q
     run: |
-      boveda auth login --oidc
-      boveda secret list --project <project> --env <env> --path / --json
+      TMP_TOKEN_DIR="$(mktemp -d)"
+      chmod 0700 "${TMP_TOKEN_DIR}"
+      boveda auth login --oidc --out-file "${TMP_TOKEN_DIR}/token" --json
+      BOVEDA_TOKEN_FILE="${TMP_TOKEN_DIR}/token" boveda secret list --project <project> --env <env> --path / --json
+      rm -rf "${TMP_TOKEN_DIR}"
 `, identity.Name, identityID, baseURL, identityID, audience), nil
 
 	case "github-actions-curl":
@@ -436,8 +439,8 @@ echo "BOVEDA_TOKEN=${BOVEDA_TOKEN}" >> "${GITHUB_ENV}"
 export BOVEDA_URL=%q
 export BOVEDA_CLIENT_ID=%q
 # Set BOVEDA_CLIENT_SECRET from your secret store or agent config (never commit it):
-boveda auth login --client-id "${BOVEDA_CLIENT_ID}" --client-secret "${BOVEDA_CLIENT_SECRET}"
-boveda whoami --json
+boveda auth login --client-id "${BOVEDA_CLIENT_ID}" --client-secret "${BOVEDA_CLIENT_SECRET}" --save-profile workstation --json
+boveda --profile workstation whoami --json
 `, identity.Name, identityID, baseURL, identityID), nil
 
 	default:

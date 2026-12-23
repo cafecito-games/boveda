@@ -28,7 +28,7 @@ run_command "boveda identity oidc test github-ci --repo acme/platform --ref refs
 run_command "boveda identity policy check github-ci --action read --project platform --env prod --path /release-signing/APP_SIGNING_P12 --listener workload" 1.7
 
 narrate "Split-listener defense: private_only identities are rejected on the public Workload port" 0.4
-run_command "boveda auth login --url http://127.0.0.1:18443 --universal --client-id worker-us-east --client-secret \"\$WORKER_SECRET\" || true" 1.6
+run_command "boveda auth login --url http://127.0.0.1:18443 --universal --client-id worker-us-east --client-secret \"\$WORKER_SECRET\" --stdout || true" 1.6
 
 # ---------------------------------------------------- act 2: interactive TUI
 narrate "Launch the interactive Bubble Tea TUI" 0.4

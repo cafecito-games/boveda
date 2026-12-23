@@ -70,8 +70,11 @@ YAML
 
 if [ ! -s /creds/demo-agent.client-secret ]; then
   echo "[seed] Minting Universal Auth client secret for 'demo-agent'..."
-  CRED_JSON="$(boveda identity secret create demo-agent --description "docker-compose demo broker" --json)"
-  CLIENT_SECRET="$(printf '%s' "$CRED_JSON" | jq -r '.client_secret')"
+  TMP_CRED_DIR="$(mktemp -d)"
+  chmod 0700 "${TMP_CRED_DIR}"
+  boveda identity secret create demo-agent --description "docker-compose demo broker" --out-file "${TMP_CRED_DIR}/demo-agent.json" --json >/dev/null
+  CLIENT_SECRET="$(jq -r '.client_secret' "${TMP_CRED_DIR}/demo-agent.json")"
+  rm -rf "${TMP_CRED_DIR}"
   printf 'demo-agent' > /creds/demo-agent.client-id
   printf '%s' "$CLIENT_SECRET" > /creds/demo-agent.client-secret
   chown 65532:65532 /creds/demo-agent.client-id /creds/demo-agent.client-secret

@@ -71,14 +71,15 @@ func runCLIWithManager(t *testing.T, manager *credstore.Manager, args ...string)
 func TestAuthProfileAndEnrollNeverStorePlaintextSecrets(t *testing.T) {
 	harness := newTestHarness(t)
 
-	// Provision an enrollment file.
-	enrollmentJSON := harness.mustAdmin("", "identity", "provision", "dev-laptop",
-		"--public-url", harness.adminURL, "--json")
+	// Provision an enrollment file directly via --out-file without printing secrets.
+	enrollFile := filepath.Join(newPrivateTempDir(t), "enrollment.json")
+	provisionReceiptOut := harness.mustAdmin("", "identity", "provision", "dev-laptop",
+		"--public-url", harness.adminURL, "--out-file", enrollFile, "--json")
+	enrollmentBytes, err := os.ReadFile(enrollFile)
+	require.NoError(t, err)
 	var payload enrollmentPayload
-	require.NoError(t, json.Unmarshal([]byte(enrollmentJSON), &payload))
-
-	enrollFile := filepath.Join(t.TempDir(), "enrollment.json")
-	require.NoError(t, os.WriteFile(enrollFile, []byte(enrollmentJSON), 0o600))
+	require.NoError(t, json.Unmarshal(enrollmentBytes, &payload))
+	assert.NotContains(t, provisionReceiptOut, payload.ClientSecret)
 
 	code, stdout, stderr := harness.run("", "auth", "enroll", "--from-file", enrollFile, "--json")
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
@@ -297,13 +298,14 @@ func TestAuthEnrollAndProfileSetSessionOnly(t *testing.T) {
 	harness := newRateLimitedHarness(t, 20, 15*time.Minute)
 
 	// 1. Test `auth enroll --session-only`.
-	enrollmentJSON := harness.mustAdmin("", "identity", "provision", "session-laptop",
-		"--public-url", harness.adminURL, "--json")
+	enrollFile := filepath.Join(newPrivateTempDir(t), "session-enroll.json")
+	provisionOut := harness.mustAdmin("", "identity", "provision", "session-laptop",
+		"--public-url", harness.adminURL, "--out-file", enrollFile, "--json")
+	enrollmentBytes, err := os.ReadFile(enrollFile)
+	require.NoError(t, err)
 	var payload enrollmentPayload
-	require.NoError(t, json.Unmarshal([]byte(enrollmentJSON), &payload))
-
-	enrollFile := filepath.Join(t.TempDir(), "session-enroll.json")
-	require.NoError(t, os.WriteFile(enrollFile, []byte(enrollmentJSON), 0o600))
+	require.NoError(t, json.Unmarshal(enrollmentBytes, &payload))
+	assert.NotContains(t, provisionOut, payload.ClientSecret)
 
 	code, stdout, stderr := harness.run("", "auth", "enroll", "--from-file", enrollFile, "--session-only", "--default", "--json")
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
@@ -699,16 +701,13 @@ func TestAuthProfileSetSessionOnlySameBackendRollbackOnSaveFailure(t *testing.T)
 func TestAuthEnrollSessionOnlyRejectsDifferentIdentityAndRollsBackOnSaveFailure(t *testing.T) {
 	harness := newTestHarness(t)
 
-	enrollAJSON := harness.mustAdmin("", "identity", "provision", "enroll-session-a",
-		"--public-url", harness.adminURL, "--json")
-	enrollBJSON := harness.mustAdmin("", "identity", "provision", "enroll-session-b",
-		"--public-url", harness.adminURL, "--json")
-
-	dir := t.TempDir()
+	dir := newPrivateTempDir(t)
 	fileA := filepath.Join(dir, "enroll-a.json")
 	fileB := filepath.Join(dir, "enroll-b.json")
-	require.NoError(t, os.WriteFile(fileA, []byte(enrollAJSON), 0o600))
-	require.NoError(t, os.WriteFile(fileB, []byte(enrollBJSON), 0o600))
+	harness.mustAdmin("", "identity", "provision", "enroll-session-a",
+		"--public-url", harness.adminURL, "--out-file", fileA, "--json")
+	harness.mustAdmin("", "identity", "provision", "enroll-session-b",
+		"--public-url", harness.adminURL, "--out-file", fileB, "--json")
 
 	mockKeychain := newMemoryKeyringBackend(credstore.BackendKeychain, true, "unlocked mock keychain")
 	manager, err := credstore.NewManager(credstore.Options{

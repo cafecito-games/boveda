@@ -133,9 +133,10 @@ policies:
     actions: ["list", "read"]
 YAML
 
-# Mint a disposable secret into a 0600 temp file (do not echo into chat)
-TMP_CRED=$(mktemp) && chmod 0600 "$TMP_CRED"
-boveda identity secret create smoke-private --description "smoke" --json > "$TMP_CRED"
+# Mint a disposable secret into a 0600 file inside a private 0700 temp directory (prints metadata receipt only)
+TMP_CRED_DIR=$(mktemp -d) && chmod 0700 "$TMP_CRED_DIR"
+TMP_CRED="$TMP_CRED_DIR/smoke-private.json"
+boveda identity secret create smoke-private --description "smoke" --out-file "$TMP_CRED" --json
 CID=$(jq -r .client_id "$TMP_CRED")
 CSEC=$(jq -r .client_secret "$TMP_CRED")
 
@@ -153,7 +154,7 @@ curl -s -w '\nHTTP %{http_code}\n' -H "Authorization: Bearer $PRIV_TOK" \
   "$WORKLOAD_URL/v1/auth/whoami"        # MUST be HTTP 403
 
 # Clean up smoke identity and temp credentials
-rm -f "$TMP_CRED"
+rm -rf "$TMP_CRED_DIR"
 boveda identity delete smoke-private --json
 ```
 

@@ -277,12 +277,14 @@ export BOVEDA_URL="http://127.0.0.1:8444"   # or your Tailscale Serve URL
 # export BOVEDA_TOKEN from BOVEDA_BOOTSTRAP_ADMIN_TOKEN without echoing it
 
 boveda identity create operator-admin --id operator-admin --admin --network private_only --json
-boveda identity secret create operator-admin --description "primary workstation" --json
+boveda identity secret create operator-admin --description "primary workstation" --save-profile operator-admin --json
 ```
 
-Store the returned `client_id` and `client_secret` in your password manager or local CLI profile,
-verify admin access with them (`BOVEDA_CLIENT_ID=... BOVEDA_CLIENT_SECRET=... boveda admin status --json`),
-then remove `BOVEDA_BOOTSTRAP_ADMIN_TOKEN` from `/etc/boveda/boveda.env` and restart Boveda.
+The minted client secret is saved directly into the new `operator-admin` profile in the local
+credential vault without printing the secret to stdout (use `--out-file <private-dir>/cred.json`
+instead if you need a `0600` transfer file). Verify admin access with
+`boveda --profile operator-admin admin status --json`, then remove `BOVEDA_BOOTSTRAP_ADMIN_TOKEN`
+from `/etc/boveda/boveda.env` and restart Boveda.
 
 ## 7. Optional: Local token broker (`boveda agent`) on Linux and macOS hosts
 

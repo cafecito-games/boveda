@@ -145,6 +145,11 @@ type cliApp struct {
 	ctx              context.Context
 	credManager      *credstore.Manager
 	securityRegistry *CommandSecurityRegistry
+
+	// Optional hooks for deterministic unit tests (nil in production).
+	isTerminalWriter     func(io.Writer) bool
+	credentialFileHooks  credentialFileHooks
+	saveProfileStoreHook func(profileStore) error
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -646,16 +651,19 @@ func (app *cliApp) loadProfileToken(store profileStore, profileName string, prof
 }
 
 func (app *cliApp) buildClient(requireAuth bool) (*client.Client, resolvedConnection, error) {
-	return app.buildClientWithOptions(requireAuth, true)
+	return app.buildClientWithExtraOptions(requireAuth, true)
 }
 
-func (app *cliApp) buildClientWithOptions(requireAuth, resolveProfileSecrets bool) (*client.Client, resolvedConnection, error) {
+func (app *cliApp) buildClientWithExtraOptions(
+	requireAuth, resolveProfileSecrets bool,
+	extraOptions ...client.Option,
+) (*client.Client, resolvedConnection, error) {
 	connection, err := app.resolveConnectionWithOptions(resolveProfileSecrets)
 	if err != nil {
 		return nil, resolvedConnection{}, err
 	}
 
-	options := make([]client.Option, 0, 3)
+	options := make([]client.Option, 0, 3+len(extraOptions))
 	if app.httpClient != nil {
 		options = append(options, client.WithHTTPClient(app.httpClient))
 	}
@@ -687,6 +695,7 @@ func (app *cliApp) buildClientWithOptions(requireAuth, resolveProfileSecrets boo
 		}
 	}
 
+	options = append(options, extraOptions...)
 	apiClient, err := client.New(connection.baseURL, options...)
 	if err != nil {
 		return nil, resolvedConnection{}, usageError("%v", err)

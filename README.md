@@ -497,11 +497,26 @@ that can only reach the public Workload Listener, use that HTTPS URL for enrollm
 and explicitly set `--network any` when issuing its scoped identity.
 
 ```sh
-(umask 077; set -C
- boveda --profile operator --url "$ADMIN_URL" identity provision workstation \
-   --id workstation --network private_only --public-url "$ENROLLMENT_URL" \
-   --allow 'app:dev:/deploy/**=list,read' --secret-ttl 30d --json > workstation.enrollment.json)
+mkdir -m 0700 -p ./enroll
+boveda --profile operator --url "$ADMIN_URL" identity provision workstation \
+  --id workstation --network private_only --public-url "$ENROLLMENT_URL" \
+  --allow 'app:dev:/deploy/**=list,read' --secret-ttl 30d \
+  --out-file ./enroll/workstation.enrollment.json --json
 ```
+
+> **Breaking CLI default (credential output protection):** `boveda identity provision`,
+> `boveda identity secret create`, and `boveda auth login` refuse to mint or issue credentials
+> unless an explicit destination is chosen: `--out-file <path>` (atomic no-replace `0600` file in a
+> private `0700` directory; prints a metadata-only receipt), `--save-profile <name>` (saves into a
+> new credential-vault-backed profile; prints a metadata-only receipt), or an explicit sensitive
+> output mode (`--stdout`, terminal-only `provision --qr`, or `login --raw`). `--json` controls
+> formatting only and never implies stdout consent.
+>
+> **Migrating from redirected JSON (`--json > file.json`):** Replace shell redirection such as
+> `boveda identity provision ... --json > workstation.enrollment.json` or
+> `boveda identity secret create <id> --json > cred.json` with `--out-file <private-dir>/<file> --json`
+> (or `--save-profile <new-profile> --json`). Scripts that intentionally consume secrets on stdout
+> must pass `--stdout` explicitly (for example, `--stdout --json` or `auth login --raw`).
 
 Replace `operator` with your admin profile name. Provisioning creates a Universal Auth
 identity and its client credential in one command. Choose `--secret-ttl` for how long

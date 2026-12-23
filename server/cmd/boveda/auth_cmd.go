@@ -66,20 +66,40 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 		identityID   string
 		audience     string
 		rawJWT       string
-		rawOutput    bool
+		outputOpts   credentialOutputOptions
 	)
+
+	outputSpec := credentialOutputSpec{
+		commandLabel: "auth login",
+		allowRaw:     true,
+	}
 
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Exchange Universal Auth or OIDC credentials for a short-lived Boveda token",
-		Args:  cobra.NoArgs,
+		Long: "Exchange Universal Auth or OIDC credentials for a short-lived Boveda session token.\n\n" +
+			"An explicit output destination is required before authenticating:\n" +
+			"  --out-file <path>      Write raw token bytes atomically to a new 0600 file in a private directory\n" +
+			"  --save-profile <name>  Save the session token and expiry to a new local client profile in the credential vault\n" +
+			"  --raw                  Print only the raw access token on stdout (sensitive mode)\n" +
+			"  --stdout               Explicitly print the login response to stdout (sensitive mode)\n\n" +
+			"--json controls output formatting only (metadata receipt for protected modes, payload for --stdout).",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			destination, err := app.resolveCredentialDestination(cmd, outputSpec, outputOpts)
+			if err != nil {
+				return err
+			}
 			if useUniversal && useOIDC {
 				return usageError("cannot specify both --universal and --oidc")
 			}
 
+			if err := app.preflightCredentialDestination(cmd.Context(), destination); err != nil {
+				return err
+			}
+
 			resolveProfileSecrets := !useOIDC && (strings.TrimSpace(clientID) == "" || strings.TrimSpace(clientSecret) == "")
-			apiClient, connection, err := app.buildClientWithOptions(false, resolveProfileSecrets)
+			apiClient, connection, err := app.buildClientWithExtraOptions(false, resolveProfileSecrets, client.WithMaxAttempts(1))
 			if err != nil {
 				return err
 			}
@@ -117,7 +137,7 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				}
 				tokenResponse, err = apiClient.LoginUniversal(cmd.Context(), resolvedClientID, resolvedClientSecret)
 				if err != nil {
-					return apiError(err)
+					return formatIssuanceError("auth.login", resolvedClientID, err, resolvedClientSecret)
 				}
 
 			case "oidc":
@@ -133,25 +153,77 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				}
 				tokenResponse, err = apiClient.LoginOIDC(cmd.Context(), resolvedIdentityID, jwtToken)
 				if err != nil {
-					return apiError(err)
+					return formatIssuanceError("auth.login", resolvedIdentityID, err, jwtToken)
 				}
 			}
 
-			if rawOutput {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), tokenResponse.AccessToken)
-				return nil
-			}
-			if app.jsonOutput {
-				return app.writeJSON(cmd, tokenResponse)
+			accessToken := strings.TrimSpace(tokenResponse.AccessToken)
+			if accessToken == "" {
+				return runtimeError(errors.New("server response contained no access token"))
 			}
 
-			output := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(output, "Identity:       %s (%s)\n", tokenResponse.IdentityName, tokenResponse.IdentityID)
-			_, _ = fmt.Fprintf(output, "Token Type:     %s\n", tokenResponse.TokenType)
-			_, _ = fmt.Fprintf(output, "Expires At:     %s\n", tokenResponse.ExpiresAt.UTC().Format(time.RFC3339))
-			_, _ = fmt.Fprintf(output, "Max Expires At: %s\n", tokenResponse.MaxExpiresAt.UTC().Format(time.RFC3339))
-			_, _ = fmt.Fprintf(output, "Access Token:   %s\n", tokenResponse.AccessToken)
-			return nil
+			resolvedServerURL := strings.TrimRight(strings.TrimSpace(connection.baseURL), "/")
+			tokenExpiry := resolveTokenResponseExpiry(tokenResponse)
+
+			switch destination.kind {
+			case credentialDestinationFile:
+				publishedPath, err := app.deliverCredentialToFile(destination, []byte(accessToken), accessToken)
+				if err != nil {
+					return compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.httpClient, tokenResponse, err)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationFile,
+					Path:            publishedPath,
+					URL:             resolvedServerURL,
+					IdentityID:      strings.TrimSpace(tokenResponse.IdentityID),
+					ExpiresAt:       tokenExpiry,
+				})
+
+			case credentialDestinationProfile:
+				backendName, err := app.deliverCredentialToNewProfile(
+					cmd.Context(),
+					destination.saveProfile,
+					profileSecretKindToken,
+					accessToken,
+					func(backend credstore.BackendName) clientProfile {
+						return clientProfile{
+							URL:               resolvedServerURL,
+							TokenBackend:      string(backend),
+							SessionOnly:       true,
+							SessionIdentityID: strings.TrimSpace(tokenResponse.IdentityID),
+							TokenExpiresAt:    tokenExpiry,
+						}
+					},
+				)
+				if err != nil {
+					return compensateLoginTokenFailure(cmd.Context(), resolvedServerURL, app.httpClient, tokenResponse, err)
+				}
+				return app.writeCredentialReceipt(cmd, credentialReceipt{
+					DestinationKind: credentialDestinationProfile,
+					Profile:         destination.saveProfile,
+					VaultBackend:    string(backendName),
+					URL:             resolvedServerURL,
+					IdentityID:      strings.TrimSpace(tokenResponse.IdentityID),
+					ExpiresAt:       tokenExpiry,
+				})
+
+			case credentialDestinationRaw:
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), tokenResponse.AccessToken)
+				return nil
+
+			default: // credentialDestinationStdout
+				if app.jsonOutput {
+					return app.writeJSON(cmd, tokenResponse)
+				}
+
+				output := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(output, "Identity:       %s (%s)\n", tokenResponse.IdentityName, tokenResponse.IdentityID)
+				_, _ = fmt.Fprintf(output, "Token Type:     %s\n", tokenResponse.TokenType)
+				_, _ = fmt.Fprintf(output, "Expires At:     %s\n", tokenResponse.ExpiresAt.UTC().Format(time.RFC3339))
+				_, _ = fmt.Fprintf(output, "Max Expires At: %s\n", tokenResponse.MaxExpiresAt.UTC().Format(time.RFC3339))
+				_, _ = fmt.Fprintf(output, "Access Token:   %s\n", tokenResponse.AccessToken)
+				return nil
+			}
 		},
 	}
 
@@ -163,18 +235,89 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 	flags.StringVar(&identityID, "identity-id", "", "OIDC identity ID (env: BOVEDA_IDENTITY_ID)")
 	flags.StringVar(&audience, "audience", "", "OIDC audience claim (defaults to BOVEDA_OIDC_AUDIENCE or --url)")
 	flags.StringVar(&rawJWT, "jwt", "", "Pre-minted OIDC JWT (env: BOVEDA_OIDC_JWT)")
-	flags.BoolVar(&rawOutput, "raw", false, "Print only the raw access token on stdout")
+	flags.BoolVar(&outputOpts.raw, "raw", false, "Print only the raw access token on stdout (sensitive output mode)")
+	registerCredentialOutputFlags(cmd, outputSpec, &outputOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
-		MutatesState:         false,
+		MutatesState:         true,
 		EmitsCredentials:     true,
 		RequiresAdmin:        false,
-		SupportsSecureOutput: false,
+		SupportsSecureOutput: true,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectCredentialAccess},
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
 		Conflicts: []SecurityModeConflict{
 			{
 				Reason: "cannot specify both --universal and --oidc",
 				AllOf:  []SecurityFlagPredicate{flagBool("universal", true), flagBool("oidc", true)},
+			},
+			{
+				Reason: "--raw and --json cannot be combined",
+				AllOf:  []SecurityFlagPredicate{flagBool("raw", true), flagBool("json", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --save-profile)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagChanged("save-profile", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagBool("stdout", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--out-file, --raw)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("out-file", true), flagBool("raw", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--save-profile, --stdout)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("save-profile", true), flagBool("stdout", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--save-profile, --raw)",
+				AllOf:  []SecurityFlagPredicate{flagChanged("save-profile", true), flagBool("raw", true)},
+			},
+			{
+				Reason: "conflicting output destinations (--stdout, --raw)",
+				AllOf:  []SecurityFlagPredicate{flagBool("stdout", true), flagBool("raw", true)},
+			},
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --out-file, raw token bytes are written atomically to a 0600 file in a private directory and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", true), flagPresent("save-profile", false), flagBool("stdout", false), flagBool("raw", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+			{
+				Description:          "With --save-profile, the session token and expiry are saved into a new vaulted profile and stdout prints a metadata receipt only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("save-profile", true), flagPresent("out-file", false), flagBool("stdout", false), flagBool("raw", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+			{
+				Description:          "With --stdout, the login token payload is printed directly to stdout without writing local state.",
+				AllOf:                []SecurityFlagPredicate{flagBool("stdout", true)},
+				MutatesState:         false,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
+			},
+			{
+				Description:          "With --raw, the raw bearer token is printed directly to stdout without writing local state.",
+				AllOf:                []SecurityFlagPredicate{flagBool("raw", true)},
+				MutatesState:         false,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
 			},
 		},
 	})
