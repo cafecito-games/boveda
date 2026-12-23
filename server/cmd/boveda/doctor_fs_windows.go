@@ -80,9 +80,19 @@ func resolveWindowsBrokerGroupSID(spec string) (*windows.SID, bool) {
 func validateDoctorWindowsAncestors(absPath string) (doctorCheckStatus, string) {
 	cleaned := filepath.Clean(filepath.Dir(absPath))
 	volume := filepath.VolumeName(cleaned)
+	var ancestors []string
 	current := cleaned
 	for current != "" && current != volume && current != volume+string(os.PathSeparator) {
-		ptr, err := windows.UTF16PtrFromString(current)
+		ancestors = append(ancestors, current)
+		next := filepath.Dir(current)
+		if next == current {
+			break
+		}
+		current = next
+	}
+	for index := len(ancestors) - 1; index >= 0; index-- {
+		ancestor := ancestors[index]
+		ptr, err := windows.UTF16PtrFromString(ancestor)
 		if err != nil {
 			return doctorStatusUnknown, "file_inspection_unavailable"
 		}
@@ -96,11 +106,6 @@ func validateDoctorWindowsAncestors(absPath string) (doctorCheckStatus, string) 
 		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 			return doctorStatusFail, "unsafe_symlink"
 		}
-		next := filepath.Dir(current)
-		if next == current {
-			break
-		}
-		current = next
 	}
 	return doctorStatusPass, ""
 }

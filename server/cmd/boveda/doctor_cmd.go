@@ -2310,6 +2310,18 @@ func (state *doctorEvalState) readNonInteractiveVaultAccount(ctx context.Context
 		if !vaultCheck.Exists || vaultCheck.Status == doctorStatusFail {
 			return "", "online_incomplete_backend_unavailable"
 		}
+		if keyFile := strings.TrimSpace(os.Getenv(envBovedaVaultKeyFile)); keyFile != "" {
+			keyCheck := inspectDoctorPath(keyFile, doctorPathPrivateFile, "", nil)
+			if !keyCheck.Exists || keyCheck.Status == doctorStatusFail {
+				return "", "online_incomplete_backend_unavailable"
+			}
+		}
+		if passFile := strings.TrimSpace(os.Getenv(envBovedaVaultPassphraseFile)); passFile != "" {
+			passCheck := inspectDoctorPath(passFile, doctorPathPrivateFile, "", nil)
+			if !passCheck.Exists || passCheck.Status == doctorStatusFail {
+				return "", "online_incomplete_backend_unavailable"
+			}
+		}
 	}
 
 	probeReport, _, modeErr := state.ensureVaultProbe(ctx)

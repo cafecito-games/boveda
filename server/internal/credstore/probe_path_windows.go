@@ -19,9 +19,19 @@ const maxProbeVaultFileBytes = 4 << 20
 func validateProbeAncestors(absPath string) string {
 	cleaned := filepath.Clean(filepath.Dir(absPath))
 	volume := filepath.VolumeName(cleaned)
+	var ancestors []string
 	current := cleaned
 	for current != "" && current != volume && current != volume+string(os.PathSeparator) {
-		ptr, err := windows.UTF16PtrFromString(current)
+		ancestors = append(ancestors, current)
+		next := filepath.Dir(current)
+		if next == current {
+			break
+		}
+		current = next
+	}
+	for index := len(ancestors) - 1; index >= 0; index-- {
+		ancestor := ancestors[index]
+		ptr, err := windows.UTF16PtrFromString(ancestor)
 		if err != nil {
 			return "file_vault_unreadable"
 		}
@@ -35,11 +45,6 @@ func validateProbeAncestors(absPath string) string {
 		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 			return "file_vault_symlink"
 		}
-		next := filepath.Dir(current)
-		if next == current {
-			break
-		}
-		current = next
 	}
 	return ""
 }
