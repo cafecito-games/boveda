@@ -39,19 +39,11 @@ func TestAgentSafeUnixNativeOwnershipAndAncestors(t *testing.T) {
 			err,
 		)
 
-		// Also verify non-root ownership directly on a user-owned directory whose ancestors are root-owned
-		// (for example the current workspace directory under /home/<user> or /Users/<user>).
-		if wd, wdErr := os.Getwd(); wdErr == nil {
-			if resolvedWD, evalErr := filepath.EvalSymlinks(wd); evalErr == nil && resolvedWD != "" {
-				wd = resolvedWD
-			}
-			_, wdExists, wdCheckErr := readAgentSafePolicyFile(&agentSafeFSConfig{
-				policyPath: filepath.Join(wd, "agent_safe_unix_test.go"),
-			})
-			assert.True(t, wdExists)
-			require.Error(t, wdCheckErr)
-			assert.Contains(t, wdCheckErr.Error(), reasonPolicyUntrustedOwner)
-		}
+		// Directly verify native root-ownership enforcement on the user-owned tempDir
+		// independently of whether an outer ancestor (such as /tmp on Linux) is world-writable.
+		ownerErr := validateSingleUnixDirAncestor(tempDir, nil, false, make(map[string]struct{}))
+		require.Error(t, ownerErr)
+		assert.Contains(t, ownerErr.Error(), reasonPolicyUntrustedOwner)
 
 		// Real /etc on Linux and macOS (where /etc -> private/etc is an allowed root-owned OS symlink)
 		// must pass native ancestor validation when checking a non-existent file inside /etc.
