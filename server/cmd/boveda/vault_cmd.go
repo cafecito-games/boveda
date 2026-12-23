@@ -73,11 +73,19 @@ func (app *cliApp) newAuthVaultCommand() *cobra.Command {
 		app.newAuthVaultMigrateCommand(),
 	)
 
+	app.annotateCommandSecurity(vaultCmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
 	return vaultCmd
 }
 
 func (app *cliApp) newAuthVaultStatusCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the active credential vault backend, platform availability, and legacy plaintext status",
 		Args:  cobra.NoArgs,
@@ -85,6 +93,16 @@ func (app *cliApp) newAuthVaultStatusCommand() *cobra.Command {
 			return app.runAuthVaultStatus(cmd)
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) runAuthVaultStatus(cmd *cobra.Command) error {
@@ -242,6 +260,26 @@ func (app *cliApp) newAuthVaultSetCommand() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&migrateExisting, "migrate", false, "Migrate existing legacy plaintext and vault-backed credentials to the newly active backend")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --migrate, vault set updates local backend configuration without reading stored credentials.",
+				AllOf:                []SecurityFlagPredicate{flagBool("migrate", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectLocalWrite},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -290,6 +328,14 @@ func (app *cliApp) newAuthVaultMigrateCommand() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&migrateAll, "all", false, "Also migrate vault-backed credentials currently stored in a different backend")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+	})
 	return cmd
 }
 

@@ -156,13 +156,26 @@ func TestVersionAndDescribeJSON(t *testing.T) {
 	code, stdout, stderr = harness.run("", "describe", "--json")
 	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
 	assert.Empty(t, stderr)
-	var schema describeSchema
-	require.NoError(t, json.Unmarshal([]byte(stdout), &schema), "stdout:\n%s", stdout)
+	schema, err := DecodeAndValidateDescribeSchema([]byte(stdout))
+	require.NoError(t, err, "stdout:\n%s", stdout)
 	assert.Equal(t, "boveda", schema.Name)
+	assert.Equal(t, SecuritySchemaVersion, schema.SecuritySchemaVersion)
 	assert.Equal(t, exitCodeAuth, schema.ExitCodes["unauthorized"])
 	assert.Equal(t, exitCodeNotFound, schema.ExitCodes["not_found"])
 	assert.GreaterOrEqual(t, len(schema.Commands), 10)
 	assert.GreaterOrEqual(t, len(schema.GlobalFlags), 5)
+	assert.Equal(t, "auth whoami", schema.CommandAliases["whoami"])
+	assert.Equal(t, "auth profile remove", schema.CommandAliases["auth profile rm"])
+	assert.Equal(t, "auth profile remove", schema.CommandAliases["auth profile delete"])
+	assert.Contains(t, schema.InternalCobraHelpers, "help")
+	assert.Contains(t, schema.InternalCobraHelpers, "completion")
+
+	// Preserve plain text mode output and exit code.
+	code, textOut, textErr := harness.run("", "describe")
+	require.Equal(t, exitCodeOK, code, "stderr=%s", textErr)
+	assert.Empty(t, textErr)
+	assert.Contains(t, textOut, "Run `boveda describe --json` for the complete machine-readable schema.")
+	assert.Contains(t, textOut, "Commands:")
 }
 
 func TestInitCommandCreatesMasterKeyAndValidConfig(t *testing.T) {

@@ -112,6 +112,14 @@ func (app *cliApp) newAuditListCommand() *cobra.Command {
 	flags.StringVar(&action, "action", "", "Filter by audit action")
 	flags.StringVar(&outcome, "outcome", "", "Filter by outcome (allow, deny, error)")
 	flags.IntVar(&limit, "limit", 100, "Maximum number of audit events to return")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
 	return cmd
 }
 

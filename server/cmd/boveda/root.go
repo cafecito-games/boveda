@@ -139,11 +139,12 @@ type cliApp struct {
 	profileChanged   bool
 	scopeProfile     *profileSelection
 
-	logger      *slog.Logger
-	httpClient  *http.Client
-	root        *cobra.Command
-	ctx         context.Context
-	credManager *credstore.Manager
+	logger           *slog.Logger
+	httpClient       *http.Client
+	root             *cobra.Command
+	ctx              context.Context
+	credManager      *credstore.Manager
+	securityRegistry *CommandSecurityRegistry
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -233,7 +234,22 @@ func (app *cliApp) writeError(err error, exitCode int) {
 	_, _ = fmt.Fprintln(app.stderr, err.Error())
 }
 
+func (app *cliApp) annotateCommandSecurity(cmd *cobra.Command, metadata CommandSecurityMetadata) {
+	if app.securityRegistry == nil {
+		app.securityRegistry = newCommandSecurityRegistry()
+	}
+	app.securityRegistry.Register(cmd, metadata)
+}
+
+func (app *cliApp) annotateCommandAlias(cmd *cobra.Command, canonicalPath string) {
+	if app.securityRegistry == nil {
+		app.securityRegistry = newCommandSecurityRegistry()
+	}
+	app.securityRegistry.RegisterAlias(cmd, canonicalPath)
+}
+
 func (app *cliApp) newRootCommand() *cobra.Command {
+	app.securityRegistry = newCommandSecurityRegistry()
 	root := &cobra.Command{
 		Use:   "boveda",
 		Short: "Minimal self-hosted secret manager, token broker, CLI, and TUI",
@@ -292,6 +308,8 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 		app.newImportCommand(),
 		app.newWhoAmIAliasCommand(),
 	)
+
+	app.securityRegistry.Index(root)
 
 	return root
 }

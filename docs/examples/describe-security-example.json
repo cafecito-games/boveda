@@ -1,0 +1,994 @@
+{
+  "name": "boveda",
+  "version": "dev",
+  "commit": "none",
+  "date": "unknown",
+  "security_schema_version": 1,
+  "exit_codes": {
+    "failure": 1,
+    "not_found": 4,
+    "ok": 0,
+    "unauthorized": 3,
+    "usage_error": 2
+  },
+  "environment_vars": [
+    "BOVEDA_URL",
+    "BOVEDA_TOKEN",
+    "BOVEDA_TOKEN_FILE",
+    "BOVEDA_PROFILE",
+    "BOVEDA_CLIENT_ID",
+    "BOVEDA_CLIENT_SECRET",
+    "BOVEDA_IDENTITY_ID",
+    "BOVEDA_OIDC_AUDIENCE",
+    "BOVEDA_OIDC_JWT",
+    "BOVEDA_KEK",
+    "BOVEDA_BOOTSTRAP_ADMIN_TOKEN",
+    "BOVEDA_VAULT_BACKEND",
+    "BOVEDA_VAULT_PASSPHRASE",
+    "BOVEDA_VAULT_PASSPHRASE_FILE",
+    "BOVEDA_VAULT_KEY_FILE"
+  ],
+  "global_flags": [
+    {
+      "name": "json",
+      "type": "bool",
+      "default": "false",
+      "usage": "Emit deterministic machine-readable JSON on stdout (and JSON errors on stderr)"
+    },
+    {
+      "name": "log-format",
+      "type": "string",
+      "default": "text",
+      "usage": "Structured log format on stderr (text, json)"
+    },
+    {
+      "name": "log-level",
+      "type": "string",
+      "default": "warn",
+      "usage": "Structured log level on stderr (debug, info, warn, error)"
+    },
+    {
+      "name": "profile",
+      "type": "string",
+      "usage": "Named auth profile (env: BOVEDA_PROFILE)"
+    },
+    {
+      "name": "token",
+      "type": "string",
+      "usage": "Bearer session token (env: BOVEDA_TOKEN)"
+    },
+    {
+      "name": "token-file",
+      "type": "string",
+      "usage": "Path to rotating token file written by boveda agent (env: BOVEDA_TOKEN_FILE)"
+    },
+    {
+      "name": "url",
+      "type": "string",
+      "default": "http://127.0.0.1:8444",
+      "usage": "Boveda server URL (env: BOVEDA_URL)"
+    }
+  ],
+  "policy_actions": [
+    "list",
+    "read",
+    "write",
+    "delete",
+    "admin",
+    "*"
+  ],
+  "network_scopes": [
+    "private_only",
+    "any"
+  ],
+  "auth_types": [
+    "universal",
+    "oidc",
+    "admin"
+  ],
+  "export_formats": [
+    "dotenv",
+    "json",
+    "ini",
+    "shell"
+  ],
+  "command_aliases": {
+    "auth profile delete": "auth profile remove",
+    "auth profile rm": "auth profile remove",
+    "whoami": "auth whoami"
+  },
+  "internal_cobra_helpers": [
+    "__complete",
+    "__completeNoDesc",
+    "completion",
+    "completion bash",
+    "completion fish",
+    "completion powershell",
+    "completion zsh",
+    "help"
+  ],
+  "commands": [
+    {
+      "path": "admin",
+      "use": "admin",
+      "short": "Vault health, KEK rotation, and encrypted backup/restore (Admin Listener)",
+      "subcommands": [
+        {
+          "path": "admin restore",
+          "use": "restore",
+          "short": "Restore the vault from a portable encrypted backup snapshot",
+          "flags": [
+            {
+              "name": "from-file",
+              "type": "string",
+              "usage": "Path to encrypted backup bundle"
+            }
+          ],
+          "security": {
+            "mutates_state": true,
+            "emits_credentials": false,
+            "requires_admin": true,
+            "supports_secure_output": false,
+            "risk": "high",
+            "effects": [
+              "access_change",
+              "credential_access",
+              "destructive",
+              "remote_write"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "path": "auth",
+      "use": "auth",
+      "short": "Authenticate, inspect caller identity, revoke tokens, and manage named profiles",
+      "subcommands": [
+        {
+          "path": "auth login",
+          "use": "login",
+          "short": "Exchange Universal Auth or OIDC credentials for a short-lived Boveda token",
+          "flags": [
+            {
+              "name": "audience",
+              "type": "string",
+              "usage": "OIDC audience claim (defaults to BOVEDA_OIDC_AUDIENCE or --url)"
+            },
+            {
+              "name": "client-id",
+              "type": "string",
+              "usage": "Universal Auth client ID (env: BOVEDA_CLIENT_ID)"
+            },
+            {
+              "name": "client-secret",
+              "type": "string",
+              "usage": "Universal Auth client secret (env: BOVEDA_CLIENT_SECRET)"
+            },
+            {
+              "name": "identity-id",
+              "type": "string",
+              "usage": "OIDC identity ID (env: BOVEDA_IDENTITY_ID)"
+            },
+            {
+              "name": "jwt",
+              "type": "string",
+              "usage": "Pre-minted OIDC JWT (env: BOVEDA_OIDC_JWT)"
+            },
+            {
+              "name": "oidc",
+              "type": "bool",
+              "default": "false",
+              "usage": "Authenticate using GitHub/generic OIDC JWT exchange"
+            },
+            {
+              "name": "raw",
+              "type": "bool",
+              "default": "false",
+              "usage": "Print only the raw access token on stdout"
+            },
+            {
+              "name": "universal",
+              "type": "bool",
+              "default": "false",
+              "usage": "Authenticate using Universal Auth client credentials"
+            }
+          ],
+          "security": {
+            "mutates_state": false,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": false,
+            "risk": "high",
+            "effects": [
+              "credential_access"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot specify both --universal and --oidc",
+                "all_of": [
+                  {
+                    "flag": "universal",
+                    "bool": true
+                  },
+                  {
+                    "flag": "oidc",
+                    "bool": true
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "path": "auth profile",
+          "use": "profile",
+          "short": "Manage named Boveda client profiles",
+          "subcommands": [
+            {
+              "path": "auth profile remove",
+              "use": "remove <name>",
+              "short": "Remove a saved client profile",
+              "aliases": [
+                "delete",
+                "rm"
+              ],
+              "security": {
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "high",
+                "effects": [
+                  "destructive",
+                  "local_write"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "path": "auth whoami",
+          "use": "whoami",
+          "short": "Inspect active identity, auth method, network scope, expiry, and effective policies",
+          "security": {
+            "mutates_state": false,
+            "emits_credentials": false,
+            "requires_admin": false,
+            "supports_secure_output": false,
+            "risk": "low",
+            "effects": [
+              "metadata_read"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "path": "describe",
+      "use": "describe",
+      "short": "Describe CLI commands, flags, policy actions, auth types, and exit codes",
+      "security": {
+        "mutates_state": false,
+        "emits_credentials": false,
+        "requires_admin": false,
+        "supports_secure_output": false,
+        "risk": "low",
+        "effects": [
+          "metadata_read"
+        ]
+      }
+    },
+    {
+      "path": "export",
+      "use": "export",
+      "short": "Export secrets as dotenv, JSON, INI (with non-destructive merge), or POSIX shell",
+      "flags": [
+        {
+          "name": "allow-tracked",
+          "type": "bool",
+          "default": "false",
+          "usage": "Allow writing to a git-tracked path (unsafe; off by default)"
+        },
+        {
+          "name": "allow-unsafe-env-names",
+          "type": "bool",
+          "default": "false",
+          "usage": "Allow dotenv and shell keys that control loading or runtime behavior, such as LD_PRELOAD (unsafe; off by default)"
+        },
+        {
+          "name": "env",
+          "type": "string",
+          "usage": "Environment slug (defaults to the selected profile's configured env)"
+        },
+        {
+          "name": "format",
+          "type": "string",
+          "default": "dotenv",
+          "usage": "Export format (dotenv, json, ini, shell)"
+        },
+        {
+          "name": "key-transform",
+          "type": "string",
+          "default": "none",
+          "usage": "Key transform (none or lower-slash)"
+        },
+        {
+          "name": "merge-file",
+          "type": "string",
+          "usage": "Existing INI file whose non-conflicting local keys and sections are preserved"
+        },
+        {
+          "name": "mode",
+          "type": "string",
+          "default": "0600",
+          "usage": "Octal file permissions used with --out-file"
+        },
+        {
+          "name": "out-file",
+          "type": "string",
+          "usage": "Write exported file atomically (prints metadata only; refuses git-tracked paths)"
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "default": "/",
+          "usage": "Folder path"
+        },
+        {
+          "name": "project",
+          "type": "string",
+          "usage": "Project slug (defaults to the selected profile's configured project)"
+        },
+        {
+          "name": "recursive",
+          "type": "bool",
+          "default": "false",
+          "usage": "Include secrets from nested subfolders"
+        },
+        {
+          "name": "section",
+          "type": "string",
+          "usage": "INI section name (used with --format ini)"
+        },
+        {
+          "name": "stdout",
+          "type": "bool",
+          "default": "false",
+          "usage": "Write formatted export to stdout instead of --out-file"
+        }
+      ],
+      "security": {
+        "mutates_state": true,
+        "emits_credentials": true,
+        "requires_admin": false,
+        "supports_secure_output": true,
+        "risk": "high",
+        "effects": [
+          "credential_access",
+          "local_write"
+        ],
+        "overrides": [
+          {
+            "description": "With --stdout, secrets are emitted to stdout even if --out-file is also provided.",
+            "all_of": [
+              {
+                "flag": "stdout",
+                "bool": true
+              }
+            ],
+            "mutates_state": false,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": true,
+            "risk": "high",
+            "effects": [
+              "credential_access"
+            ]
+          },
+          {
+            "description": "With --out-file and without --stdout, secrets are written atomically to a local file and stdout prints metadata only.",
+            "all_of": [
+              {
+                "flag": "out-file",
+                "present": true
+              },
+              {
+                "flag": "stdout",
+                "bool": false
+              }
+            ],
+            "mutates_state": true,
+            "emits_credentials": false,
+            "requires_admin": false,
+            "supports_secure_output": true,
+            "risk": "medium",
+            "effects": [
+              "credential_access",
+              "local_write"
+            ]
+          },
+          {
+            "description": "Without --out-file, secrets are emitted directly to stdout.",
+            "all_of": [
+              {
+                "flag": "out-file",
+                "present": false
+              }
+            ],
+            "mutates_state": false,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": true,
+            "risk": "high",
+            "effects": [
+              "credential_access"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "path": "identity",
+      "use": "identity",
+      "short": "Manage machine/operator identities, OIDC trust, client secrets, and policies (Admin Listener)",
+      "subcommands": [
+        {
+          "path": "identity provision",
+          "use": "provision [name]",
+          "short": "Create a per-device identity and mint an enrollment credential (optionally as a terminal QR code)",
+          "flags": [
+            {
+              "name": "admin",
+              "type": "bool",
+              "default": "false",
+              "usage": "Grant admin privileges (Admin Listener only)"
+            },
+            {
+              "name": "allow",
+              "type": "stringArray",
+              "default": "[]",
+              "usage": "Allow policy rule <project>:<env>:<path>=<actions> (repeatable)"
+            },
+            {
+              "name": "cidr",
+              "type": "stringSlice",
+              "default": "[]",
+              "usage": "Optional allowed client CIDR or IP (repeatable)"
+            },
+            {
+              "name": "deny",
+              "type": "stringArray",
+              "default": "[]",
+              "usage": "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)"
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "usage": "Human-readable identity description"
+            },
+            {
+              "name": "id",
+              "type": "string",
+              "usage": "Optional explicit identity slug ID"
+            },
+            {
+              "name": "max-ttl",
+              "type": "duration",
+              "default": "2h0m0s",
+              "usage": "Maximum renewable token lifetime"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "usage": "Device identity name (e.g. boveda-ios-christians-iphone); may also be passed as positional arg"
+            },
+            {
+              "name": "network",
+              "type": "string",
+              "default": "private_only",
+              "usage": "Network scope (private_only or any)"
+            },
+            {
+              "name": "public-url",
+              "type": "string",
+              "usage": "Override server URL embedded in the enrollment payload"
+            },
+            {
+              "name": "qr",
+              "type": "bool",
+              "default": "false",
+              "usage": "Render the enrollment payload as a terminal QR code (terminal-only, never written to a file)"
+            },
+            {
+              "name": "secret-description",
+              "type": "string",
+              "default": "device enrollment",
+              "usage": "Label describing the minted client secret"
+            },
+            {
+              "name": "secret-ttl",
+              "type": "string",
+              "usage": "Expiration duration for the minted client secret; the enrolled device or host must be re-enrolled after it expires (e.g. 24h, 30d, 90d)"
+            },
+            {
+              "name": "token-ttl",
+              "type": "duration",
+              "default": "15m0s",
+              "usage": "Short-lived session token TTL"
+            }
+          ],
+          "security": {
+            "mutates_state": true,
+            "emits_credentials": true,
+            "requires_admin": true,
+            "supports_secure_output": false,
+            "risk": "high",
+            "effects": [
+              "access_change",
+              "credential_access",
+              "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "--qr and --json cannot be combined",
+                "all_of": [
+                  {
+                    "flag": "qr",
+                    "bool": true
+                  },
+                  {
+                    "flag": "json",
+                    "bool": true
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "path": "import",
+      "use": "import",
+      "short": "Import secrets from external secret managers into Boveda",
+      "subcommands": [
+        {
+          "path": "import infisical",
+          "use": "infisical",
+          "short": "Migrate projects, environments, folders, and secrets from Infisical into Boveda",
+          "flags": [
+            {
+              "name": "client-id",
+              "type": "string",
+              "usage": "Infisical Universal Auth client ID (env: INFISICAL_CLIENT_ID)"
+            },
+            {
+              "name": "client-secret",
+              "type": "string",
+              "usage": "Infisical Universal Auth client secret (env: INFISICAL_CLIENT_SECRET)"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Discover and summarize secrets without writing to Boveda"
+            },
+            {
+              "name": "env",
+              "type": "stringSlice",
+              "default": "[]",
+              "usage": "Environment slugs to migrate (comma-separated or repeatable)"
+            },
+            {
+              "name": "host",
+              "type": "string",
+              "default": "https://app.infisical.com",
+              "usage": "Infisical API host URL (env: INFISICAL_HOST)"
+            },
+            {
+              "name": "infisical-env",
+              "type": "stringSlice",
+              "default": "[]",
+              "usage": "Alias for --env"
+            },
+            {
+              "name": "infisical-project-id",
+              "type": "string",
+              "usage": "Alias for --source-project"
+            },
+            {
+              "name": "infisical-token",
+              "type": "string",
+              "usage": "Infisical bearer token (env: INFISICAL_TOKEN)"
+            },
+            {
+              "name": "root-path",
+              "type": "string",
+              "default": "/",
+              "usage": "Root folder path to walk recursively"
+            },
+            {
+              "name": "source-project",
+              "type": "string",
+              "usage": "Source Infisical project ID"
+            },
+            {
+              "name": "target-project",
+              "type": "string",
+              "usage": "Destination Boveda project slug"
+            },
+            {
+              "name": "verify",
+              "type": "bool",
+              "default": "false",
+              "usage": "Read back every written secret and verify byte-for-byte SHA-256 parity"
+            }
+          ],
+          "security": {
+            "mutates_state": true,
+            "emits_credentials": false,
+            "requires_admin": true,
+            "supports_secure_output": false,
+            "risk": "medium",
+            "effects": [
+              "credential_access",
+              "remote_write"
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, source secrets are inspected for digests and counts without writing to Boveda or requiring Boveda admin privileges.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "medium",
+                "effects": [
+                  "credential_access"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "path": "run",
+      "use": "run -- <command> [args...]",
+      "short": "Inject secrets into a child process environment without writing files to disk",
+      "flags": [
+        {
+          "name": "allow-unsafe-env-names",
+          "type": "bool",
+          "default": "false",
+          "usage": "Allow injecting loader and runtime control variables such as LD_PRELOAD or NODE_OPTIONS (unsafe; off by default)"
+        },
+        {
+          "name": "env",
+          "type": "string",
+          "usage": "Environment slug (defaults to the selected profile's configured env)"
+        },
+        {
+          "name": "no-inherit-env",
+          "type": "bool",
+          "default": "false",
+          "usage": "Do not inherit the parent process environment"
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "default": "/",
+          "usage": "Folder path"
+        },
+        {
+          "name": "prefix",
+          "type": "string",
+          "usage": "Optional prefix prepended to injected environment variable names"
+        },
+        {
+          "name": "project",
+          "type": "string",
+          "usage": "Project slug (defaults to the selected profile's configured project)"
+        },
+        {
+          "name": "recursive",
+          "type": "bool",
+          "default": "false",
+          "usage": "Include secrets from nested subfolders"
+        }
+      ],
+      "security": {
+        "mutates_state": false,
+        "emits_credentials": true,
+        "requires_admin": false,
+        "supports_secure_output": false,
+        "risk": "high",
+        "effects": [
+          "child_execution",
+          "credential_access"
+        ]
+      }
+    },
+    {
+      "path": "secret",
+      "use": "secret",
+      "short": "Read, write, list, version, and roll back encrypted secrets",
+      "subcommands": [
+        {
+          "path": "secret get",
+          "use": "get <name>",
+          "short": "Fetch a single secret by name with exact byte fidelity",
+          "flags": [
+            {
+              "name": "allow-tracked",
+              "type": "bool",
+              "default": "false",
+              "usage": "Allow writing to a git-tracked path (unsafe; off by default)"
+            },
+            {
+              "name": "env",
+              "type": "string",
+              "usage": "Environment slug (defaults to the selected profile's configured env)"
+            },
+            {
+              "name": "mode",
+              "type": "string",
+              "default": "0600",
+              "usage": "Octal file permissions used with --out-file"
+            },
+            {
+              "name": "out-file",
+              "type": "string",
+              "usage": "Write exact raw secret bytes atomically to a file (prints metadata only)"
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "default": "/",
+              "usage": "Folder path"
+            },
+            {
+              "name": "project",
+              "type": "string",
+              "usage": "Project slug (defaults to the selected profile's configured project)"
+            },
+            {
+              "name": "raw",
+              "type": "bool",
+              "default": "false",
+              "usage": "Write exact raw secret bytes to stdout"
+            },
+            {
+              "name": "version",
+              "type": "int",
+              "default": "0",
+              "usage": "Specific version number to fetch (0 = latest)"
+            }
+          ],
+          "security": {
+            "mutates_state": true,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": true,
+            "risk": "high",
+            "effects": [
+              "credential_access",
+              "local_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --raw with --out-file",
+                "all_of": [
+                  {
+                    "flag": "raw",
+                    "bool": true
+                  },
+                  {
+                    "flag": "out-file",
+                    "present": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --out-file and without --raw, secret bytes are written atomically to a local file and stdout prints metadata only.",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "present": true
+                  },
+                  {
+                    "flag": "raw",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": true,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "medium",
+                "effects": [
+                  "credential_access",
+                  "local_write"
+                ]
+              },
+              {
+                "description": "Without --out-file, secret get emits the secret value to stdout.",
+                "all_of": [
+                  {
+                    "flag": "out-file",
+                    "present": false
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": true,
+                "requires_admin": false,
+                "supports_secure_output": true,
+                "risk": "high",
+                "effects": [
+                  "credential_access"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "path": "secret list",
+          "use": "list",
+          "short": "List secret metadata (never fetches or prints values unless --reveal is passed)",
+          "flags": [
+            {
+              "name": "env",
+              "type": "string",
+              "usage": "Environment slug (defaults to the selected profile's configured env)"
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "default": "/",
+              "usage": "Folder path"
+            },
+            {
+              "name": "project",
+              "type": "string",
+              "usage": "Project slug (defaults to the selected profile's configured project)"
+            },
+            {
+              "name": "recursive",
+              "type": "bool",
+              "default": "false",
+              "usage": "Include secrets from nested subfolders"
+            },
+            {
+              "name": "reveal",
+              "type": "bool",
+              "default": "false",
+              "usage": "Fetch and include secret values (requires read permission)"
+            }
+          ],
+          "security": {
+            "mutates_state": false,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": false,
+            "risk": "high",
+            "effects": [
+              "credential_access",
+              "metadata_read"
+            ],
+            "overrides": [
+              {
+                "description": "Without --reveal, secret list fetches and prints metadata only.",
+                "all_of": [
+                  {
+                    "flag": "reveal",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "path": "secret versions",
+          "use": "versions <name>",
+          "short": "List version history for a secret",
+          "flags": [
+            {
+              "name": "env",
+              "type": "string",
+              "usage": "Environment slug (defaults to the selected profile's configured env)"
+            },
+            {
+              "name": "include-values",
+              "type": "bool",
+              "default": "false",
+              "usage": "Alias for --reveal"
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "default": "/",
+              "usage": "Folder path"
+            },
+            {
+              "name": "project",
+              "type": "string",
+              "usage": "Project slug (defaults to the selected profile's configured project)"
+            },
+            {
+              "name": "reveal",
+              "type": "bool",
+              "default": "false",
+              "usage": "Include secret values for each version"
+            }
+          ],
+          "security": {
+            "mutates_state": false,
+            "emits_credentials": true,
+            "requires_admin": false,
+            "supports_secure_output": false,
+            "risk": "high",
+            "effects": [
+              "credential_access",
+              "metadata_read"
+            ],
+            "overrides": [
+              {
+                "description": "Without --reveal or --include-values, secret versions returns metadata only.",
+                "all_of": [
+                  {
+                    "flag": "reveal",
+                    "bool": false
+                  },
+                  {
+                    "flag": "include-values",
+                    "bool": false
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "path": "version",
+      "use": "version",
+      "short": "Print Boveda version, commit, and build metadata",
+      "security": {
+        "mutates_state": false,
+        "emits_credentials": false,
+        "requires_admin": false,
+        "supports_secure_output": false,
+        "risk": "low",
+        "effects": [
+          "metadata_read"
+        ]
+      }
+    }
+  ]
+}

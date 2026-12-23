@@ -163,6 +163,26 @@ func (app *cliApp) newSecretListCommand() *cobra.Command {
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.BoolVar(&recursive, "recursive", false, "Include secrets from nested subfolders")
 	flags.BoolVar(&reveal, "reveal", false, "Fetch and include secret values (requires read permission)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --reveal, secret list fetches and prints metadata only.",
+				AllOf:                []SecurityFlagPredicate{flagBool("reveal", false)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskLow,
+				Effects:              []SecurityEffect{EffectMetadataRead},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -295,6 +315,42 @@ func (app *cliApp) newSecretGetCommand() *cobra.Command {
 	flags.StringVar(&outFile, "out-file", "", "Write exact raw secret bytes atomically to a file (prints metadata only)")
 	flags.StringVar(&modeFlag, "mode", "0600", "Octal file permissions used with --out-file")
 	flags.BoolVar(&allowTracked, "allow-tracked", false, "Allow writing to a git-tracked path (unsafe; off by default)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: true,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot combine --raw with --out-file",
+				AllOf:  []SecurityFlagPredicate{flagBool("raw", true), flagPresent("out-file", true)},
+			},
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --out-file and without --raw, secret bytes are written atomically to a local file and stdout prints metadata only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", true), flagBool("raw", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+			{
+				Description:          "Without --out-file, secret get emits the secret value to stdout.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", false)},
+				MutatesState:         false,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -424,6 +480,28 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 	flags.StringVar(&contentType, "content-type", "", "Optional MIME content type")
 	flags.IntVar(&expectedVersion, "expected-version", 0, "Require current version match for optimistic concurrency")
 	flags.BoolVar(&createFolders, "create-folders", true, "Automatically create missing intermediate folders")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot combine --from-file with --stdin",
+				AllOf:  []SecurityFlagPredicate{flagPresent("from-file", true), flagBool("stdin", true)},
+			},
+			{
+				Reason: "cannot combine --from-file with --value",
+				AllOf:  []SecurityFlagPredicate{flagPresent("from-file", true), flagChanged("value", true)},
+			},
+			{
+				Reason: "cannot combine --stdin with --value",
+				AllOf:  []SecurityFlagPredicate{flagBool("stdin", true), flagChanged("value", true)},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -477,6 +555,14 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 	flags := cmd.Flags()
 	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -568,6 +654,26 @@ func (app *cliApp) newSecretVersionsCommand() *cobra.Command {
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
 	flags.BoolVar(&reveal, "reveal", false, "Include secret values for each version")
 	flags.BoolVar(&includeValues, "include-values", false, "Alias for --reveal")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --reveal or --include-values, secret versions returns metadata only.",
+				AllOf:                []SecurityFlagPredicate{flagBool("reveal", false), flagBool("include-values", false)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskLow,
+				Effects:              []SecurityEffect{EffectMetadataRead},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -636,5 +742,13 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 	flags.IntVar(&targetVersion, "to", 0, "Historical version number to restore")
 	flags.IntVar(&targetVerLegacy, "to-version", 0, "Alias for --to")
 	flags.StringVar(&notes, "notes", "", "Optional rollback notes")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectRemoteWrite},
+	})
 	return cmd
 }

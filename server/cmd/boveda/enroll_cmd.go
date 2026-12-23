@@ -75,6 +75,14 @@ func (app *cliApp) newAuthEnrollCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&setDefault, "default", false, "Set the enrolled profile as the default")
 	cmd.Flags().BoolVar(&sessionOnly, "session-only", false, "Exchange the enrollment client secret for a short-lived session token without persisting the client secret")
 	_ = cmd.MarkFlagRequired("from-file")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+	})
 	return cmd
 }
 

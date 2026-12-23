@@ -147,6 +147,26 @@ func (app *cliApp) newInitCommand() *cobra.Command {
 	flags.StringVar(&configFileFlag, "config", "", "Override output path for boveda.yaml")
 	flags.BoolVar(&force, "force", false, "Overwrite existing master.kek or boveda.yaml")
 
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectDestructive, EffectLocalWrite},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --force, init refuses to overwrite existing files while still creating key material and emitting the bootstrap admin token.",
+				AllOf:                []SecurityFlagPredicate{flagBool("force", false)},
+				MutatesState:         true,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+		},
+	})
 	return cmd
 }
 

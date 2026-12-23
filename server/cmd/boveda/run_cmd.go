@@ -108,6 +108,14 @@ func (app *cliApp) newRunCommand() *cobra.Command {
 		false,
 		"Allow injecting loader and runtime control variables such as LD_PRELOAD or NODE_OPTIONS (unsafe; off by default)",
 	)
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectChildExecution, EffectCredentialAccess},
+	})
 	return cmd
 }
 

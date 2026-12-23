@@ -204,6 +204,20 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringVar(&publicURL, "public-url", "", "Override server URL embedded in the enrollment payload")
 	flags.BoolVar(&renderQR, "qr", false, "Render the enrollment payload as a terminal QR code (terminal-only, never written to a file)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "--qr and --json cannot be combined",
+				AllOf:  []SecurityFlagPredicate{flagBool("qr", true), flagBool("json", true)},
+			},
+		},
+	})
 	return cmd
 }
 

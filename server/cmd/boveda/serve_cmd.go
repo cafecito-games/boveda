@@ -141,6 +141,14 @@ func (app *cliApp) newServeCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to boveda.yaml server configuration")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite, EffectServiceControl},
+	})
 	return cmd
 }
 

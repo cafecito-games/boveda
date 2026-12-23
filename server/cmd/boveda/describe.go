@@ -23,37 +23,42 @@ type flagSchema struct {
 }
 
 type commandSchema struct {
-	Path        string          `json:"path"`
-	Use         string          `json:"use"`
-	Short       string          `json:"short"`
-	Flags       []flagSchema    `json:"flags,omitempty"`
-	Subcommands []commandSchema `json:"subcommands,omitempty"`
+	Path        string                   `json:"path"`
+	Use         string                   `json:"use"`
+	Short       string                   `json:"short"`
+	Aliases     []string                 `json:"aliases,omitempty"`
+	Flags       []flagSchema             `json:"flags,omitempty"`
+	Security    *CommandSecurityMetadata `json:"security,omitempty"`
+	Subcommands []commandSchema          `json:"subcommands,omitempty"`
 }
 
 type describeSchema struct {
-	Name            string          `json:"name"`
-	Version         string          `json:"version"`
-	Commit          string          `json:"commit"`
-	Date            string          `json:"date"`
-	ExitCodes       map[string]int  `json:"exit_codes"`
-	EnvironmentVars []string        `json:"environment_vars"`
-	GlobalFlags     []flagSchema    `json:"global_flags"`
-	PolicyActions   []string        `json:"policy_actions"`
-	NetworkScopes   []string        `json:"network_scopes"`
-	AuthTypes       []string        `json:"auth_types"`
-	ExportFormats   []string        `json:"export_formats"`
-	Commands        []commandSchema `json:"commands"`
+	Name                  string            `json:"name"`
+	Version               string            `json:"version"`
+	Commit                string            `json:"commit"`
+	Date                  string            `json:"date"`
+	SecuritySchemaVersion int               `json:"security_schema_version"`
+	ExitCodes             map[string]int    `json:"exit_codes"`
+	EnvironmentVars       []string          `json:"environment_vars"`
+	GlobalFlags           []flagSchema      `json:"global_flags"`
+	PolicyActions         []string          `json:"policy_actions"`
+	NetworkScopes         []string          `json:"network_scopes"`
+	AuthTypes             []string          `json:"auth_types"`
+	ExportFormats         []string          `json:"export_formats"`
+	CommandAliases        map[string]string `json:"command_aliases,omitempty"`
+	InternalCobraHelpers  []string          `json:"internal_cobra_helpers,omitempty"`
+	Commands              []commandSchema   `json:"commands"`
 }
 
 func (app *cliApp) newDescribeCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "describe",
 		Short: "Describe CLI commands, flags, policy actions, auth types, and exit codes",
 		Long:  "Outputs a machine-readable description of all Boveda CLI commands, flags, policy actions, network scopes, auth types, export formats, and exit codes.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			root := cmd.Root()
-			schema := buildDescribeSchema(root)
+			schema := buildDescribeSchema(root, app.securityRegistry)
 			if app.jsonOutput {
 				return app.writeJSON(cmd, schema)
 			}
@@ -78,26 +83,45 @@ func (app *cliApp) newDescribeCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
-func buildDescribeSchema(root *cobra.Command) describeSchema {
+func buildDescribeSchema(root *cobra.Command, registry *CommandSecurityRegistry) describeSchema {
+	if registry != nil {
+		registry.Index(root)
+	}
 	globalFlags := extractFlagSchemas(root.PersistentFlags())
 	commands := make([]commandSchema, 0, len(root.Commands()))
 	for _, subcommand := range root.Commands() {
 		if subcommand.Hidden || subcommand.Name() == "help" || subcommand.Name() == "completion" {
 			continue
 		}
-		commands = append(commands, buildCommandSchema(subcommand))
+		commands = append(commands, buildCommandSchema(subcommand, registry))
 	}
 	slices.SortFunc(commands, func(left, right commandSchema) int {
 		return strings.Compare(left.Path, right.Path)
 	})
 
+	var commandAliases map[string]string
+	if registry != nil {
+		commandAliases = registry.CommandAliases()
+	}
+
 	return describeSchema{
-		Name:    "boveda",
-		Version: version,
-		Commit:  commit,
-		Date:    date,
+		Name:                  "boveda",
+		Version:               version,
+		Commit:                commit,
+		Date:                  date,
+		SecuritySchemaVersion: SecuritySchemaVersion,
 		ExitCodes: map[string]int{
 			"ok":           exitCodeOK,
 			"failure":      exitCodeFailure,
@@ -146,31 +170,60 @@ func buildDescribeSchema(root *cobra.Command) describeSchema {
 			"ini",
 			"shell",
 		},
-		Commands: commands,
+		CommandAliases:       commandAliases,
+		InternalCobraHelpers: InternalCobraHelperPaths(),
+		Commands:             commands,
 	}
 }
 
-func buildCommandSchema(cmd *cobra.Command) commandSchema {
-	path := strings.TrimSpace(strings.TrimPrefix(cmd.CommandPath(), "boveda"))
-	if path == "" {
-		path = cmd.Name()
+func buildCommandSchema(cmd *cobra.Command, registry *CommandSecurityRegistry) commandSchema {
+	path := commandRelativePath(cmd)
+	var aliases []string
+	if len(cmd.Aliases) > 0 {
+		aliases = slices.Clone(cmd.Aliases)
+		slices.Sort(aliases)
 	}
 	schema := commandSchema{
-		Path:  path,
-		Use:   cmd.Use,
-		Short: cmd.Short,
-		Flags: extractFlagSchemas(cmd.NonInheritedFlags()),
+		Path:    path,
+		Use:     cmd.Use,
+		Short:   cmd.Short,
+		Aliases: aliases,
+		Flags:   extractFlagSchemas(cmd.NonInheritedFlags()),
+	}
+	if cmd.Runnable() && !IsInternalCobraHelper(path) {
+		security := resolveSchemaSecurityMetadata(cmd, registry)
+		schema.Security = &security
 	}
 	for _, subcommand := range cmd.Commands() {
 		if subcommand.Hidden || subcommand.Name() == "help" {
 			continue
 		}
-		schema.Subcommands = append(schema.Subcommands, buildCommandSchema(subcommand))
+		schema.Subcommands = append(schema.Subcommands, buildCommandSchema(subcommand, registry))
 	}
 	slices.SortFunc(schema.Subcommands, func(left, right commandSchema) int {
 		return strings.Compare(left.Path, right.Path)
 	})
 	return schema
+}
+
+func resolveSchemaSecurityMetadata(cmd *cobra.Command, registry *CommandSecurityRegistry) CommandSecurityMetadata {
+	if registry == nil {
+		return UnknownCommandSecurityMetadata()
+	}
+	metadata, canonicalPath, ok := registry.Lookup(cmd)
+	if !ok {
+		return UnknownCommandSecurityMetadata()
+	}
+	if err := ValidateCommandSecurityMetadata(canonicalPath, metadata, func(flagName string) (string, bool) {
+		flag := lookupCommandFlag(cmd, flagName)
+		if flag == nil {
+			return "", false
+		}
+		return flag.Value.Type(), true
+	}); err != nil {
+		return UnknownCommandSecurityMetadata()
+	}
+	return metadata
 }
 
 func extractFlagSchemas(flagSet *pflag.FlagSet) []flagSchema {

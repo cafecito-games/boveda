@@ -209,6 +209,46 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 		false,
 		"Allow dotenv and shell keys that control loading or runtime behavior, such as LD_PRELOAD (unsafe; off by default)",
 	)
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: true,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --stdout, secrets are emitted to stdout even if --out-file is also provided.",
+				AllOf:                []SecurityFlagPredicate{flagBool("stdout", true)},
+				MutatesState:         false,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
+			},
+			{
+				Description:          "With --out-file and without --stdout, secrets are written atomically to a local file and stdout prints metadata only.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", true), flagBool("stdout", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+			{
+				Description:          "Without --out-file, secrets are emitted directly to stdout.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("out-file", false)},
+				MutatesState:         false,
+				EmitsCredentials:     true,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
+			},
+		},
+	})
 	return cmd
 }
 

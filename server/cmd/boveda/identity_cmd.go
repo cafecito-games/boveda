@@ -45,7 +45,7 @@ func (app *cliApp) newIdentityCommand() *cobra.Command {
 }
 
 func (app *cliApp) newIdentityListCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all identities",
 		Args:  cobra.NoArgs,
@@ -83,10 +83,20 @@ func (app *cliApp) newIdentityListCommand() *cobra.Command {
 			return runtimeError(writer.Flush())
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newIdentityGetCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "get <id>",
 		Short: "Inspect a single identity",
 		Args:  cobra.ExactArgs(1),
@@ -106,6 +116,16 @@ func (app *cliApp) newIdentityGetCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
@@ -174,6 +194,14 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 	flags.DurationVar(&maxTTL, "max-ttl", 2*time.Hour, "Maximum renewable token lifetime")
 	flags.StringArrayVar(&allowSpecs, "allow", nil, "Allow policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -278,11 +306,19 @@ func (app *cliApp) newIdentityUpdateCommand() *cobra.Command {
 	flags.DurationVar(&maxTTL, "max-ttl", 0, "Updated maximum renewable TTL")
 	flags.StringArrayVar(&allowSpecs, "allow", nil, "Replace policies: allow rule <project>:<env>:<path>=<actions>")
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Replace policies: deny rule <project>:<env>:<path>=<actions>")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
 func (app *cliApp) newIdentityDeleteCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "delete <id>",
 		Short: "Delete an identity",
 		Args:  cobra.ExactArgs(1),
@@ -302,6 +338,16 @@ func (app *cliApp) newIdentityDeleteCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectDestructive, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 type githubOIDCCreateResult struct {
@@ -407,6 +453,14 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 	flags.DurationVar(&maxTTL, "max-ttl", 2*time.Hour, "Maximum renewable token lifetime")
 	flags.StringArrayVar(&allowSpecs, "allow", nil, "Allow policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -571,6 +625,14 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Path to YAML/JSON identity manifest, or '-' for stdin")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -729,11 +791,19 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&description, "description", "", "Label describing where this secret is used")
 	flags.StringVar(&expiresIn, "expires-in", "", "Optional secret expiration duration (e.g. 720h, 30d)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectRemoteWrite},
+	})
 	return cmd
 }
 
 func (app *cliApp) newIdentitySecretRevokeCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "revoke <id> <secret-id>",
 		Short: "Revoke a Universal Auth client secret",
 		Args:  cobra.ExactArgs(2),
@@ -759,10 +829,20 @@ func (app *cliApp) newIdentitySecretRevokeCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectDestructive, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) newIdentityRevokeTokensCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "revoke-tokens <id>",
 		Short: "Immediately invalidate all active session tokens issued to an identity",
 		Args:  cobra.ExactArgs(1),
@@ -785,6 +865,16 @@ func (app *cliApp) newIdentityRevokeTokensCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectDestructive, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) newIdentityPolicyCommand() *cobra.Command {
@@ -894,6 +984,14 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 	flags.StringVar(&targetPath, "path", "", "Canonical folder or secret path (e.g. /deploy/token)")
 	flags.StringVar(&listener, "listener", client.ListenerWorkload, "Listener to simulate (workload or admin)")
 	flags.StringVar(&sourceIP, "source-ip", "", "Optional client source IP to test allowed_cidrs")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
 	return cmd
 }
 
@@ -933,6 +1031,14 @@ func (app *cliApp) newIdentityPolicySetCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringArrayVar(&allowSpecs, "allow", nil, "Allow policy rule <project>:<env>:<path>=<actions> (repeatable)")
 	flags.StringArrayVar(&denySpecs, "deny", nil, "Deny policy rule <project>:<env>:<path>=<actions> (repeatable)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -1007,6 +1113,14 @@ func (app *cliApp) newIdentityOIDCSetCommand() *cobra.Command {
 	flags.StringVar(&audience, "audience", "", "Expected OIDC audience")
 	flags.StringVar(&subject, "subject", "", "Optional subject glob pattern")
 	flags.StringArrayVar(&claims, "claim", nil, "Required claim matcher key=pattern (repeatable)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -1154,6 +1268,26 @@ func (app *cliApp) newIdentityOIDCTestCommand() *cobra.Command {
 	flags.StringVar(&issuer, "iss", "", "Simulated JWT iss claim")
 	flags.StringArrayVar(&claims, "claim", nil, "Additional simulated claim key=value (repeatable)")
 	flags.StringVar(&rawJWT, "jwt", "", "Raw JWT whose claims should be decoded and simulated")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --jwt, OIDC simulation evaluates synthetic claims as a metadata-only read.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("jwt", false)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskLow,
+				Effects:              []SecurityEffect{EffectMetadataRead},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -1208,6 +1342,14 @@ func (app *cliApp) newIdentitySnippetCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&format, "format", "", "Snippet format (github-actions, github-actions-cli, github-actions-curl, universal-cli)")
 	flags.StringVar(&publicURL, "public-url", "", "Override public Boveda URL in the generated snippet")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
 	return cmd
 }
 

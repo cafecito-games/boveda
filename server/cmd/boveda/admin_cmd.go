@@ -33,7 +33,7 @@ func (app *cliApp) newAdminCommand() *cobra.Command {
 }
 
 func (app *cliApp) newAdminStatusCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show vault health, active KEK ID, storage backend status, and object counts",
 		Args:  cobra.NoArgs,
@@ -81,6 +81,16 @@ func (app *cliApp) newAdminStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 type adminRekeyResult struct {
@@ -186,6 +196,40 @@ func (app *cliApp) newAdminRekeyCommand() *cobra.Command {
 	flags.StringVar(&kekID, "kek-id", "", "Identifier for the new KEK (e.g. kek-v2)")
 	flags.StringVar(&newKEKIDAlt, "new-kek-id", "", "Alias for --kek-id")
 	flags.BoolVar(&rewrapAll, "rewrap-all", false, "Rotate all DEKs and re-encrypt every stored vault object")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectDestructive, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot combine --new-kek with --new-kek-file",
+				AllOf:  []SecurityFlagPredicate{flagPresent("new-kek", true), flagPresent("new-kek-file", true)},
+			},
+			{
+				Reason: "cannot combine --new-kek with --generate",
+				AllOf:  []SecurityFlagPredicate{flagPresent("new-kek", true), flagBool("generate", true)},
+			},
+			{
+				Reason: "cannot combine --new-kek-file with --generate",
+				AllOf:  []SecurityFlagPredicate{flagPresent("new-kek-file", true), flagBool("generate", true)},
+			},
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --generate, rekey rotates the KEK without printing generated key material to stdout.",
+				AllOf:                []SecurityFlagPredicate{flagBool("generate", false)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskHigh,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectDestructive, EffectRemoteWrite},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -261,6 +305,14 @@ func (app *cliApp) newAdminBackupCommand() *cobra.Command {
 	flags.StringVar(&outFile, "out-file", "", "Output path for encrypted backup bundle")
 	flags.StringVar(&modeFlag, "mode", "0600", "Octal file permissions for backup file")
 	flags.BoolVar(&allowTracked, "allow-tracked", false, "Allow writing to a git-tracked path (unsafe; off by default)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: true,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+	})
 	return cmd
 }
 
@@ -309,5 +361,13 @@ func (app *cliApp) newAdminRestoreCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&fromFile, "from-file", "", "Path to encrypted backup bundle")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectDestructive, EffectRemoteWrite},
+	})
 	return cmd
 }

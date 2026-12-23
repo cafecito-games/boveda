@@ -41,5 +41,13 @@ func (app *cliApp) newTUICommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&publicURLFlag, "public-url", "", "Public workload URL used for generated OIDC snippets")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     true,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectCredentialAccess, EffectDestructive, EffectRemoteWrite},
+	})
 	return cmd
 }
