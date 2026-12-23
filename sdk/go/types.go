@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -52,6 +53,102 @@ const (
 	ActionAdmin  = "admin"
 	ActionAll    = "*"
 )
+
+// Agent access ceiling constants for restricted agent identities.
+const (
+	AgentAccessMetadata  = "metadata"
+	AgentAccessRead      = "read"
+	AgentAccessWrite     = "write"
+	AgentAccessReadWrite = "read_write"
+)
+
+// ValidAgentAccess reports whether value is a recognized agent_access ceiling.
+func ValidAgentAccess(value string) bool {
+	switch value {
+	case AgentAccessMetadata, AgentAccessRead, AgentAccessWrite, AgentAccessReadWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// Vault operation constants used for policy simulation and agent access enforcement.
+const (
+	OperationFolderList           = "folder.list"
+	OperationFolderCreate         = "folder.create"
+	OperationFolderDelete         = "folder.delete"
+	OperationSecretList           = "secret.list"
+	OperationSecretListValues     = "secret.list_values"
+	OperationSecretRead           = "secret.read"
+	OperationSecretPut            = "secret.put"
+	OperationSecretDelete         = "secret.delete"
+	OperationSecretVersions       = "secret.versions"
+	OperationSecretVersionsValues = "secret.versions_values"
+	OperationSecretRollback       = "secret.rollback"
+	OperationAdmin                = "admin"
+)
+
+// ValidOperation reports whether value is a recognized canonical vault operation.
+func ValidOperation(value string) bool {
+	switch value {
+	case OperationFolderList,
+		OperationFolderCreate,
+		OperationFolderDelete,
+		OperationSecretList,
+		OperationSecretListValues,
+		OperationSecretRead,
+		OperationSecretPut,
+		OperationSecretDelete,
+		OperationSecretVersions,
+		OperationSecretVersionsValues,
+		OperationSecretRollback,
+		OperationAdmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Server capability constants advertised in /v1/healthz, /v1/readyz, and /v1/admin/status.
+const (
+	CapabilityAgentAccess = "agent_access"
+)
+
+// ErrUnsupportedCapability is returned when the target Boveda server does not
+// advertise a required capability during positive capability negotiation.
+var ErrUnsupportedCapability = errors.New("boveda client: server does not advertise required capability")
+
+// UnsupportedCapabilityError reports that a server did not advertise a required
+// capability or silently ignored a negotiated restriction.
+type UnsupportedCapabilityError struct {
+	Capability    string
+	ServerVersion string
+	Detail        string
+}
+
+// Error formats the capability negotiation failure for display.
+func (e *UnsupportedCapabilityError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.Detail != "" {
+		return fmt.Sprintf("boveda client: server capability %q check failed: %s", e.Capability, e.Detail)
+	}
+	if e.ServerVersion != "" {
+		return fmt.Sprintf("boveda client: server (version %s) does not advertise required capability %q; upgrade the server before using this feature", e.ServerVersion, e.Capability)
+	}
+	return fmt.Sprintf("boveda client: server does not advertise required capability %q; upgrade the server before using this feature", e.Capability)
+}
+
+// Unwrap returns ErrUnsupportedCapability so errors.Is matches sentinel checks.
+func (e *UnsupportedCapabilityError) Unwrap() error {
+	return ErrUnsupportedCapability
+}
+
+// IsUnsupportedCapability reports whether err wraps ErrUnsupportedCapability.
+func IsUnsupportedCapability(err error) bool {
+	return errors.Is(err, ErrUnsupportedCapability)
+}
 
 // APIError represents a non-2xx HTTP error response returned by the Boveda API.
 type APIError struct {
@@ -137,9 +234,15 @@ type errorResponse struct {
 
 // HealthResponse is returned by /v1/healthz and /v1/readyz.
 type HealthResponse struct {
-	Status   string `json:"status"`
-	Listener string `json:"listener"`
-	Version  string `json:"version,omitempty"`
+	Status       string   `json:"status"`
+	Listener     string   `json:"listener"`
+	Version      string   `json:"version,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// HasCapability reports whether the server advertised capability in this health response.
+func (r HealthResponse) HasCapability(capability string) bool {
+	return slices.Contains(r.Capabilities, capability)
 }
 
 // LoginUniversalRequest exchanges Universal Auth credentials for a short-lived token.
@@ -171,6 +274,7 @@ type WhoAmIResponse struct {
 	AuthType     string       `json:"auth_type"`
 	AuthMethod   string       `json:"auth_method"`
 	IsAdmin      bool         `json:"is_admin"`
+	AgentAccess  string       `json:"agent_access,omitempty"`
 	NetworkScope string       `json:"network_scope"`
 	Listener     string       `json:"listener"`
 	ExpiresAt    *time.Time   `json:"expires_at,omitempty"`
@@ -390,6 +494,7 @@ type Identity struct {
 	Description     string                 `json:"description,omitempty" yaml:"description,omitempty"`
 	AuthType        string                 `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool                   `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	AgentAccess     string                 `json:"agent_access,omitempty" yaml:"agent_access,omitempty"`
 	Disabled        bool                   `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	NetworkScope    string                 `json:"network_scope" yaml:"network_scope"`
 	AllowedCIDRs    []string               `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
@@ -410,6 +515,7 @@ type CreateIdentityRequest struct {
 	Description     string       `json:"description,omitempty" yaml:"description,omitempty"`
 	AuthType        string       `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool         `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	AgentAccess     string       `json:"agent_access,omitempty" yaml:"agent_access,omitempty"`
 	NetworkScope    string       `json:"network_scope,omitempty" yaml:"network_scope,omitempty"`
 	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
 	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty" yaml:"token_ttl_seconds,omitempty"`
@@ -423,6 +529,7 @@ type UpdateIdentityRequest struct {
 	Name            *string       `json:"name,omitempty"`
 	Description     *string       `json:"description,omitempty"`
 	IsAdmin         *bool         `json:"is_admin,omitempty"`
+	AgentAccess     *string       `json:"agent_access,omitempty"`
 	Disabled        *bool         `json:"disabled,omitempty"`
 	NetworkScope    *string       `json:"network_scope,omitempty"`
 	AllowedCIDRs    *[]string     `json:"allowed_cidrs,omitempty"`
@@ -454,10 +561,11 @@ type CreateClientSecretResponse struct {
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 }
 
-// PolicyCheckRequest evaluates whether an identity would be allowed to perform an action.
+// PolicyCheckRequest evaluates whether an identity would be allowed to perform an action or operation.
 type PolicyCheckRequest struct {
 	IdentityID  string `json:"identity_id"`
-	Action      string `json:"action"`
+	Action      string `json:"action,omitempty"`
+	Operation   string `json:"operation,omitempty"`
 	Project     string `json:"project"`
 	Environment string `json:"environment"`
 	Path        string `json:"path"`
@@ -469,6 +577,8 @@ type PolicyCheckRequest struct {
 type PolicyCheckResponse struct {
 	Allowed      bool        `json:"allowed"`
 	Reason       string      `json:"reason"`
+	Operation    string      `json:"operation,omitempty"`
+	AgentAccess  string      `json:"agent_access,omitempty"`
 	MatchedRule  *PolicyRule `json:"matched_rule,omitempty"`
 	DeniedByRule *PolicyRule `json:"denied_by_rule,omitempty"`
 }
@@ -534,6 +644,7 @@ type ListAuditResponse struct {
 // VaultStatusResponse reports server health, encryption keyring info, storage status, and counts.
 type VaultStatusResponse struct {
 	Version          string     `json:"version"`
+	Capabilities     []string   `json:"capabilities,omitempty"`
 	StorageDriver    string     `json:"storage_driver"`
 	StorageBucket    string     `json:"storage_bucket,omitempty"`
 	StoragePrefix    string     `json:"storage_prefix,omitempty"`
@@ -546,6 +657,11 @@ type VaultStatusResponse struct {
 	AuditBuffered    int        `json:"audit_buffered"`
 	LastAuditFlushAt *time.Time `json:"last_audit_flush_at,omitempty"`
 	UptimeSeconds    int64      `json:"uptime_seconds"`
+}
+
+// HasCapability reports whether the server advertised capability in its admin status response.
+func (r VaultStatusResponse) HasCapability(capability string) bool {
+	return slices.Contains(r.Capabilities, capability)
 }
 
 // RekeyRequest rotates the vault Master Key (KEK) and optionally re-wraps project DEKs.
