@@ -124,11 +124,11 @@ Consumers MUST follow this resolution order and fail closed on any error:
 2. **Decode strictly**: Reject unknown predicate fields, unknown risk values, unknown effects (including `unknown`), or predicates referencing flags absent from the command's local flags and `global_flags`.
 3. **Canonicalize command path**: Resolve aliases via `command_aliases` (for example `whoami -> auth whoami`, `auth profile rm -> auth profile remove`, `auth profile delete -> auth profile remove`) before lookup so alternate spellings can never lower risk.
 4. **Check internal Cobra helpers**: Commands in `internal_cobra_helpers` have no Boveda application effects (`risk: "low"`, `effects: []`).
-5. **Reject unclassified commands**: Any executable command missing a valid `security` block or marked `unknown: true` MUST be denied. Never infer safe behavior from help text.
-6. **Evaluate `conflicts` first**: Each conflict specifies `all_of` predicates over registered local or inherited persistent flags. If every predicate in a conflict matches, deny execution immediately before checking `overrides`.
-7. **Evaluate `overrides` in order**: Predicates support only:
+5. **Reject unclassified commands and unrecognized flags**: Any executable command missing a valid `security` block or marked `unknown: true` MUST be denied, and any caller-supplied flag absent from the command's local flags and `global_flags` MUST fail closed. Never infer safe behavior from help text.
+6. **Evaluate `conflicts` first**: Each conflict specifies `all_of` predicates over registered local or inherited persistent flags. Conflict predicates may use `bool`, `present`, or `changed` (`{ "flag": "<name>", "changed": true|false }`, matching whether the flag was explicitly supplied on the command line even when its value is empty or whitespace, such as `secret set --stdin --value=""`). If every predicate in a conflict matches, deny execution immediately before checking `overrides`.
+7. **Evaluate `overrides` in order**: Override predicates support only:
    - `{ "flag": "<name>", "bool": true|false }`: Matches the effective parsed boolean value of a `bool` flag (defaults to `false` when unset).
-   - `{ "flag": "<name>", "present": true|false }`: Matches whether a flag was effectively supplied (for `string` flags, requires a non-empty trimmed value so `--out-file ""` never downgrades console exposure).
+   - `{ "flag": "<name>", "present": true|false }`: Matches whether a flag has a non-empty effective value (for `string` flags, requires a non-empty trimmed value so `--out-file ""` never downgrades console exposure).
    The first override whose `all_of` predicates all match supplies the effective classification.
 8. **Fallback to base**: If no override matches, use the command's base `security` classification (which always describes worst-case behavior).
 
@@ -136,10 +136,10 @@ Consumers MUST follow this resolution order and fail closed on any error:
 
 - **Backward compatibility within `security_schema_version: 1`**:
   - Pre-existing `boveda describe --json` keys remain unchanged so older clients continue to decode them.
-  - New commands, new flags, and new optional metadata fields may be added while keeping `security_schema_version: 1`, provided existing field semantics, risk definitions, effect names, and predicate kinds (`bool` and `present`) do not change incompatibly.
+  - New commands, new flags, and new optional metadata fields may be added while keeping `security_schema_version: 1`, provided existing field semantics, risk definitions, effect names, and predicate kinds (`bool`, `present`, and conflict-only `changed`) do not change incompatibly.
   - Safe consumers encountering an unrecognized command, flag, effect, or predicate MUST fail closed and deny execution rather than guessing.
 - **When `security_schema_version` must be incremented**:
-  - Introducing a new predicate operator beyond `bool` and `present`.
+  - Introducing a new predicate operator beyond `bool`, `present`, and conflict-only `changed`.
   - Changing override matching semantics (such as changing from ordered first-match `all_of` or relaxing conflict-before-override evaluation).
   - Renaming or removing existing `security` fields, risk levels, or effect identifiers.
 - Consumers pinning `security_schema_version == 1` MUST deny execution when `security_schema_version` is missing or greater than `1` until updated to support the new version.

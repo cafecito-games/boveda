@@ -643,11 +643,11 @@
                     "all_of": [
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -656,11 +656,11 @@
                     "all_of": [
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "client-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -669,11 +669,11 @@
                     "all_of": [
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "client-secret",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -682,11 +682,11 @@
                     "all_of": [
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "identity-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -695,11 +695,11 @@
                     "all_of": [
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "audience",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -708,11 +708,11 @@
                     "all_of": [
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "client-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -721,11 +721,11 @@
                     "all_of": [
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "client-secret",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -734,11 +734,11 @@
                     "all_of": [
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "identity-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -747,11 +747,11 @@
                     "all_of": [
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "audience",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -760,11 +760,11 @@
                     "all_of": [
                       {
                         "flag": "client-id",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "identity-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -773,11 +773,11 @@
                     "all_of": [
                       {
                         "flag": "client-id",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "audience",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -786,11 +786,11 @@
                     "all_of": [
                       {
                         "flag": "client-secret",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "identity-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -799,11 +799,11 @@
                     "all_of": [
                       {
                         "flag": "client-secret",
-                        "present": true
+                        "changed": true
                       },
                       {
                         "flag": "audience",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -816,7 +816,7 @@
                       },
                       {
                         "flag": "token",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -829,7 +829,7 @@
                       },
                       {
                         "flag": "token-file",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -842,7 +842,7 @@
                       },
                       {
                         "flag": "identity-id",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   },
@@ -855,7 +855,7 @@
                       },
                       {
                         "flag": "audience",
-                        "present": true
+                        "changed": true
                       }
                     ]
                   }
@@ -1720,9 +1720,29 @@
                 "emits_credentials": false,
                 "requires_admin": true,
                 "supports_secure_output": false,
-                "risk": "low",
+                "risk": "medium",
                 "effects": [
+                  "credential_access",
                   "metadata_read"
+                ],
+                "overrides": [
+                  {
+                    "description": "Without --jwt, OIDC simulation evaluates synthetic claims as a metadata-only read.",
+                    "all_of": [
+                      {
+                        "flag": "jwt",
+                        "present": false
+                      }
+                    ],
+                    "mutates_state": false,
+                    "emits_credentials": false,
+                    "requires_admin": true,
+                    "supports_secure_output": false,
+                    "risk": "low",
+                    "effects": [
+                      "metadata_read"
+                    ]
+                  }
                 ]
               }
             }
@@ -2836,7 +2856,7 @@
                   },
                   {
                     "flag": "value",
-                    "present": true
+                    "changed": true
                   }
                 ]
               },
@@ -2849,7 +2869,7 @@
                   },
                   {
                     "flag": "value",
-                    "present": true
+                    "changed": true
                   }
                 ]
               }

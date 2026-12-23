@@ -1273,8 +1273,20 @@ func (app *cliApp) newIdentityOIDCTestCommand() *cobra.Command {
 		EmitsCredentials:     false,
 		RequiresAdmin:        true,
 		SupportsSecureOutput: false,
-		Risk:                 SecurityRiskLow,
-		Effects:              []SecurityEffect{EffectMetadataRead},
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "Without --jwt, OIDC simulation evaluates synthetic claims as a metadata-only read.",
+				AllOf:                []SecurityFlagPredicate{flagPresent("jwt", false)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        true,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskLow,
+				Effects:              []SecurityEffect{EffectMetadataRead},
+			},
+		},
 	})
 	return cmd
 }

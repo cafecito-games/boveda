@@ -772,71 +772,71 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 		Conflicts: []SecurityModeConflict{
 			{
 				Reason: "conflicting authentication flags: --token cannot be combined with --token-file",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("token-file", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token", true), flagChanged("token-file", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token cannot be combined with --client-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("client-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token", true), flagChanged("client-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token cannot be combined with --client-secret",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("client-secret", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token", true), flagChanged("client-secret", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token cannot be combined with --identity-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("identity-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token", true), flagChanged("identity-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token cannot be combined with --audience",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("audience", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token", true), flagChanged("audience", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token-file cannot be combined with --client-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("client-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token-file", true), flagChanged("client-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token-file cannot be combined with --client-secret",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("client-secret", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token-file", true), flagChanged("client-secret", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token-file cannot be combined with --identity-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("identity-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token-file", true), flagChanged("identity-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --token-file cannot be combined with --audience",
-				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("audience", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("token-file", true), flagChanged("audience", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --client-id cannot be combined with --identity-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("client-id", true), flagPresent("identity-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("client-id", true), flagChanged("identity-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --client-id cannot be combined with --audience",
-				AllOf:  []SecurityFlagPredicate{flagPresent("client-id", true), flagPresent("audience", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("client-id", true), flagChanged("audience", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --client-secret cannot be combined with --identity-id",
-				AllOf:  []SecurityFlagPredicate{flagPresent("client-secret", true), flagPresent("identity-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("client-secret", true), flagChanged("identity-id", true)},
 			},
 			{
 				Reason: "conflicting authentication flags: --client-secret cannot be combined with --audience",
-				AllOf:  []SecurityFlagPredicate{flagPresent("client-secret", true), flagPresent("audience", true)},
+				AllOf:  []SecurityFlagPredicate{flagChanged("client-secret", true), flagChanged("audience", true)},
 			},
 			{
 				Reason: "--session-only cannot be combined with --token",
-				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("token", true)},
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagChanged("token", true)},
 			},
 			{
 				Reason: "--session-only cannot be combined with --token-file",
-				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("token-file", true)},
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagChanged("token-file", true)},
 			},
 			{
 				Reason: "--session-only cannot be combined with --identity-id",
-				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("identity-id", true)},
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagChanged("identity-id", true)},
 			},
 			{
 				Reason: "--session-only cannot be combined with --audience",
-				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("audience", true)},
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagChanged("audience", true)},
 			},
 		},
 	})

@@ -69,12 +69,16 @@ var internalCobraHelpers = map[string]struct{}{
 	"help":                  {},
 }
 
-// SecurityFlagPredicate matches an effective parsed flag by boolean value or presence.
-// Exactly one of Bool or Present must be set.
+// SecurityFlagPredicate matches an effective parsed flag by boolean value,
+// non-empty value presence, or explicit CLI supply (changed).
+// Exactly one of Bool, Present, or Changed must be set.
+// Overrides may use only Bool or Present; Conflicts may also use Changed when
+// the command rejects an explicitly supplied flag even if its value is empty.
 type SecurityFlagPredicate struct {
 	Flag    string `json:"flag"`
 	Bool    *bool  `json:"bool,omitempty"`
 	Present *bool  `json:"present,omitempty"`
+	Changed *bool  `json:"changed,omitempty"`
 }
 
 // SecurityModeConflict describes a contradictory flag combination that must be
@@ -166,6 +170,13 @@ func flagPresent(flagName string, present bool) SecurityFlagPredicate {
 	return SecurityFlagPredicate{
 		Flag:    flagName,
 		Present: new(present),
+	}
+}
+
+func flagChanged(flagName string, changed bool) SecurityFlagPredicate {
+	return SecurityFlagPredicate{
+		Flag:    flagName,
+		Changed: new(changed),
 	}
 }
 
@@ -439,6 +450,19 @@ func (registry *CommandSecurityRegistry) ResolveWithFlags(commandPath string, fl
 	if !ok {
 		return UnknownCommandSecurity(normalizedPath), fmt.Errorf("command %q has no registered security metadata", normalizedPath)
 	}
+	if flags != nil {
+		if targetCmd := registry.commandByKey[canonicalPath]; targetCmd != nil {
+			var unknownFlag string
+			flags.Visit(func(flag *pflag.Flag) {
+				if unknownFlag == "" && lookupCommandFlag(targetCmd, flag.Name) == nil {
+					unknownFlag = flag.Name
+				}
+			})
+			if unknownFlag != "" {
+				return UnknownCommandSecurity(normalizedPath), fmt.Errorf("command %q received unrecognized flag %q", canonicalPath, unknownFlag)
+			}
+		}
+	}
 	return ResolveMetadataWithFlags(normalizedPath, canonicalPath, metadata, flags)
 }
 
@@ -570,7 +594,7 @@ func ValidateCommandSecurityMetadata(
 			return fmt.Errorf("conflict[%d]: all_of must require at least two predicates", index)
 		}
 		for predIndex, predicate := range conflict.AllOf {
-			if err := validateFlagPredicate(predicate, flagTypeLookup); err != nil {
+			if err := validateFlagPredicate(predicate, flagTypeLookup, true); err != nil {
 				return fmt.Errorf("conflict[%d].all_of[%d]: %w", index, predIndex, err)
 			}
 		}
@@ -581,7 +605,7 @@ func ValidateCommandSecurityMetadata(
 			return fmt.Errorf("override[%d]: all_of must not be empty", index)
 		}
 		for predIndex, predicate := range override.AllOf {
-			if err := validateFlagPredicate(predicate, flagTypeLookup); err != nil {
+			if err := validateFlagPredicate(predicate, flagTypeLookup, false); err != nil {
 				return fmt.Errorf("override[%d].all_of[%d]: %w", index, predIndex, err)
 			}
 		}
@@ -743,6 +767,28 @@ func ResolveDescribeSchemaCommand(
 		localFlags[flag.Name] = flag
 	}
 
+	// Fail closed on any caller-supplied flag absent from the schema's local and global flags.
+	if len(flagValues) > 0 {
+		suppliedNames := make([]string, 0, len(flagValues))
+		for flagName := range flagValues {
+			suppliedNames = append(suppliedNames, flagName)
+		}
+		slices.Sort(suppliedNames)
+		for _, flagName := range suppliedNames {
+			if _, isLocal := localFlags[flagName]; isLocal {
+				continue
+			}
+			if _, isGlobal := globalFlags[flagName]; isGlobal {
+				continue
+			}
+			return UnknownCommandSecurity(normalizedPath), fmt.Errorf(
+				"command %q received unrecognized flag %q not declared in describe schema",
+				canonicalPath,
+				flagName,
+			)
+		}
+	}
+
 	resolved, err := resolveCommandMetadataWithLookup(
 		normalizedPath,
 		canonicalPath,
@@ -800,7 +846,7 @@ func resolveCommandMetadataWithLookup(
 
 	// Reject conflicting modes before override resolution.
 	for _, conflict := range normalized.Conflicts {
-		matched, err := predicatesMatchAll(conflict.AllOf, lookup)
+		matched, err := predicatesMatchAll(conflict.AllOf, lookup, true)
 		if err != nil {
 			return UnknownCommandSecurity(commandPath), err
 		}
@@ -810,7 +856,7 @@ func resolveCommandMetadataWithLookup(
 	}
 
 	for index, override := range normalized.Overrides {
-		matched, err := predicatesMatchAll(override.AllOf, lookup)
+		matched, err := predicatesMatchAll(override.AllOf, lookup, false)
 		if err != nil {
 			return UnknownCommandSecurity(commandPath), err
 		}
@@ -845,9 +891,10 @@ func resolveCommandMetadataWithLookup(
 func predicatesMatchAll(
 	predicates []SecurityFlagPredicate,
 	lookup func(flagName string) (flagSpec, FlagInputValue, bool),
+	allowChanged bool,
 ) (bool, error) {
 	for _, predicate := range predicates {
-		matched, err := evaluateFlagPredicate(predicate, lookup)
+		matched, err := evaluateFlagPredicate(predicate, lookup, allowChanged)
 		if err != nil {
 			return false, err
 		}
@@ -861,6 +908,7 @@ func predicatesMatchAll(
 func evaluateFlagPredicate(
 	predicate SecurityFlagPredicate,
 	lookup func(flagName string) (flagSpec, FlagInputValue, bool),
+	allowChanged bool,
 ) (bool, error) {
 	spec, input, exists := lookup(predicate.Flag)
 	if !exists {
@@ -871,7 +919,7 @@ func evaluateFlagPredicate(
 			return spec.flagType, true
 		}
 		return "", false
-	}); err != nil {
+	}, allowChanged); err != nil {
 		return false, err
 	}
 
@@ -885,6 +933,10 @@ func evaluateFlagPredicate(
 			return false, fmt.Errorf("invalid boolean value %q for flag %q: %w", input.Value, predicate.Flag, err)
 		}
 		return parsed == *predicate.Bool, nil
+	}
+
+	if predicate.Changed != nil {
+		return input.Changed == *predicate.Changed, nil
 	}
 
 	present := isFlagInputPresent(spec.flagType, input)
@@ -909,6 +961,7 @@ func isFlagInputPresent(flagType string, input FlagInputValue) bool {
 func validateFlagPredicate(
 	predicate SecurityFlagPredicate,
 	flagTypeLookup func(flagName string) (flagType string, exists bool),
+	allowChanged bool,
 ) error {
 	if strings.TrimSpace(predicate.Flag) == "" {
 		return errors.New("predicate flag name must not be empty")
@@ -916,8 +969,21 @@ func validateFlagPredicate(
 	if predicate.Flag != strings.TrimSpace(predicate.Flag) {
 		return fmt.Errorf("predicate flag name %q contains leading or trailing whitespace", predicate.Flag)
 	}
-	if (predicate.Bool == nil) == (predicate.Present == nil) {
-		return fmt.Errorf("predicate for flag %q must set exactly one of bool or present", predicate.Flag)
+	setCount := 0
+	if predicate.Bool != nil {
+		setCount++
+	}
+	if predicate.Present != nil {
+		setCount++
+	}
+	if predicate.Changed != nil {
+		if !allowChanged {
+			return fmt.Errorf("changed predicate for flag %q is only valid in conflicts", predicate.Flag)
+		}
+		setCount++
+	}
+	if setCount != 1 {
+		return fmt.Errorf("predicate for flag %q must set exactly one of bool, present, or changed", predicate.Flag)
 	}
 	if flagTypeLookup != nil {
 		flagType, exists := flagTypeLookup(predicate.Flag)
@@ -1076,6 +1142,10 @@ func clonePredicates(predicates []SecurityFlagPredicate) []SecurityFlagPredicate
 		if predicate.Present != nil {
 			value := *predicate.Present
 			copied.Present = &value
+		}
+		if predicate.Changed != nil {
+			value := *predicate.Changed
+			copied.Changed = &value
 		}
 		result[index] = copied
 	}

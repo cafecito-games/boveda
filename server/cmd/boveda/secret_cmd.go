@@ -494,11 +494,11 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 			},
 			{
 				Reason: "cannot combine --from-file with --value",
-				AllOf:  []SecurityFlagPredicate{flagPresent("from-file", true), flagPresent("value", true)},
+				AllOf:  []SecurityFlagPredicate{flagPresent("from-file", true), flagChanged("value", true)},
 			},
 			{
 				Reason: "cannot combine --stdin with --value",
-				AllOf:  []SecurityFlagPredicate{flagBool("stdin", true), flagPresent("value", true)},
+				AllOf:  []SecurityFlagPredicate{flagBool("stdin", true), flagChanged("value", true)},
 			},
 		},
 	})

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -672,11 +673,65 @@ func TestSecurityMetadataResolverModes(t *testing.T) {
 			wantSecureOutput:  false,
 			wantEffects:       []SecurityEffect{EffectMetadataRead},
 		},
-		// secret set conflict
+		// secret set conflicts (including empty and whitespace-only --value)
 		{
 			name:            "secret set conflicting stdin and from-file rejected",
 			args:            []string{"secret", "set", "KEY", "--stdin", "--from-file", "/tmp/val"},
 			wantErrContains: "cannot combine --from-file with --stdin",
+		},
+		{
+			name:            "secret set conflicting stdin and empty value rejected",
+			args:            []string{"secret", "set", "KEY", "--stdin", "--value="},
+			wantErrContains: "cannot combine --stdin with --value",
+		},
+		{
+			name:            "secret set conflicting stdin and whitespace value rejected",
+			args:            []string{"secret", "set", "KEY", "--stdin", "--value", "   "},
+			wantErrContains: "cannot combine --stdin with --value",
+		},
+		{
+			name:            "secret set conflicting from-file and empty value rejected",
+			args:            []string{"secret", "set", "KEY", "--from-file", "/tmp/val", "--value="},
+			wantErrContains: "cannot combine --from-file with --value",
+		},
+		{
+			name:            "auth profile set conflicting empty token and client-id rejected",
+			args:            []string{"auth", "profile", "set", "dev", "--token=", "--client-id", "cid"},
+			wantErrContains: "conflicting authentication flags: --token cannot be combined with --client-id",
+		},
+		// identity oidc test: synthetic claims vs raw --jwt token handling
+		{
+			name:              "identity oidc test synthetic claims metadata only",
+			args:              []string{"identity", "oidc", "test", "ci-bot", "--repo", "org/repo"},
+			wantCanonicalPath: "identity oidc test",
+			wantRisk:          SecurityRiskLow,
+			wantMutates:       false,
+			wantEmits:         false,
+			wantAdmin:         true,
+			wantSecureOutput:  false,
+			wantEffects:       []SecurityEffect{EffectMetadataRead},
+		},
+		{
+			name:              "identity oidc test with raw jwt includes credential access",
+			args:              []string{"identity", "oidc", "test", "ci-bot", "--jwt", "eyJhbGciOiJSUzI1NiJ9.payload.sig"},
+			wantCanonicalPath: "identity oidc test",
+			wantRisk:          SecurityRiskMedium,
+			wantMutates:       false,
+			wantEmits:         false,
+			wantAdmin:         true,
+			wantSecureOutput:  false,
+			wantEffects:       []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+		},
+		{
+			name:              "identity oidc test with blank jwt stays metadata only",
+			args:              []string{"identity", "oidc", "test", "ci-bot", "--jwt", "   "},
+			wantCanonicalPath: "identity oidc test",
+			wantRisk:          SecurityRiskLow,
+			wantMutates:       false,
+			wantEmits:         false,
+			wantAdmin:         true,
+			wantSecureOutput:  false,
+			wantEffects:       []SecurityEffect{EffectMetadataRead},
 		},
 	}
 
@@ -900,5 +955,57 @@ func TestSecurityMetadataFailClosedSyntheticAndInvalidCases(t *testing.T) {
 		assert.Contains(t, err.Error(), "--qr and --json cannot be combined")
 		assert.True(t, resolvedConflict.Unknown)
 		assert.Equal(t, SecurityRiskHigh, resolvedConflict.Risk)
+
+		// Offline consumer rejects empty inline --value conflict on secret set.
+		resolvedEmptyValueConflict, err := ResolveDescribeSchemaCommand(schema, "secret set", map[string]FlagInputValue{
+			"stdin": {Changed: true, Value: "true"},
+			"value": {Changed: true, Value: ""},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot combine --stdin with --value")
+		assert.True(t, resolvedEmptyValueConflict.Unknown)
+		assert.Equal(t, SecurityRiskHigh, resolvedEmptyValueConflict.Risk)
+
+		// Offline consumer fails closed when a caller supplies any flag absent from the schema.
+		resolvedUnknownFlag, err := ResolveDescribeSchemaCommand(schema, "secret list", map[string]FlagInputValue{
+			"include-values": {Changed: true, Value: "true"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unrecognized flag "include-values"`)
+		assert.True(t, resolvedUnknownFlag.Unknown)
+		assert.Equal(t, SecurityRiskHigh, resolvedUnknownFlag.Risk)
+
+		// Registry ResolveWithFlags also fails closed on an unrecognized changed flag.
+		foreignFlags := pflag.NewFlagSet("foreign", pflag.ContinueOnError)
+		foreignFlags.Bool("reveal", false, "reveal")
+		foreignFlags.Bool("include-values", false, "foreign flag")
+		require.NoError(t, foreignFlags.Set("include-values", "true"))
+		resolvedForeign, err := app.securityRegistry.ResolveWithFlags("secret list", foreignFlags)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unrecognized flag "include-values"`)
+		assert.True(t, resolvedForeign.Unknown)
+		assert.Equal(t, SecurityRiskHigh, resolvedForeign.Risk)
+
+		// Offline consumer rejects changed predicate inside overrides.
+		changedInOverride := CommandSecurityMetadata{
+			EmitsCredentials: true,
+			Risk:             SecurityRiskHigh,
+			Effects:          []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
+			Overrides: []SecurityOverride{
+				{
+					AllOf:   []SecurityFlagPredicate{flagChanged("reveal", false)},
+					Risk:    SecurityRiskLow,
+					Effects: []SecurityEffect{EffectMetadataRead},
+				},
+			},
+		}
+		err = ValidateCommandSecurityMetadata("secret list", changedInOverride, func(flagName string) (string, bool) {
+			if flagName == "reveal" {
+				return "bool", true
+			}
+			return "", false
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "changed predicate")
 	})
 }
