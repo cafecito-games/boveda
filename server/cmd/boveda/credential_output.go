@@ -287,7 +287,9 @@ func (app *cliApp) buildCredentialIssuanceClients(
 	connection.baseURL = resolvedServerURL
 
 	baseOptions := make([]client.Option, 0, 4)
-	if app.httpClient != nil {
+	if app.agentSafeActive {
+		baseOptions = append(baseOptions, client.WithHTTPClient(app.agentSafeHTTPClient()))
+	} else if app.httpClient != nil {
 		baseOptions = append(baseOptions, client.WithHTTPClient(app.httpClient))
 	}
 

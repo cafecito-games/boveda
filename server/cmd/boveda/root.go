@@ -54,10 +54,12 @@ const (
 )
 
 type cliError struct {
-	exitCode int
-	message  string
-	err      error
-	silent   bool
+	exitCode  int
+	code      string
+	message   string
+	err       error
+	silent    bool
+	sanitized bool
 }
 
 func (e *cliError) Error() string {
@@ -131,6 +133,7 @@ type cliApp struct {
 	tokenFile  string
 	profile    string
 	jsonOutput bool
+	agentSafe  bool
 	logLevel   string
 	logFormat  string
 
@@ -138,6 +141,8 @@ type cliApp struct {
 	tokenChanged     bool
 	tokenFileChanged bool
 	profileChanged   bool
+	agentSafeActive  bool
+	agentSafeState   *agentSafeRuntimeState
 	scopeProfile     *profileSelection
 
 	logger           *slog.Logger
@@ -154,6 +159,7 @@ type cliApp struct {
 	nowFunc              func() time.Time
 	executablePathFunc   func() (string, error)
 	inspectSinkFSFunc    func(string) (broker.SinkFilesystemInfo, error)
+	agentSafeFS          *agentSafeFSConfig
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -181,9 +187,31 @@ func (app *cliApp) execute(ctx context.Context, args []string) int {
 	root.SetOut(app.stdout)
 	root.SetErr(app.stderr)
 
+	enablement, enableErr := resolveAgentSafeEnablement(root, args)
+	app.agentSafeActive = enablement.active
+	if enableErr != nil {
+		if enablement.wantJSON {
+			app.jsonOutput = true
+		}
+		sanitized := app.sanitizeAgentSafeError(enableErr)
+		app.writeError(sanitized, sanitized.exitCode)
+		return sanitized.exitCode
+	}
+
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return exitCodeOK
+	}
+
+	if app.agentSafeActive {
+		if enablement.wantJSON {
+			app.jsonOutput = true
+		}
+		sanitized := app.sanitizeAgentSafeError(err)
+		if !sanitized.silent && sanitized.Error() != "" {
+			app.writeError(sanitized, sanitized.exitCode)
+		}
+		return sanitized.exitCode
 	}
 
 	var coded *cliError
@@ -211,8 +239,12 @@ func buildCLIJSONError(err error, exitCode int) cliJSONError {
 		Error:    err.Error(),
 		ExitCode: exitCode,
 	}
+	var coded *cliError
+	if errors.As(err, &coded) && coded.code != "" {
+		payload.Code = coded.code
+	}
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
+	if payload.Code == "" && errors.As(err, &apiErr) {
 		payload.Code = apiErr.Code
 		payload.Status = apiErr.StatusCode
 		payload.RequestID = apiErr.RequestID
@@ -281,6 +313,12 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 			app.tokenFileChanged = cmd.Flags().Changed("token-file")
 			app.profileChanged = cmd.Flags().Changed("profile")
 			app.scopeProfile = nil
+			if app.agentSafeActive || app.agentSafe {
+				app.agentSafeActive = true
+				if err := app.enforceAgentSafeDispatch(cmd); err != nil {
+					return err
+				}
+			}
 			if err := app.initLogger(cmd); err != nil {
 				return err
 			}
@@ -294,6 +332,7 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 	flags.StringVar(&app.tokenFile, "token-file", "", "Path to rotating token file written by boveda agent (env: BOVEDA_TOKEN_FILE)")
 	flags.StringVar(&app.profile, "profile", "", "Named auth profile (env: BOVEDA_PROFILE)")
 	flags.BoolVar(&app.jsonOutput, "json", false, "Emit deterministic machine-readable JSON on stdout (and JSON errors on stderr)")
+	flags.BoolVar(&app.agentSafe, "agent-safe", false, "Enable fail-closed agent-safe execution mode (env: BOVEDA_AGENT_SAFE)")
 	flags.StringVar(&app.logLevel, "log-level", app.logLevel, "Structured log level on stderr (debug, info, warn, error)")
 	flags.StringVar(&app.logFormat, "log-format", app.logFormat, "Structured log format on stderr (text, json)")
 
@@ -669,7 +708,9 @@ func (app *cliApp) buildClientWithExtraOptions(
 	}
 
 	options := make([]client.Option, 0, 3+len(extraOptions))
-	if app.httpClient != nil {
+	if app.agentSafeActive {
+		options = append(options, client.WithHTTPClient(app.agentSafeHTTPClient()))
+	} else if app.httpClient != nil {
 		options = append(options, client.WithHTTPClient(app.httpClient))
 	}
 

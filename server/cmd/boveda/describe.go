@@ -137,6 +137,7 @@ func buildDescribeSchema(root *cobra.Command, registry *CommandSecurityRegistry)
 			envBovedaToken,
 			envBovedaTokenFile,
 			envBovedaProfile,
+			envBovedaAgentSafe,
 			envBovedaClientID,
 			envBovedaClientSecret,
 			envBovedaIdentityID,

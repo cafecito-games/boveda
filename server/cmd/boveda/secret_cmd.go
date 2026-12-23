@@ -401,6 +401,28 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				return usageError("specify only one of --from-file, --stdin, or --value")
 			}
 
+			var preAuthClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+				if targetErr != nil {
+					return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+				}
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation: agentSafeOpSecretPut,
+					Target:    target,
+					PlanID:    approvePlanID,
+				}); err != nil {
+					return err
+				}
+				preAuthClient, _, err = app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
+				if err != nil {
+					return err
+				}
+				if err := app.authorizeAgentSafePlanApply(cmd.Context(), preAuthClient, agentSafeOpSecretPut, target, approvePlanID); err != nil {
+					return err
+				}
+			}
+
 			var rawBytes []byte
 			switch {
 			case strings.TrimSpace(fromFile) != "":
@@ -443,9 +465,12 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				request.ExpectedVersion = &versionCopy
 			}
 
-			apiClient, _, err := app.buildClient(true)
-			if err != nil {
-				return err
+			apiClient := preAuthClient
+			if apiClient == nil {
+				apiClient, _, err = app.buildClient(true)
+				if err != nil {
+					return err
+				}
 			}
 
 			if dryRun || approvePlanID != "" {
@@ -774,12 +799,40 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 				return usageError("--to <version> must be a positive version number")
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			if app.agentSafeActive && approvePlanID != "" {
+				target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+				if targetErr != nil {
+					return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+				}
+				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
+					Operation: agentSafeOpSecretRollback,
+					Target:    target,
+					PlanID:    approvePlanID,
+				}); err != nil {
+					return err
+				}
+			}
+
+			var apiClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				apiClient, _, err = app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
+			} else {
+				apiClient, _, err = app.buildClient(true)
+			}
 			if err != nil {
 				return err
 			}
 
 			if dryRun || approvePlanID != "" {
+				if app.agentSafeActive && approvePlanID != "" {
+					target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
+					if targetErr != nil {
+						return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
+					}
+					if err := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretRollback, target, approvePlanID); err != nil {
+						return err
+					}
+				}
 				planReq := client.PlanRequest{
 					Operation: client.PlanOperationSecretRollback,
 					SecretRollback: &client.PlanSecretRollbackInput{
