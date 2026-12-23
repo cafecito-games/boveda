@@ -1,4 +1,7 @@
 {
+  "capabilities": [
+    "agent_access"
+  ],
   "listener": "workload",
   "status": "ready",
   "version": "v1.0.0-fixture"

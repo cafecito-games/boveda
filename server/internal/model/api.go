@@ -14,9 +14,10 @@ type ErrorResponse struct {
 
 // HealthResponse is returned by /v1/healthz and /v1/readyz.
 type HealthResponse struct {
-	Status   string       `json:"status"`
-	Listener ListenerKind `json:"listener"`
-	Version  string       `json:"version,omitempty"`
+	Status       string       `json:"status"`
+	Listener     ListenerKind `json:"listener"`
+	Version      string       `json:"version,omitempty"`
+	Capabilities []string     `json:"capabilities,omitempty"`
 }
 
 // LoginUniversalRequest exchanges a Universal Auth client_id and client_secret for a short-lived token.
@@ -48,6 +49,7 @@ type WhoAmIResponse struct {
 	AuthType     AuthType     `json:"auth_type"`
 	AuthMethod   string       `json:"auth_method"`
 	IsAdmin      bool         `json:"is_admin"`
+	AgentAccess  AgentAccess  `json:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
 	NetworkScope NetworkScope `json:"network_scope"`
 	Listener     ListenerKind `json:"listener"`
 	ExpiresAt    *time.Time   `json:"expires_at,omitempty"`
@@ -136,6 +138,7 @@ type CreateIdentityRequest struct {
 	Description     string       `json:"description,omitempty" yaml:"description,omitempty"`
 	AuthType        AuthType     `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool         `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	AgentAccess     AgentAccess  `json:"agent_access,omitempty" yaml:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
 	NetworkScope    NetworkScope `json:"network_scope,omitempty" yaml:"network_scope,omitempty"`
 	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
 	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty" yaml:"token_ttl_seconds,omitempty"`
@@ -149,6 +152,7 @@ type UpdateIdentityRequest struct {
 	Name            *string       `json:"name,omitempty"`
 	Description     *string       `json:"description,omitempty"`
 	IsAdmin         *bool         `json:"is_admin,omitempty"`
+	AgentAccess     *AgentAccess  `json:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
 	Disabled        *bool         `json:"disabled,omitempty"`
 	NetworkScope    *NetworkScope `json:"network_scope,omitempty"`
 	AllowedCIDRs    *[]string     `json:"allowed_cidrs,omitempty"`
@@ -180,10 +184,11 @@ type CreateClientSecretResponse struct {
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 }
 
-// PolicyCheckRequest evaluates whether an identity would be allowed to perform an action.
+// PolicyCheckRequest evaluates whether an identity would be allowed to perform an action or operation.
 type PolicyCheckRequest struct {
 	IdentityID  string       `json:"identity_id"`
-	Action      Action       `json:"action"`
+	Action      Action       `json:"action,omitempty"`
+	Operation   Operation    `json:"operation,omitempty" enum:"folder.list,folder.create,folder.delete,secret.list,secret.list_values,secret.read,secret.put,secret.delete,secret.versions,secret.versions_values,secret.rollback,admin"`
 	Project     string       `json:"project"`
 	Environment string       `json:"environment"`
 	Path        string       `json:"path"`
@@ -195,6 +200,8 @@ type PolicyCheckRequest struct {
 type PolicyCheckResponse struct {
 	Allowed      bool        `json:"allowed"`
 	Reason       string      `json:"reason"`
+	Operation    Operation   `json:"operation,omitempty" enum:"folder.list,folder.create,folder.delete,secret.list,secret.list_values,secret.read,secret.put,secret.delete,secret.versions,secret.versions_values,secret.rollback,admin"`
+	AgentAccess  AgentAccess `json:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
 	MatchedRule  *PolicyRule `json:"matched_rule,omitempty"`
 	DeniedByRule *PolicyRule `json:"denied_by_rule,omitempty"`
 }
@@ -229,6 +236,7 @@ type ListAuditResponse struct {
 // VaultStatusResponse reports server health, encryption keyring info, storage status, and counts.
 type VaultStatusResponse struct {
 	Version          string     `json:"version"`
+	Capabilities     []string   `json:"capabilities,omitempty"`
 	StorageDriver    string     `json:"storage_driver"`
 	StorageBucket    string     `json:"storage_bucket,omitempty"`
 	StoragePrefix    string     `json:"storage_prefix,omitempty"`

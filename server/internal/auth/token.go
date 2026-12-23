@@ -129,6 +129,25 @@ func (s *TokenSigner) IssueForIdentity(
 
 	ttl := resolveTTL(identity.TokenTTLSeconds, defaultTTL, fallbackTokenTTL)
 	maxTTL := resolveTTL(identity.MaxTTLSeconds, defaultMaxTTL, fallbackMaxTTL)
+	if identity.AgentAccess != "" {
+		if !model.ValidAgentAccess(identity.AgentAccess) {
+			return "", model.TokenClaims{}, fmt.Errorf("%w: identity has malformed agent_access", model.ErrUnauthorized)
+		}
+		if identity.IsAdmin || identity.AuthType == model.AuthTypeAdmin {
+			return "", model.TokenClaims{}, fmt.Errorf("%w: restricted agent identity cannot hold admin privileges", model.ErrUnauthorized)
+		}
+		maxAgentTokenTTL := time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+		maxAgentLifetime := time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+		if identity.TokenTTLSeconds > model.AgentMaxTokenTTLSeconds || identity.MaxTTLSeconds > model.AgentMaxLifetimeSeconds {
+			return "", model.TokenClaims{}, fmt.Errorf("%w: restricted agent identity exceeds TTL ceilings", model.ErrUnauthorized)
+		}
+		if ttl > maxAgentTokenTTL {
+			ttl = maxAgentTokenTTL
+		}
+		if maxTTL > maxAgentLifetime {
+			maxTTL = maxAgentLifetime
+		}
+	}
 	if ttl > maxTTL {
 		ttl = maxTTL
 	}
@@ -140,15 +159,17 @@ func (s *TokenSigner) IssueForIdentity(
 
 	now := s.currentTime().UTC()
 	claims := model.TokenClaims{
-		JTI:          jti,
-		Subject:      identity.ID,
-		IdentityName: identity.Name,
-		AuthMethod:   authMethod,
-		IsAdmin:      identity.IsAdmin,
-		IssuedAt:     now.Unix(),
-		ExpiresAt:    now.Add(ttl).Unix(),
-		MaxExpiresAt: now.Add(maxTTL).Unix(),
-		Listener:     listener,
+		JTI:             jti,
+		Subject:         identity.ID,
+		IdentityName:    identity.Name,
+		AuthMethod:      authMethod,
+		IsAdmin:         identity.IsAdmin,
+		AgentAccess:     identity.AgentAccess,
+		TokenGeneration: identity.TokenGeneration,
+		IssuedAt:        now.Unix(),
+		ExpiresAt:       now.Add(ttl).Unix(),
+		MaxExpiresAt:    now.Add(maxTTL).Unix(),
+		Listener:        listener,
 	}
 
 	token, err := s.Sign(claims)
@@ -169,6 +190,9 @@ func (s *TokenSigner) Renew(existing model.TokenClaims, identity *model.Identity
 	if existing.Subject != identity.ID {
 		return "", model.TokenClaims{}, fmt.Errorf("%w: token subject does not match identity", model.ErrUnauthorized)
 	}
+	if existing.TokenGeneration != identity.TokenGeneration || existing.AgentAccess != identity.AgentAccess {
+		return "", model.TokenClaims{}, fmt.Errorf("%w: token invalidated by identity restriction change", model.ErrUnauthorized)
+	}
 
 	now := s.currentTime().UTC()
 	nowUnix := now.Unix()
@@ -177,6 +201,18 @@ func (s *TokenSigner) Renew(existing model.TokenClaims, identity *model.Identity
 	}
 
 	ttl := resolveTTL(identity.TokenTTLSeconds, defaultTTL, fallbackTokenTTL)
+	if identity.AgentAccess != "" {
+		if !model.ValidAgentAccess(identity.AgentAccess) {
+			return "", model.TokenClaims{}, fmt.Errorf("%w: identity has malformed agent_access", model.ErrUnauthorized)
+		}
+		maxAgentTokenTTL := time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+		if identity.TokenTTLSeconds > model.AgentMaxTokenTTLSeconds || identity.MaxTTLSeconds > model.AgentMaxLifetimeSeconds {
+			return "", model.TokenClaims{}, fmt.Errorf("%w: restricted agent identity exceeds TTL ceilings", model.ErrUnauthorized)
+		}
+		if ttl > maxAgentTokenTTL {
+			ttl = maxAgentTokenTTL
+		}
+	}
 	newExpiresAt := min(now.Add(ttl).Unix(), existing.MaxExpiresAt)
 
 	jti, err := generateTokenID()
@@ -185,15 +221,17 @@ func (s *TokenSigner) Renew(existing model.TokenClaims, identity *model.Identity
 	}
 
 	renewed := model.TokenClaims{
-		JTI:          jti,
-		Subject:      identity.ID,
-		IdentityName: identity.Name,
-		AuthMethod:   existing.AuthMethod,
-		IsAdmin:      identity.IsAdmin,
-		IssuedAt:     nowUnix,
-		ExpiresAt:    newExpiresAt,
-		MaxExpiresAt: existing.MaxExpiresAt,
-		Listener:     existing.Listener,
+		JTI:             jti,
+		Subject:         identity.ID,
+		IdentityName:    identity.Name,
+		AuthMethod:      existing.AuthMethod,
+		IsAdmin:         identity.IsAdmin,
+		AgentAccess:     identity.AgentAccess,
+		TokenGeneration: identity.TokenGeneration,
+		IssuedAt:        nowUnix,
+		ExpiresAt:       newExpiresAt,
+		MaxExpiresAt:    existing.MaxExpiresAt,
+		Listener:        existing.Listener,
 	}
 
 	token, err := s.Sign(renewed)

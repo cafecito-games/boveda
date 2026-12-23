@@ -52,6 +52,9 @@ func (app *cliApp) newAdminStatusCommand() *cobra.Command {
 
 			output := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(output, "Version:       %s\n", status.Version)
+			if len(status.Capabilities) > 0 {
+				_, _ = fmt.Fprintf(output, "Capabilities:  %s\n", strings.Join(status.Capabilities, ", "))
+			}
 			_, _ = fmt.Fprintf(output, "Storage:       %s", status.StorageDriver)
 			if status.StorageBucket != "" {
 				_, _ = fmt.Fprintf(output, " (bucket=%s", status.StorageBucket)

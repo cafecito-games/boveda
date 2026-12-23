@@ -114,6 +114,13 @@ components:
     CreateIdentityRequest:
       additionalProperties: false
       properties:
+        agent_access:
+          enum:
+            - metadata
+            - read
+            - write
+            - read_write
+          type: string
         allowed_cidrs:
           items:
             type: string
@@ -208,6 +215,13 @@ components:
     Identity:
       additionalProperties: false
       properties:
+        agent_access:
+          enum:
+            - metadata
+            - read
+            - write
+            - read_write
+          type: string
         allowed_cidrs:
           items:
             type: string
@@ -385,6 +399,21 @@ components:
           type: string
         listener:
           type: string
+        operation:
+          enum:
+            - folder.list
+            - folder.create
+            - folder.delete
+            - secret.list
+            - secret.list_values
+            - secret.read
+            - secret.put
+            - secret.delete
+            - secret.versions
+            - secret.versions_values
+            - secret.rollback
+            - admin
+          type: string
         path:
           type: string
         project:
@@ -393,7 +422,6 @@ components:
           type: string
       required:
         - identity_id
-        - action
         - project
         - environment
         - path
@@ -401,12 +429,34 @@ components:
     PolicyCheckResponse:
       additionalProperties: false
       properties:
+        agent_access:
+          enum:
+            - metadata
+            - read
+            - write
+            - read_write
+          type: string
         allowed:
           type: boolean
         denied_by_rule:
           $ref: "#/components/schemas/PolicyRule"
         matched_rule:
           $ref: "#/components/schemas/PolicyRule"
+        operation:
+          enum:
+            - folder.list
+            - folder.create
+            - folder.delete
+            - secret.list
+            - secret.list_values
+            - secret.read
+            - secret.put
+            - secret.delete
+            - secret.versions
+            - secret.versions_values
+            - secret.rollback
+            - admin
+          type: string
         reason:
           type: string
       required:
@@ -516,6 +566,13 @@ components:
     UpdateIdentityRequest:
       additionalProperties: false
       properties:
+        agent_access:
+          enum:
+            - metadata
+            - read
+            - write
+            - read_write
+          type: string
         allowed_cidrs:
           items:
             type: string
@@ -559,6 +616,12 @@ components:
         audit_buffered:
           format: int64
           type: integer
+        capabilities:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         environment_count:
           format: int64
           type: integer

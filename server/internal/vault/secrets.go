@@ -350,7 +350,7 @@ func (v *Vault) ListFolders(
 	if err != nil {
 		return model.ListFoldersResponse{}, err
 	}
-	if err := v.authorizeAction(ctx, caller, model.ActionList, "folder.list", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationFolderList, "folder.list", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.ListFoldersResponse{}, err
 	}
 
@@ -372,9 +372,13 @@ func (v *Vault) ListFolders(
 
 	secretCounts := make(map[string]int)
 	for _, record := range v.secrets[projectSlug][environmentSlug] {
+		if hasExplicitDeniedFolderAncestor(caller, model.OperationSecretList, projectSlug, environmentSlug, folderPath, record.Path) {
+			continue
+		}
 		decision := policy.Evaluate(policy.Request{
 			Identity:    caller.Identity,
 			Action:      model.ActionList,
+			Operation:   model.OperationSecretList,
 			Project:     projectSlug,
 			Environment: environmentSlug,
 			Path:        model.JoinSecretPath(record.Path, record.Name),
@@ -397,9 +401,13 @@ func (v *Vault) ListFolders(
 				continue
 			}
 		}
+		if hasExplicitDeniedFolderAncestor(caller, model.OperationFolderList, projectSlug, environmentSlug, folderPath, candidate) {
+			continue
+		}
 		decision := policy.Evaluate(policy.Request{
 			Identity:    caller.Identity,
 			Action:      model.ActionList,
+			Operation:   model.OperationFolderList,
 			Project:     projectSlug,
 			Environment: environmentSlug,
 			Path:        candidate,
@@ -450,7 +458,7 @@ func (v *Vault) CreateFolder(
 	if err != nil {
 		return model.FolderInfo{}, err
 	}
-	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "folder.create", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationFolderCreate, "folder.create", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.FolderInfo{}, err
 	}
 
@@ -521,7 +529,7 @@ func (v *Vault) DeleteFolder(
 	if folderPath == "/" {
 		return fmt.Errorf("%w: root folder '/' cannot be deleted", model.ErrInvalidInput)
 	}
-	if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationFolderDelete, "folder.delete", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return err
 	}
 
@@ -560,13 +568,13 @@ func (v *Vault) DeleteFolder(
 
 	if recursive {
 		for _, childFolder := range childFolders {
-			if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, childFolder, ""); err != nil {
+			if err := v.authorizeOperation(ctx, caller, model.OperationFolderDelete, "folder.delete", projectSlug, environmentSlug, childFolder, ""); err != nil {
 				return err
 			}
 		}
 		for _, record := range affectedSecrets {
 			secretPath := model.JoinSecretPath(record.Path, record.Name)
-			if err := v.authorizeAction(ctx, caller, model.ActionDelete, "folder.delete", projectSlug, environmentSlug, secretPath, record.Name); err != nil {
+			if err := v.authorizeOperation(ctx, caller, model.OperationSecretDelete, "folder.delete", projectSlug, environmentSlug, secretPath, record.Name); err != nil {
 				return err
 			}
 		}
@@ -623,12 +631,14 @@ func (v *Vault) ListSecrets(
 		return model.ListSecretsResponse{}, err
 	}
 
+	operation := model.OperationSecretList
 	requiredAction := model.ActionList
 	auditAction := "secret.list"
 	if includeValues {
+		operation = model.OperationSecretListValues
 		requiredAction = model.ActionRead
 	}
-	if err := v.authorizeAction(ctx, caller, requiredAction, auditAction, projectSlug, environmentSlug, folderPath, ""); err != nil {
+	if err := v.authorizeOperation(ctx, caller, operation, auditAction, projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return model.ListSecretsResponse{}, err
 	}
 
@@ -666,10 +676,15 @@ func (v *Vault) ListSecrets(
 			continue
 		}
 
+		if hasExplicitDeniedFolderAncestor(caller, operation, projectSlug, environmentSlug, folderPath, record.Path) {
+			continue
+		}
+
 		secretPath := model.JoinSecretPath(record.Path, record.Name)
 		decision := policy.Evaluate(policy.Request{
 			Identity:    caller.Identity,
 			Action:      requiredAction,
+			Operation:   operation,
 			Project:     projectSlug,
 			Environment: environmentSlug,
 			Path:        secretPath,
@@ -737,7 +752,7 @@ func (v *Vault) GetSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(ctx, caller, model.ActionRead, "secret.read", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationSecretRead, "secret.read", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
 
@@ -816,7 +831,7 @@ func (v *Vault) PutSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "secret.write", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationSecretPut, "secret.write", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
 
@@ -847,6 +862,11 @@ func (v *Vault) PutSecret(
 	if !slices.Contains(environment.Folders, folderPath) {
 		if !request.CreateFolders {
 			return model.SecretItem{}, fmt.Errorf("%w: folder %q does not exist (set create_folders=true to create automatically)", model.ErrNotFound, folderPath)
+		}
+		if caller != nil && caller.Identity != nil && caller.Identity.AgentAccess != "" {
+			if err := v.authorizeOperation(ctx, caller, model.OperationFolderCreate, "folder.create", projectSlug, environmentSlug, folderPath, ""); err != nil {
+				return model.SecretItem{}, err
+			}
 		}
 		updatedProject := cloneProject(project)
 		updatedEnvironment := updatedProject.Environments[environmentSlug]
@@ -951,7 +971,7 @@ func (v *Vault) DeleteSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(ctx, caller, model.ActionDelete, "secret.delete", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationSecretDelete, "secret.delete", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return err
 	}
 
@@ -1007,11 +1027,11 @@ func (v *Vault) ListSecretVersions(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	requiredAction := model.ActionList
+	operation := model.OperationSecretVersions
 	if includeValues {
-		requiredAction = model.ActionRead
+		operation = model.OperationSecretVersionsValues
 	}
-	if err := v.authorizeAction(ctx, caller, requiredAction, "secret.versions", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeOperation(ctx, caller, operation, "secret.versions", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.ListSecretVersionsResponse{}, err
 	}
 
@@ -1084,7 +1104,7 @@ func (v *Vault) RollbackSecret(
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
-	if err := v.authorizeAction(ctx, caller, model.ActionWrite, "secret.rollback", projectSlug, environmentSlug, secretPath, name); err != nil {
+	if err := v.authorizeOperation(ctx, caller, model.OperationSecretRollback, "secret.rollback", projectSlug, environmentSlug, secretPath, name); err != nil {
 		return model.SecretItem{}, err
 	}
 
@@ -1172,6 +1192,45 @@ func isDescendantFolder(candidate, ancestor string) bool {
 		return candidate != "/" && strings.HasPrefix(candidate, "/")
 	}
 	return strings.HasPrefix(candidate, ancestor+"/")
+}
+
+// hasExplicitDeniedFolderAncestor checks whether candidatePath or any intermediate
+// ancestor folder below baseFolder is matched by an explicit deny policy rule so
+// recursive folder/secret listing never discloses entries inside denied folders.
+func hasExplicitDeniedFolderAncestor(
+	caller *Caller,
+	operation model.Operation,
+	projectSlug string,
+	environmentSlug string,
+	baseFolder string,
+	candidatePath string,
+) bool {
+	if caller == nil || caller.Identity == nil {
+		return true
+	}
+	spec, ok := model.LookupOperation(operation)
+	if !ok {
+		return true
+	}
+	for _, ancestor := range model.AncestorFolders(candidatePath) {
+		if ancestor != baseFolder && !isDescendantFolder(ancestor, baseFolder) {
+			continue
+		}
+		decision := policy.Evaluate(policy.Request{
+			Identity:    caller.Identity,
+			Action:      spec.PolicyAction,
+			Operation:   spec.Operation,
+			Project:     projectSlug,
+			Environment: environmentSlug,
+			Path:        ancestor,
+			Listener:    caller.Listener,
+			SourceIP:    caller.SourceIP,
+		})
+		if decision.DeniedByRule != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func secretItemFromVersion(record *model.SecretRecord, version model.SecretVersion, includeValue bool) model.SecretItem {

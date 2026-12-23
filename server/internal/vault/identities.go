@@ -106,9 +106,16 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		return model.Identity{}, fmt.Errorf("%w: unsupported auth_type %q (supported: universal, oidc, admin)", model.ErrInvalidInput, authType)
 	}
 
+	agentAccess := request.AgentAccess
+	if agentAccess != "" && !model.ValidAgentAccess(agentAccess) {
+		return model.Identity{}, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, agentAccess)
+	}
+
 	networkScope := request.NetworkScope
 	if networkScope == "" {
-		if authType == model.AuthTypeOIDC {
+		if agentAccess != "" {
+			networkScope = model.NetworkScopePrivateOnly
+		} else if authType == model.AuthTypeOIDC {
 			networkScope = model.NetworkScopeAny
 		} else {
 			networkScope = model.NetworkScopePrivateOnly
@@ -120,7 +127,18 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 	if err := validateAllowedCIDRs(request.AllowedCIDRs); err != nil {
 		return model.Identity{}, err
 	}
-	if err := validateTTLBounds(request.TokenTTLSeconds, request.MaxTTLSeconds); err != nil {
+
+	tokenTTLSeconds := request.TokenTTLSeconds
+	maxTTLSeconds := request.MaxTTLSeconds
+	if agentAccess != "" {
+		if maxTTLSeconds == 0 {
+			maxTTLSeconds = model.AgentMaxLifetimeSeconds
+		}
+		if tokenTTLSeconds == 0 {
+			tokenTTLSeconds = min(model.AgentMaxTokenTTLSeconds, maxTTLSeconds)
+		}
+	}
+	if err := validateTTLBounds(tokenTTLSeconds, maxTTLSeconds); err != nil {
 		return model.Identity{}, err
 	}
 	if err := policy.ValidateRules(request.Policies); err != nil {
@@ -149,15 +167,22 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		Description:     strings.TrimSpace(request.Description),
 		AuthType:        authType,
 		IsAdmin:         isAdmin,
+		AgentAccess:     agentAccess,
 		Disabled:        false,
 		NetworkScope:    networkScope,
 		AllowedCIDRs:    trimCIDRs(request.AllowedCIDRs),
-		TokenTTLSeconds: request.TokenTTLSeconds,
-		MaxTTLSeconds:   request.MaxTTLSeconds,
+		TokenTTLSeconds: tokenTTLSeconds,
+		MaxTTLSeconds:   maxTTLSeconds,
 		Policies:        policies,
 		OIDC:            oidcConfig,
 		CreatedAt:       now,
 		UpdatedAt:       now,
+	}
+
+	if identity.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(identity); err != nil {
+			return model.Identity{}, err
+		}
 	}
 
 	v.mu.Lock()
@@ -172,7 +197,11 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 	}
 
 	v.identities[identityID] = identity
-	v.recordCallerAudit(ctx, caller, "identity.create", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	detail := "identity_id=" + identityID
+	if identity.AgentAccess != "" {
+		detail += " agent_access=" + string(identity.AgentAccess)
+	}
+	v.recordCallerAudit(ctx, caller, "identity.create", "", "", "/", "", "allowed", "", detail)
 	return identity.Sanitized(), nil
 }
 
@@ -210,6 +239,22 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	if request.IsAdmin != nil {
 		updated.IsAdmin = *request.IsAdmin
 	}
+	if request.AgentAccess != nil {
+		requestedAccess := *request.AgentAccess
+		if requestedAccess == "" {
+			if existing.AgentAccess != "" {
+				return model.Identity{}, fmt.Errorf("%w: cannot remove agent_access %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess)
+			}
+		} else {
+			if !model.ValidAgentAccess(requestedAccess) {
+				return model.Identity{}, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, requestedAccess)
+			}
+			if !model.AgentAccessPermitsTransition(existing.AgentAccess, requestedAccess) {
+				return model.Identity{}, fmt.Errorf("%w: cannot broaden agent_access from %q to %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess, requestedAccess)
+			}
+			updated.AgentAccess = requestedAccess
+		}
+	}
 	if request.Disabled != nil {
 		updated.Disabled = *request.Disabled
 	}
@@ -230,6 +275,14 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	}
 	if request.MaxTTLSeconds != nil {
 		updated.MaxTTLSeconds = *request.MaxTTLSeconds
+	}
+	if existing.AgentAccess == "" && updated.AgentAccess != "" {
+		if request.MaxTTLSeconds == nil && updated.MaxTTLSeconds == 0 {
+			updated.MaxTTLSeconds = model.AgentMaxLifetimeSeconds
+		}
+		if request.TokenTTLSeconds == nil && updated.TokenTTLSeconds == 0 {
+			updated.TokenTTLSeconds = min(model.AgentMaxTokenTTLSeconds, updated.MaxTTLSeconds)
+		}
 	}
 	if err := validateTTLBounds(updated.TokenTTLSeconds, updated.MaxTTLSeconds); err != nil {
 		return model.Identity{}, err
@@ -255,13 +308,39 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 		updated.OIDC = normalizedOIDC
 	}
 
-	updated.UpdatedAt = v.currentTime().UTC()
+	// Validate the complete candidate identity before committing state or revocations.
+	if updated.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(&updated); err != nil {
+			return model.Identity{}, err
+		}
+	}
+
+	now := v.currentTime().UTC()
+	tokensRevoked := identityRestrictionsChanged(existing, &updated)
+	if tokensRevoked {
+		updated.TokenGeneration++
+		updated.RevokedBefore = &now
+	}
+
+	updated.UpdatedAt = now
 	if err := v.persistIdentityLocked(ctx, &updated); err != nil {
 		return model.Identity{}, err
 	}
 
 	v.identities[identityID] = &updated
-	v.recordCallerAudit(ctx, caller, "identity.update", "", "", "/", "", "allowed", "", "identity_id="+identityID)
+	if tokensRevoked {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.revoked", 1, observe.Attributes{
+			"scope": "identity_restriction",
+		})
+	}
+	detail := "identity_id=" + identityID
+	if updated.AgentAccess != "" {
+		detail += " agent_access=" + string(updated.AgentAccess)
+	}
+	if tokensRevoked {
+		detail += " tokens_revoked=true"
+	}
+	v.recordCallerAudit(ctx, caller, "identity.update", "", "", "/", "", "allowed", "", detail)
 	return updated.Sanitized(), nil
 }
 
@@ -452,6 +531,7 @@ func (v *Vault) RevokeIdentityTokens(ctx context.Context, caller *Caller, identi
 
 	now := v.currentTime().UTC()
 	updated := cloneIdentity(existing)
+	updated.TokenGeneration++
 	updated.RevokedBefore = &now
 	updated.UpdatedAt = now
 
@@ -493,9 +573,15 @@ func (v *Vault) CheckPolicy(ctx context.Context, caller *Caller, request model.P
 		return model.PolicyCheckResponse{}, fmt.Errorf("%w: identity %q", model.ErrNotFound, identityID)
 	}
 
+	resolvedAction, resolvedOperation, explicitOperation, err := model.ResolveSimulationOperation(identityCopy, request.Action, request.Operation)
+	if err != nil {
+		return model.PolicyCheckResponse{}, err
+	}
+
 	decision := policy.Evaluate(policy.Request{
 		Identity:    identityCopy,
-		Action:      request.Action,
+		Action:      resolvedAction,
+		Operation:   resolvedOperation,
 		Project:     request.Project,
 		Environment: request.Environment,
 		Path:        request.Path,
@@ -503,12 +589,17 @@ func (v *Vault) CheckPolicy(ctx context.Context, caller *Caller, request model.P
 		SourceIP:    request.SourceIP,
 	})
 
-	return model.PolicyCheckResponse{
+	response := model.PolicyCheckResponse{
 		Allowed:      decision.Allowed,
 		Reason:       decision.Reason,
+		AgentAccess:  identityCopy.AgentAccess,
 		MatchedRule:  decision.MatchedRule,
 		DeniedByRule: decision.DeniedByRule,
-	}, nil
+	}
+	if explicitOperation {
+		response.Operation = resolvedOperation
+	}
+	return response, nil
 }
 
 // SimulateOIDC evaluates an OIDC identity's trust rules against synthetic claims or a live JWT (admin only).
@@ -606,6 +697,117 @@ func validateTTLBounds(tokenTTLSeconds, maxTTLSeconds int) error {
 		return fmt.Errorf("%w: token_ttl_seconds (%d) cannot exceed max_ttl_seconds (%d)", model.ErrInvalidInput, tokenTTLSeconds, maxTTLSeconds)
 	}
 	return nil
+}
+
+// validateRestrictedIdentityCandidate validates every fail-closed invariant for an identity
+// with agent_access set. Used uniformly by CreateIdentity, UpdateIdentity, vault hydration,
+// backup restore, and auth token issuance/verification.
+func validateRestrictedIdentityCandidate(identity *model.Identity) error {
+	if identity == nil || identity.AgentAccess == "" {
+		return nil
+	}
+	if !model.ValidAgentAccess(identity.AgentAccess) {
+		return fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, identity.AgentAccess)
+	}
+	if identity.IsAdmin || identity.AuthType == model.AuthTypeAdmin {
+		return fmt.Errorf("%w: restricted agent identity cannot be an admin identity", model.ErrInvalidInput)
+	}
+	if identity.AuthType != model.AuthTypeUniversal && identity.AuthType != model.AuthTypeOIDC {
+		return fmt.Errorf("%w: restricted agent identity requires universal or oidc auth_type, got %q", model.ErrInvalidInput, identity.AuthType)
+	}
+	if identity.AuthType == model.AuthTypeOIDC && identity.OIDC == nil {
+		return fmt.Errorf("%w: restricted oidc agent identity requires oidc configuration", model.ErrInvalidInput)
+	}
+	if err := validateNetworkScope(identity.NetworkScope); err != nil {
+		return err
+	}
+	if model.AgentAccessAllowsWrite(identity.AgentAccess) && identity.NetworkScope != model.NetworkScopePrivateOnly {
+		return fmt.Errorf("%w: restricted agent identity with agent_access=%s requires network_scope=private_only", model.ErrInvalidInput, identity.AgentAccess)
+	}
+	if identity.AuthType == model.AuthTypeUniversal && identity.NetworkScope != model.NetworkScopePrivateOnly {
+		return fmt.Errorf("%w: restricted universal agent identity requires network_scope=private_only (public network_scope=any is permitted only for read/metadata OIDC identities)", model.ErrInvalidInput)
+	}
+	if err := validateAllowedCIDRs(identity.AllowedCIDRs); err != nil {
+		return err
+	}
+	if err := validateTTLBounds(identity.TokenTTLSeconds, identity.MaxTTLSeconds); err != nil {
+		return err
+	}
+	if identity.TokenTTLSeconds > model.AgentMaxTokenTTLSeconds {
+		return fmt.Errorf("%w: restricted agent identity token_ttl_seconds (%d) exceeds maximum %d", model.ErrInvalidInput, identity.TokenTTLSeconds, model.AgentMaxTokenTTLSeconds)
+	}
+	if identity.MaxTTLSeconds > model.AgentMaxLifetimeSeconds {
+		return fmt.Errorf("%w: restricted agent identity max_ttl_seconds (%d) exceeds maximum %d", model.ErrInvalidInput, identity.MaxTTLSeconds, model.AgentMaxLifetimeSeconds)
+	}
+	return policy.ValidateRestrictedIdentityRules(identity.Policies)
+}
+
+// identityRestrictionsChanged reports whether updating existing to updated converted an
+// identity to restricted mode or altered any restriction-enforcing property on a restricted
+// identity. Repeating an identical update returns false so fresh tokens stay valid.
+func identityRestrictionsChanged(existing, updated *model.Identity) bool {
+	if existing.AgentAccess != updated.AgentAccess {
+		return true
+	}
+	if updated.AgentAccess == "" {
+		return false
+	}
+	if existing.IsAdmin != updated.IsAdmin ||
+		existing.NetworkScope != updated.NetworkScope ||
+		existing.TokenTTLSeconds != updated.TokenTTLSeconds ||
+		existing.MaxTTLSeconds != updated.MaxTTLSeconds {
+		return true
+	}
+	if !slices.Equal(existing.AllowedCIDRs, updated.AllowedCIDRs) {
+		return true
+	}
+	if !policyRulesEqual(existing.Policies, updated.Policies) {
+		return true
+	}
+	if !oidcConfigEqual(existing.OIDC, updated.OIDC) {
+		return true
+	}
+	return false
+}
+
+func policyRulesEqual(left, right []model.PolicyRule) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index].Effect != right[index].Effect ||
+			!slices.Equal(left[index].Projects, right[index].Projects) ||
+			!slices.Equal(left[index].Environments, right[index].Environments) ||
+			!slices.Equal(left[index].Paths, right[index].Paths) ||
+			!slices.Equal(left[index].Actions, right[index].Actions) {
+			return false
+		}
+	}
+	return true
+}
+
+func oidcConfigEqual(left, right *model.OIDCConfig) bool {
+	if left == nil && right == nil {
+		return true
+	}
+	if left == nil || right == nil {
+		return false
+	}
+	if left.Provider != right.Provider ||
+		left.Issuer != right.Issuer ||
+		left.JWKSURL != right.JWKSURL ||
+		left.Audience != right.Audience ||
+		left.Subject != right.Subject ||
+		len(left.Claims) != len(right.Claims) {
+		return false
+	}
+	for key, leftValues := range left.Claims {
+		rightValues, ok := right.Claims[key]
+		if !ok || !slices.Equal(leftValues, rightValues) {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *Vault) normalizeOIDCConfig(raw *model.OIDCConfig, defaultAudience string) (*model.OIDCConfig, error) {

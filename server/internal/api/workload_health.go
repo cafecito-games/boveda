@@ -28,9 +28,10 @@ func registerWorkloadHealthOperations(humaAPI huma.API, deps Dependencies, liste
 	}, func(_ context.Context, _ *struct{}) (*HealthOutput, error) {
 		return &HealthOutput{
 			Body: model.HealthResponse{
-				Status:   "ok",
-				Listener: listener,
-				Version:  deps.Vault.Version(),
+				Status:       "ok",
+				Listener:     listener,
+				Version:      deps.Vault.Version(),
+				Capabilities: model.ServerCapabilities(),
 			},
 		}, nil
 	})
@@ -48,9 +49,10 @@ func registerWorkloadHealthOperations(humaAPI huma.API, deps Dependencies, liste
 		}
 		return &HealthOutput{
 			Body: model.HealthResponse{
-				Status:   "ready",
-				Listener: listener,
-				Version:  deps.Vault.Version(),
+				Status:       "ready",
+				Listener:     listener,
+				Version:      deps.Vault.Version(),
+				Capabilities: model.ServerCapabilities(),
 			},
 		}, nil
 	})

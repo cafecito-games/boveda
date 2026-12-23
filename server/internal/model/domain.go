@@ -243,6 +243,7 @@ type Identity struct {
 	Description     string               `json:"description,omitempty" yaml:"description,omitempty"`
 	AuthType        AuthType             `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool                 `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
+	AgentAccess     AgentAccess          `json:"agent_access,omitempty" yaml:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
 	Disabled        bool                 `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	NetworkScope    NetworkScope         `json:"network_scope" yaml:"network_scope"`
 	AllowedCIDRs    []string             `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
@@ -252,13 +253,15 @@ type Identity struct {
 	ClientSecrets   []ClientSecretRecord `json:"client_secrets,omitempty" yaml:"-"`
 	OIDC            *OIDCConfig          `json:"oidc,omitempty" yaml:"oidc,omitempty"`
 	RevokedBefore   *time.Time           `json:"revoked_before,omitempty" yaml:"-"`
+	TokenGeneration uint64               `json:"token_generation,omitempty" yaml:"-"`
 	CreatedAt       time.Time            `json:"created_at" yaml:"-"`
 	UpdatedAt       time.Time            `json:"updated_at" yaml:"-"`
 }
 
-// Sanitized returns a copy of the identity safe for API output (all secret hashes stripped).
+// Sanitized returns a copy of the identity safe for API output (all secret hashes and internal counters stripped).
 func (i *Identity) Sanitized() Identity {
 	copied := *i
+	copied.TokenGeneration = 0
 	if len(i.AllowedCIDRs) > 0 {
 		copied.AllowedCIDRs = append([]string(nil), i.AllowedCIDRs...)
 	}
@@ -287,15 +290,17 @@ func (i *Identity) Sanitized() Identity {
 
 // TokenClaims represents the signed payload carried inside a short-lived Boveda bearer token.
 type TokenClaims struct {
-	JTI          string       `json:"jti"`
-	Subject      string       `json:"sub"`
-	IdentityName string       `json:"name"`
-	AuthMethod   string       `json:"auth_method"`
-	IsAdmin      bool         `json:"is_admin,omitempty"`
-	IssuedAt     int64        `json:"iat"`
-	ExpiresAt    int64        `json:"exp"`
-	MaxExpiresAt int64        `json:"max_exp"`
-	Listener     ListenerKind `json:"listener"`
+	JTI             string       `json:"jti"`
+	Subject         string       `json:"sub"`
+	IdentityName    string       `json:"name"`
+	AuthMethod      string       `json:"auth_method"`
+	IsAdmin         bool         `json:"is_admin,omitempty"`
+	AgentAccess     AgentAccess  `json:"agent_access,omitempty"`
+	TokenGeneration uint64       `json:"gen,omitempty"`
+	IssuedAt        int64        `json:"iat"`
+	ExpiresAt       int64        `json:"exp"`
+	MaxExpiresAt    int64        `json:"max_exp"`
+	Listener        ListenerKind `json:"listener"`
 }
 
 // AuditEvent is a structured, secret-free record of a vault authentication or mutation event.

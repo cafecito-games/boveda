@@ -397,6 +397,9 @@ func (app *cliApp) newAuthWhoAmICommand() *cobra.Command {
 			_, _ = fmt.Fprintf(output, "Auth Type:     %s\n", response.AuthType)
 			_, _ = fmt.Fprintf(output, "Auth Method:   %s\n", response.AuthMethod)
 			_, _ = fmt.Fprintf(output, "Admin:         %t\n", response.IsAdmin)
+			if response.AgentAccess != "" {
+				_, _ = fmt.Fprintf(output, "Agent Access:  %s\n", response.AgentAccess)
+			}
 			_, _ = fmt.Fprintf(output, "Network Scope: %s\n", response.NetworkScope)
 			_, _ = fmt.Fprintf(output, "Listener:      %s\n", response.Listener)
 			if response.ExpiresAt != nil {

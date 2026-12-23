@@ -39,6 +39,12 @@ components:
     HealthResponse:
       additionalProperties: false
       properties:
+        capabilities:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         listener:
           type: string
         status:
@@ -327,6 +333,13 @@ components:
     WhoAmIResponse:
       additionalProperties: false
       properties:
+        agent_access:
+          enum:
+            - metadata
+            - read
+            - write
+            - read_write
+          type: string
         auth_method:
           type: string
         auth_type:

@@ -15,6 +15,7 @@ import (
 type Request struct {
 	Identity    *model.Identity
 	Action      model.Action
+	Operation   model.Operation
 	Project     string
 	Environment string
 	Path        string
@@ -26,11 +27,14 @@ type Request struct {
 type Decision struct {
 	Allowed      bool
 	Reason       string
+	Operation    model.Operation
+	AgentAccess  model.AgentAccess
 	MatchedRule  *model.PolicyRule
 	DeniedByRule *model.PolicyRule
 }
 
-// Evaluate decides whether request is permitted under identity network scope, CIDR restrictions, and policy rules.
+// Evaluate decides whether request is permitted under identity network scope, CIDR restrictions,
+// restricted agent_access operation ceilings, and policy rules.
 func Evaluate(request Request) Decision {
 	if request.Identity == nil {
 		return Decision{
@@ -40,8 +44,30 @@ func Evaluate(request Request) Decision {
 	}
 	if request.Identity.Disabled {
 		return Decision{
-			Allowed: false,
-			Reason:  "identity is disabled",
+			Allowed:     false,
+			Reason:      "identity is disabled",
+			Operation:   request.Operation,
+			AgentAccess: request.Identity.AgentAccess,
+		}
+	}
+
+	restricted := request.Identity.AgentAccess != ""
+	if restricted {
+		if !model.ValidAgentAccess(request.Identity.AgentAccess) {
+			return Decision{
+				Allowed:     false,
+				Reason:      fmt.Sprintf("malformed agent_access restriction %q", request.Identity.AgentAccess),
+				Operation:   request.Operation,
+				AgentAccess: request.Identity.AgentAccess,
+			}
+		}
+		if request.Identity.IsAdmin || request.Identity.AuthType == model.AuthTypeAdmin {
+			return Decision{
+				Allowed:     false,
+				Reason:      "restricted agent identity cannot hold admin privileges",
+				Operation:   request.Operation,
+				AgentAccess: request.Identity.AgentAccess,
+			}
 		}
 	}
 
@@ -51,8 +77,18 @@ func Evaluate(request Request) Decision {
 	}
 	if networkScope == model.NetworkScopePrivateOnly && request.Listener == model.ListenerWorkload {
 		return Decision{
-			Allowed: false,
-			Reason:  "identity is restricted to private listener (network_scope=private_only)",
+			Allowed:     false,
+			Reason:      "identity is restricted to private listener (network_scope=private_only)",
+			Operation:   request.Operation,
+			AgentAccess: request.Identity.AgentAccess,
+		}
+	}
+	if restricted && model.AgentAccessAllowsWrite(request.Identity.AgentAccess) && request.Listener == model.ListenerWorkload {
+		return Decision{
+			Allowed:     false,
+			Reason:      fmt.Sprintf("restricted agent identity with agent_access=%s requires private listener (network_scope=private_only)", request.Identity.AgentAccess),
+			Operation:   request.Operation,
+			AgentAccess: request.Identity.AgentAccess,
 		}
 	}
 
@@ -60,23 +96,84 @@ func Evaluate(request Request) Decision {
 		allowed, reason := checkAllowedCIDRs(request.SourceIP, request.Identity.AllowedCIDRs)
 		if !allowed {
 			return Decision{
-				Allowed: false,
-				Reason:  reason,
+				Allowed:     false,
+				Reason:      reason,
+				Operation:   request.Operation,
+				AgentAccess: request.Identity.AgentAccess,
 			}
 		}
 	}
 
-	if request.Identity.IsAdmin {
-		return Decision{
-			Allowed: true,
-			Reason:  "admin identity",
+	effectiveAction := request.Action
+	resolvedOperation := request.Operation
+	if restricted {
+		if resolvedOperation == "" {
+			return Decision{
+				Allowed:     false,
+				Reason:      "unknown or unspecified operation for restricted agent identity",
+				AgentAccess: request.Identity.AgentAccess,
+			}
+		}
+		spec, ok := model.LookupOperation(resolvedOperation)
+		if !ok {
+			return Decision{
+				Allowed:     false,
+				Reason:      fmt.Sprintf("unknown operation %q", resolvedOperation),
+				Operation:   resolvedOperation,
+				AgentAccess: request.Identity.AgentAccess,
+			}
+		}
+		if effectiveAction != "" && effectiveAction != spec.PolicyAction {
+			return Decision{
+				Allowed:     false,
+				Reason:      fmt.Sprintf("operation %s requires action %s, got %s", spec.Operation, spec.PolicyAction, effectiveAction),
+				Operation:   spec.Operation,
+				AgentAccess: request.Identity.AgentAccess,
+			}
+		}
+		if !spec.AllowsAgentAccess(request.Identity.AgentAccess) {
+			return Decision{
+				Allowed:     false,
+				Reason:      fmt.Sprintf("operation %s is denied by agent_access=%s", spec.Operation, request.Identity.AgentAccess),
+				Operation:   spec.Operation,
+				AgentAccess: request.Identity.AgentAccess,
+			}
+		}
+		effectiveAction = spec.PolicyAction
+	} else {
+		if resolvedOperation != "" {
+			spec, ok := model.LookupOperation(resolvedOperation)
+			if !ok {
+				return Decision{
+					Allowed:   false,
+					Reason:    fmt.Sprintf("unknown operation %q", resolvedOperation),
+					Operation: resolvedOperation,
+				}
+			}
+			if effectiveAction != "" && effectiveAction != spec.PolicyAction {
+				return Decision{
+					Allowed:   false,
+					Reason:    fmt.Sprintf("operation %s requires action %s, got %s", spec.Operation, spec.PolicyAction, effectiveAction),
+					Operation: spec.Operation,
+				}
+			}
+			effectiveAction = spec.PolicyAction
+		}
+		if request.Identity.IsAdmin {
+			return Decision{
+				Allowed:   true,
+				Reason:    "admin identity",
+				Operation: resolvedOperation,
+			}
 		}
 	}
 
-	if !model.ValidAction(request.Action) || request.Action == model.ActionAll {
+	if !model.ValidAction(effectiveAction) || effectiveAction == model.ActionAll {
 		return Decision{
-			Allowed: false,
-			Reason:  fmt.Sprintf("invalid requested action %q", request.Action),
+			Allowed:     false,
+			Reason:      fmt.Sprintf("invalid requested action %q", effectiveAction),
+			Operation:   resolvedOperation,
+			AgentAccess: request.Identity.AgentAccess,
 		}
 	}
 
@@ -84,7 +181,7 @@ func Evaluate(request Request) Decision {
 
 	var firstAllow *model.PolicyRule
 	for _, rule := range request.Identity.Policies {
-		if !ruleMatches(rule, request.Project, request.Environment, targetPath, request.Action) {
+		if !ruleMatches(rule, request.Project, request.Environment, targetPath, effectiveAction) {
 			continue
 		}
 		switch rule.Effect {
@@ -93,9 +190,14 @@ func Evaluate(request Request) Decision {
 			return Decision{
 				Allowed:      false,
 				Reason:       "denied by explicit policy rule",
+				Operation:    resolvedOperation,
+				AgentAccess:  request.Identity.AgentAccess,
 				DeniedByRule: &deniedCopy,
 			}
 		case model.PolicyEffectAllow:
+			if restricted && !allowRulePermittedForRestrictedAgent(rule) {
+				continue
+			}
 			if firstAllow == nil {
 				allowedCopy := cloneRule(rule)
 				firstAllow = &allowedCopy
@@ -107,21 +209,90 @@ func Evaluate(request Request) Decision {
 		return Decision{
 			Allowed:     true,
 			Reason:      "allowed by policy rule",
+			Operation:   resolvedOperation,
+			AgentAccess: request.Identity.AgentAccess,
 			MatchedRule: firstAllow,
 		}
 	}
 
-	if request.Action == model.ActionAdmin {
+	if effectiveAction == model.ActionAdmin {
 		return Decision{
-			Allowed: false,
-			Reason:  "admin action requires admin identity or explicit admin policy rule",
+			Allowed:     false,
+			Reason:      "admin action requires admin identity or explicit admin policy rule",
+			Operation:   resolvedOperation,
+			AgentAccess: request.Identity.AgentAccess,
 		}
 	}
 
 	return Decision{
-		Allowed: false,
-		Reason:  "default deny: no matching allow rule",
+		Allowed:     false,
+		Reason:      "default deny: no matching allow rule",
+		Operation:   resolvedOperation,
+		AgentAccess: request.Identity.AgentAccess,
 	}
+}
+
+// ValidateRestrictedIdentityRules validates policy rules for a restricted agent identity.
+// Restricted identities must declare at least one allow rule with explicit non-wildcard
+// projects, explicit non-wildcard environments, explicit path scope, and no admin or
+// wildcard allow actions. Deny rules are preserved as written.
+func ValidateRestrictedIdentityRules(rules []model.PolicyRule) error {
+	if err := ValidateRules(rules); err != nil {
+		return err
+	}
+
+	allowRuleCount := 0
+	for index, rule := range rules {
+		if rule.Effect != model.PolicyEffectAllow {
+			continue
+		}
+		allowRuleCount++
+		for _, project := range rule.Projects {
+			if strings.ContainsAny(strings.TrimSpace(project), "*?") {
+				return fmt.Errorf("%w: restricted agent identity policy rule %d cannot use wildcard project %q", model.ErrInvalidInput, index, project)
+			}
+		}
+		for _, environment := range rule.Environments {
+			if strings.ContainsAny(strings.TrimSpace(environment), "*?") {
+				return fmt.Errorf("%w: restricted agent identity policy rule %d cannot use wildcard environment %q", model.ErrInvalidInput, index, environment)
+			}
+		}
+		if len(rule.Paths) == 0 {
+			return fmt.Errorf("%w: restricted agent identity policy rule %d must specify explicit path scope", model.ErrInvalidInput, index)
+		}
+		for _, action := range rule.Actions {
+			if action == model.ActionAdmin || action == model.ActionAll {
+				return fmt.Errorf("%w: restricted agent identity policy rule %d cannot grant action %q", model.ErrInvalidInput, index, action)
+			}
+		}
+	}
+
+	if allowRuleCount == 0 {
+		return fmt.Errorf("%w: restricted agent identity requires at least one allow rule with explicit path scope", model.ErrInvalidInput)
+	}
+	return nil
+}
+
+func allowRulePermittedForRestrictedAgent(rule model.PolicyRule) bool {
+	if rule.Effect != model.PolicyEffectAllow || len(rule.Paths) == 0 {
+		return false
+	}
+	for _, project := range rule.Projects {
+		if strings.ContainsAny(strings.TrimSpace(project), "*?") {
+			return false
+		}
+	}
+	for _, environment := range rule.Environments {
+		if strings.ContainsAny(strings.TrimSpace(environment), "*?") {
+			return false
+		}
+	}
+	for _, action := range rule.Actions {
+		if action == model.ActionAdmin || action == model.ActionAll {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateRules validates a slice of policy rules fail-closed.
