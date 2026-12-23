@@ -7,7 +7,6 @@ Always run `boveda describe --json` against the installed binary when verifying 
 | Flag | Environment Variable | Purpose |
 |---|---|---|
 | `--url` | `BOVEDA_URL` | Boveda server URL (Workload or Admin listener) |
-| `--token` | `BOVEDA_TOKEN` | Bearer session token |
 | `--token-file` | `BOVEDA_TOKEN_FILE` | Path to rotating token file written by `boveda agent` |
 | `--profile` | `BOVEDA_PROFILE` | Named auth profile (broker sink or credential-vault-backed secret) |
 | — | `BOVEDA_VAULT_BACKEND` | Credential vault mode override (`auto`, `keyring`, `file`) |
@@ -22,36 +21,36 @@ Exit codes: `0` success, `1` runtime/API failure, `2` usage/flag error, `3` auth
 
 ## Command Tree
 
+Follow the [authorization and trust checks](../SKILL.md#before-using-the-cli) before changes.
+Use [secret hygiene rules](../SKILL.md#secret-hygiene-rules-mandatory) for all input and output.
+
 | Command | Listener | Purpose |
 |---|---|---|
-| `boveda init` | local | Generate 256-bit Master Key (KEK), starter `boveda.yaml`, and initial bootstrap admin token |
-| `boveda serve --config <yaml>` | local | Start split Workload (`:8443`) + Admin (`:8444`) server with graceful drain and audit flush |
 | `boveda tui` | Admin / Workload | Interactive 4-view Bubble Tea TUI (Explorer, Identities & Policies, Audit Log, Status & S3) — interactive human terminals only |
-| `boveda agent --config <yaml>` | Workload / Admin | Local token-broker daemon renewing short-lived tokens into an atomic sink file (tmpfs on Linux; persistent disk or optional `hdiutil` RAM disk on macOS) |
-| `boveda auth login\|enroll\|whoami\|revoke` | Workload / Admin | Universal Auth / OIDC login, enrollment (`--session-only`), inspect caller identity/policies, revoke active token |
+| `boveda auth enroll\|whoami\|revoke` | Workload / Admin | Enroll from a protected file, inspect caller identity or revoke the active token |
 | `boveda auth profile set\|list\|use\|remove` | local | Manage named client profiles (`--session-only`, broker sink, or credential-vault-backed secrets) |
 | `boveda auth vault [status\|set\|migrate]` | local | Inspect/configure local credential vault (`auto`, `keyring`, `file`) and migrate legacy plaintext credentials |
 | `boveda project list\|create\|delete` | Admin | Manage projects (each with an isolated per-project DEK) |
 | `boveda env list\|create\|delete` | Admin | Manage environments (`prod`, `dev`, `staging`) inside a project |
 | `boveda folder list\|create\|ensure\|delete` | Workload / Admin | List, create, ensure nested paths, or delete folders (`--project`, `--env`, `--path`, `--recursive`) |
-| `boveda secret list` | Workload / Admin | List secret metadata (omits values by default; `--reveal` opts in; requires `list` or `read`) |
-| `boveda secret get <name>` | Workload / Admin | Fetch exact secret bytes (`--raw`, `--out-file <path> --mode 0600`, `--version <n>`) |
+| `boveda secret list` | Workload / Admin | List secret metadata (requires `list` or `read`) |
+| `boveda secret get <name>` | Workload / Admin | Fetch exact secret bytes only with `--out-file <path> --mode 0600` (optional `--version <n>`) |
 | `boveda secret set <name>` | Workload / Admin | Create/update secret (`--from-file`, `--stdin`, `--trim-newline`, `--base64`, `--expected-version`, `--create-folders`, `--notes`) |
 | `boveda secret delete <name>` | Workload / Admin | Delete a secret (`--project`, `--env`, `--path`) |
-| `boveda secret versions <name>` | Workload / Admin | List version history metadata (`--include-values` opt-in) |
+| `boveda secret versions <name>` | Workload / Admin | List version history metadata |
 | `boveda secret rollback <name>` | Workload / Admin | Roll back to `--to-version <n>` (creates a new head version) |
 | `boveda identity list\|get\|create\|update\|delete` | Admin | CRUD on machine and operator identities |
 | `boveda identity apply -f <file\|->` | Admin | Declaratively create or update an identity from YAML/JSON |
 | `boveda identity create-github-oidc` | Admin | Preset helper for creating a GitHub Actions OIDC identity |
-| `boveda identity secret create\|revoke` | Admin | Mint (shown once) or revoke Universal Auth client secrets |
+| `boveda identity secret revoke` | Admin | Revoke a specific client credential by ID |
 | `boveda identity oidc set\|test` | Admin | Configure OIDC trust or simulate claims/JWT line-by-line |
 | `boveda identity policy set\|check` | Admin | Set policy rules or dry-run `(action, project, env, path, listener, source_ip)` |
 | `boveda identity snippet <id>` | Admin | Generate ready-to-paste snippets (`--format github-actions-curl`, `github-actions-cli`, etc.) |
 | `boveda identity revoke-tokens <id>` | Admin | Immediately invalidate all active tokens for an identity (`revoked_before`) |
-| `boveda run --project <p> --env <e> --path </...> -- <cmd...>` | Workload / Admin | Inject secrets into child process env without writing files (`--recursive`, `--allow-unsafe-env-names`) |
-| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, `--out-file`, `--mode`, `--allow-unsafe-env-names`) |
+| `boveda run --project <p> --env <e> --path </...> -- <cmd...>` | Workload / Admin | Inject secrets into child process env without writing files (`--recursive`) |
+| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, require `--out-file <path> --mode 0600`) |
 | `boveda audit list` | Admin | Query audit log (`--since`, `--until`, `--actor`, `--project`, `--action`, `--outcome`, `--limit`) |
-| `boveda admin status\|rekey\|backup\|restore` | Admin | Vault health, KEK rotation (`--rewrap-all`), encrypted snapshot backup/restore |
+| `boveda admin status` | Admin | Inspect vault health |
 | `boveda import infisical` | Admin | Import projects/envs/folders from Infisical (`--dry-run`, `--verify`) |
 | `boveda describe --json` | local | Full machine-readable CLI schema |
 | `boveda version --json` | local | Binary version, commit, build date |
@@ -107,4 +106,4 @@ policies:
 ## HTTP REST Endpoints (`/v1/*`)
 
 - **Workload & Admin Listeners:** `GET /v1/healthz`, `GET /v1/readyz`, `POST /v1/auth/universal/login`, `POST /v1/auth/oidc/login`, `POST /v1/auth/token/renew`, `POST /v1/auth/token/revoke`, `GET /v1/auth/whoami`, `GET/POST/DELETE /v1/projects/{project}/envs/{env}/folders`, `GET /v1/projects/{project}/envs/{env}/secrets`, `GET/PUT/DELETE /v1/projects/{project}/envs/{env}/secrets/{name}`, `GET .../versions`, `POST .../rollback`.
-- **Admin Listener Only:** `GET /v1/admin/status`, `/v1/admin/projects*`, `/v1/admin/identities*`, `POST /v1/admin/policies/check`, `GET /v1/admin/audit`, `POST /v1/admin/rekey`, `POST /v1/admin/backup`.
+- **Admin Listener Only:** `GET /v1/admin/status`, `/v1/admin/projects*`, `/v1/admin/identities*`, `POST /v1/admin/policies/check`, `GET /v1/admin/audit`.
