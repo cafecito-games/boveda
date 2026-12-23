@@ -181,15 +181,15 @@ func inspectDoctorPath(
 			result.ReasonCode = "unsafe_owner"
 			return result
 		}
-		if perm&0o077 != 0 {
-			result.Status = doctorStatusFail
-			result.ReasonCode = "unsafe_permissions"
-			return result
-		}
 		aclStatus, aclReason := inspectUnixExtendedACL(absPath, stat.Uid, nil, nil, isDirReq)
 		if aclStatus == doctorStatusFail {
 			result.Status = doctorStatusFail
 			result.ReasonCode = aclReason
+			return result
+		}
+		if perm&0o077 != 0 {
+			result.Status = doctorStatusFail
+			result.ReasonCode = "unsafe_permissions"
 			return result
 		}
 		if aclStatus == doctorStatusUnknown {
@@ -207,15 +207,15 @@ func inspectDoctorPath(
 			result.ReasonCode = "unsafe_owner"
 			return result
 		}
-		if perm&0o022 != 0 {
-			result.Status = doctorStatusFail
-			result.ReasonCode = "unsafe_permissions"
-			return result
-		}
 		aclStatus, aclReason := inspectUnixExtendedACL(absPath, stat.Uid, nil, nil, false)
 		if aclStatus == doctorStatusFail {
 			result.Status = doctorStatusFail
 			result.ReasonCode = aclReason
+			return result
+		}
+		if perm&0o022 != 0 {
+			result.Status = doctorStatusFail
+			result.ReasonCode = "unsafe_permissions"
 			return result
 		}
 		if aclStatus == doctorStatusUnknown {
