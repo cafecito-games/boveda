@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/cafecito-games/boveda/sdk/go"
+	"github.com/cafecito-games/boveda/server/internal/broker"
 	"github.com/cafecito-games/boveda/server/internal/credstore"
 )
 
@@ -150,6 +151,9 @@ type cliApp struct {
 	isTerminalWriter     func(io.Writer) bool
 	credentialFileHooks  credentialFileHooks
 	saveProfileStoreHook func(profileStore) error
+	nowFunc              func() time.Time
+	executablePathFunc   func() (string, error)
+	inspectSinkFSFunc    func(string) (broker.SinkFilesystemInfo, error)
 }
 
 func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -296,6 +300,7 @@ func (app *cliApp) newRootCommand() *cobra.Command {
 	root.AddCommand(
 		app.newVersionCommand(),
 		app.newDescribeCommand(),
+		app.newDoctorCommand(),
 		app.newInitCommand(),
 		app.newServeCommand(),
 		app.newTUICommand(),

@@ -1,0 +1,18 @@
+Boveda Security Doctor (offline, strict=false)
+Overall: UNKNOWN (pass=5 warn=0 fail=0 unknown=1 skipped=4 total=10)
+Checked At: 2026-05-01T12:00:00Z
+
+STATUS   CHECK                       REASON                           SUMMARY
+pass     storage.vault_backend       vault_backend_ready              Active credential vault backend is ready (keychain).
+pass     storage.legacy_plaintext    no_profiles_configured           No saved profile store exists; no legacy plaintext credentials found.
+pass     storage.local_files         no_local_files                   No local CLI config, profile, cache, or vault files exist yet.
+skipped  broker.sink                 broker_sink_not_configured       No broker token sink or token file is configured.
+pass     network.endpoint_transport  endpoint_loopback_http           Active endpoint uses loopback HTTP transport.
+pass     auth.credential_overrides   no_exposed_credential_overrides  No exposed CLI token flags or ambient secret environment overrides detected.
+skipped  auth.session_expiry         no_session_configured            No active session token, token file, or cached session is configured.
+unknown  binary.provenance           receipt_missing                  No cached installation verification receipt found; binary provenance is unknown.
+skipped  online.whoami               online_not_requested             Online whoami check skipped in offline mode (pass --online to inspect active identity).
+skipped  online.policy_scope         online_not_requested             Online policy scope check skipped in offline mode (pass --online to inspect effective privileges).
+
+Remediation:
+  - [binary.provenance] Verify the release independently with scripts/install-verified.sh (or scripts/install-verified.ps1) using cosign and gh attestation verify to record a local receipt.

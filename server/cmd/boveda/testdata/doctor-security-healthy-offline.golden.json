@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "mode": "offline",
+  "strict": true,
+  "checked_at": "2026-05-01T12:00:00Z",
+  "overall": "pass",
+  "summary": {
+    "total": 10,
+    "pass": 8,
+    "warn": 0,
+    "fail": 0,
+    "unknown": 0,
+    "skipped": 2
+  },
+  "checks": [
+    {
+      "id": "storage.vault_backend",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "vault_backend_ready",
+      "summary": "Active credential vault backend is ready (keychain).",
+      "details": {
+        "active_backend": "keychain",
+        "file_vault_exists": false,
+        "mode": "auto",
+        "mode_source": "override",
+        "os_keyring_state": "ready"
+      }
+    },
+    {
+      "id": "storage.legacy_plaintext",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "no_legacy_plaintext",
+      "summary": "No legacy plaintext credentials detected in saved profiles.",
+      "details": {
+        "legacy_plaintext_count": 0,
+        "multi_auth_count": 0,
+        "profile_count": 1,
+        "session_only_count": 0,
+        "vault_backed_count": 0
+      }
+    },
+    {
+      "id": "storage.local_files",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "local_files_secure",
+      "summary": "All present local CLI config, profile, cache, and vault files have safe ownership, permissions, and ACLs.",
+      "details": {
+        "acl_checked": true,
+        "checked_targets": [
+          "config_dir",
+          "profiles_store"
+        ]
+      }
+    },
+    {
+      "id": "broker.sink",
+      "category": "broker",
+      "status": "pass",
+      "reason_code": "broker_sink_secure",
+      "summary": "Broker token sink is a regular volatile-backed file with safe ownership, permissions, and ACLs.",
+      "details": {
+        "broker_group_set": false,
+        "filesystem": "tmpfs",
+        "parent_acl_checked": true,
+        "sink_acl_checked": true,
+        "source": "profile",
+        "storage_class": "volatile"
+      }
+    },
+    {
+      "id": "network.endpoint_transport",
+      "category": "network",
+      "status": "pass",
+      "reason_code": "endpoint_https",
+      "summary": "Active endpoint uses HTTPS transport.",
+      "details": {
+        "loopback": false,
+        "scheme": "https",
+        "url_source": "profile"
+      }
+    },
+    {
+      "id": "auth.credential_overrides",
+      "category": "auth",
+      "status": "pass",
+      "reason_code": "no_exposed_credential_overrides",
+      "summary": "No exposed CLI token flags or ambient secret environment overrides detected.",
+      "details": {
+        "ambient_env_overrides": [],
+        "exposed_flag_overrides": []
+      }
+    },
+    {
+      "id": "auth.session_expiry",
+      "category": "auth",
+      "status": "pass",
+      "reason_code": "session_valid",
+      "summary": "Active local session token is unexpired.",
+      "details": {
+        "expires_in_seconds": 900,
+        "source": "token_file",
+        "warn_threshold_seconds": 300
+      }
+    },
+    {
+      "id": "binary.provenance",
+      "category": "provenance",
+      "status": "pass",
+      "reason_code": "cached_receipt_match",
+      "summary": "Running binary SHA-256 matches cached installation receipt (cached local evidence, not live attestation).",
+      "details": {
+        "evidence_kind": "cached_verification_receipt",
+        "receipt_commit": "1111111111111111111111111111111111111111",
+        "receipt_status": "cached_match",
+        "receipt_verified_at": "2026-04-30T12:00:00Z",
+        "receipt_version": "0.5.0"
+      }
+    },
+    {
+      "id": "online.whoami",
+      "category": "online",
+      "status": "skipped",
+      "reason_code": "online_not_requested",
+      "summary": "Online whoami check skipped in offline mode (pass --online to inspect active identity)."
+    },
+    {
+      "id": "online.policy_scope",
+      "category": "online",
+      "status": "skipped",
+      "reason_code": "online_not_requested",
+      "summary": "Online policy scope check skipped in offline mode (pass --online to inspect effective privileges)."
+    }
+  ]
+}

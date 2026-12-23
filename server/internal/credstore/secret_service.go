@@ -114,6 +114,30 @@ func (s *SecretServiceBackend) Available(ctx context.Context) (bool, string) {
 	return false, fmt.Sprintf("Secret Service unavailable: %s", sanitizeCommandStderr(result))
 }
 
+// ProbeMetadata checks local Secret Service prerequisites without invoking secret-tool
+// lookup, which could trigger an interactive keyring unlock prompt.
+func (s *SecretServiceBackend) ProbeMetadata(_ context.Context) BackendProbe {
+	if _, err := s.lookPath("secret-tool"); err != nil {
+		return BackendProbe{
+			Name:       s.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "secret_service_cli_missing",
+		}
+	}
+	if !s.hasSessionBus() {
+		return BackendProbe{
+			Name:       s.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "dbus_session_missing",
+		}
+	}
+	return BackendProbe{
+		Name:       s.Name(),
+		State:      ProbeStateUnknown,
+		ReasonCode: "secret_service_probe_non_interactive",
+	}
+}
+
 // Set stores a secret via secret-tool reading the secret value strictly from stdin.
 func (s *SecretServiceBackend) Set(ctx context.Context, account, secret string) error {
 	trimmedAccount := strings.TrimSpace(account)

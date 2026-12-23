@@ -126,6 +126,56 @@ func (k *KeychainBackend) Available(ctx context.Context) (bool, string) {
 	return true, fmt.Sprintf("unlocked login keychain (%s)", keychainPath)
 }
 
+// ProbeMetadata inspects macOS Keychain lock and availability state without prompting
+// for unlock or returning raw paths or stderr output.
+func (k *KeychainBackend) ProbeMetadata(ctx context.Context) BackendProbe {
+	if _, err := k.lookPath("security"); err != nil {
+		return BackendProbe{
+			Name:       k.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "keychain_cli_missing",
+		}
+	}
+	if _, err := k.resolveExecutable(); err != nil {
+		return BackendProbe{
+			Name:       k.Name(),
+			State:      ProbeStateUnknown,
+			ReasonCode: "keychain_executable_unresolved",
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, keychainProbeTimeout)
+	defer cancel()
+
+	keychainPath, err := k.defaultKeychain(probeCtx)
+	if err != nil {
+		return BackendProbe{
+			Name:       k.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "keychain_unavailable",
+		}
+	}
+	if err := k.requireUnlockedKeychain(probeCtx, keychainPath); err != nil {
+		if errors.Is(err, ErrLocked) {
+			return BackendProbe{
+				Name:       k.Name(),
+				State:      ProbeStateLocked,
+				ReasonCode: "keychain_locked",
+			}
+		}
+		return BackendProbe{
+			Name:       k.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "keychain_unavailable",
+		}
+	}
+	return BackendProbe{
+		Name:       k.Name(),
+		State:      ProbeStateReady,
+		ReasonCode: "keychain_ready",
+	}
+}
+
 // Set stores a secret in the default macOS user keychain with an ACL explicitly naming
 // the resolved boveda binary (-T <executable>) and never using -A.
 func (k *KeychainBackend) Set(ctx context.Context, account, secret string) error {

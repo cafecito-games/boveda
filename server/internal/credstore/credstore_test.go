@@ -1159,3 +1159,203 @@ func extractQuotedFlag(t *testing.T, line, flag string) string {
 	require.NotEqual(t, -1, end, "closing quote for %s not found in %q", flag, line)
 	return rest[:end]
 }
+
+type fakeProbingBackend struct {
+	fakeBackend
+	probe BackendProbe
+}
+
+func (f *fakeProbingBackend) ProbeMetadata(context.Context) BackendProbe {
+	return f.probe
+}
+
+func TestProbeMetadataNonInteractiveAndSanitized(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("secret-service and kwallet never invoke unlock-prone commands", func(t *testing.T) {
+		secretRunner := &recordedCommandRunner{
+			handler: func(commandSpec) commandResult {
+				t.Fatal("secret-tool must not be invoked during ProbeMetadata")
+				return commandResult{}
+			},
+		}
+		secretService := &SecretServiceBackend{
+			Runner:        secretRunner,
+			LookPath:      func(string) (string, error) { return "/usr/bin/secret-tool", nil },
+			HasSessionBus: func() bool { return true },
+		}
+		probe := secretService.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateUnknown, probe.State)
+		assert.Equal(t, "secret_service_probe_non_interactive", probe.ReasonCode)
+		assert.Empty(t, secretRunner.calls)
+
+		headlessSecretService := &SecretServiceBackend{
+			Runner:        secretRunner,
+			LookPath:      func(string) (string, error) { return "/usr/bin/secret-tool", nil },
+			HasSessionBus: func() bool { return false },
+		}
+		probe = headlessSecretService.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateUnavailable, probe.State)
+		assert.Equal(t, "dbus_session_missing", probe.ReasonCode)
+
+		kwalletRunner := &recordedCommandRunner{
+			handler: func(commandSpec) commandResult {
+				t.Fatal("kwallet-query must not be invoked during ProbeMetadata")
+				return commandResult{}
+			},
+		}
+		kwallet := &KWalletBackend{
+			Runner:        kwalletRunner,
+			LookPath:      func(string) (string, error) { return "/usr/bin/kwallet-query", nil },
+			HasSessionBus: func() bool { return true },
+		}
+		probe = kwallet.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateUnknown, probe.State)
+		assert.Equal(t, "kwallet_probe_non_interactive", probe.ReasonCode)
+		assert.Empty(t, kwalletRunner.calls)
+	})
+
+	t.Run("keychain locked probe returns locked without leaking path or raw stderr", func(t *testing.T) {
+		const secretSentinelPath = "/Users/secret-sentinel-user/Library/Keychains/login.keychain-db"
+		const rawStderrSentinel = "RAW_KEYCHAIN_ERR_SENTINEL"
+		runner := &recordedCommandRunner{
+			handler: func(spec commandSpec) commandResult {
+				switch spec.Args[0] {
+				case "default-keychain":
+					return commandResult{Stdout: `"` + secretSentinelPath + "\"\n"}
+				case "show-keychain-info":
+					return commandResult{
+						ExitCode: keychainExitInteractionNotAllowed,
+						Stderr:   "security: User interaction is not allowed. " + rawStderrSentinel,
+						Err:      errors.New("exit status 36"),
+					}
+				default:
+					t.Fatalf("unexpected security subcommand: %v", spec.Args)
+					return commandResult{}
+				}
+			},
+		}
+		keychain := &KeychainBackend{
+			Runner:            runner,
+			LookPath:          func(string) (string, error) { return "/usr/bin/security", nil },
+			ResolveExecutable: func() (string, error) { return "/usr/local/bin/boveda", nil },
+		}
+		probe := keychain.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateLocked, probe.State)
+		assert.Equal(t, "keychain_locked", probe.ReasonCode)
+		assert.NotContains(t, probe.ReasonCode, secretSentinelPath)
+		assert.NotContains(t, probe.ReasonCode, rawStderrSentinel)
+	})
+
+	t.Run("file backend inspects header without prompting or following symlinks", func(t *testing.T) {
+		tempDir := t.TempDir()
+		vaultPath := filepath.Join(tempDir, DefaultFileName)
+
+		promptCalled := false
+		failPrompt := func(bool) (string, error) {
+			promptCalled = true
+			return "", errors.New("prompt must not be called")
+		}
+
+		// Uninitialized vault file.
+		uninitBackend := NewFileBackend(FileOptions{
+			Path:   vaultPath,
+			Prompt: failPrompt,
+		})
+		probe := uninitBackend.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateReady, probe.State)
+		assert.Equal(t, "file_vault_uninitialized", probe.ReasonCode)
+		assert.False(t, promptCalled)
+
+		// Create a real Argon2id encrypted vault file.
+		writerBackend := NewFileBackend(FileOptions{
+			Path:            vaultPath,
+			Passphrase:      "test-passphrase-for-probe",
+			Argon2MemoryKiB: minVaultArgon2MemoryKiB,
+			Argon2Time:      1,
+			Argon2Threads:   1,
+		})
+		require.NoError(t, writerBackend.Set(ctx, ProfileTokenAccount("work"), "bvd_tok_probe_secret"))
+
+		// Probing without passphrase reports locked and never calls prompt.
+		lockedBackend := NewFileBackend(FileOptions{
+			Path:   vaultPath,
+			Prompt: failPrompt,
+		})
+		probe = lockedBackend.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateLocked, probe.State)
+		assert.Equal(t, "file_vault_locked", probe.ReasonCode)
+		assert.False(t, promptCalled)
+
+		// Probing with passphrase configured reports ready without decrypting or prompting.
+		readyBackend := NewFileBackend(FileOptions{
+			Path:       vaultPath,
+			Passphrase: "configured",
+			Prompt:     failPrompt,
+		})
+		probe = readyBackend.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateReady, probe.State)
+		assert.Equal(t, "file_vault_passphrase_configured", probe.ReasonCode)
+		assert.False(t, promptCalled)
+
+		// Malformed vault file reports malformed.
+		malformedPath := filepath.Join(tempDir, "malformed.enc.json")
+		require.NoError(t, os.WriteFile(malformedPath, []byte(`{"version":999}`), 0o600))
+		malformedBackend := NewFileBackend(FileOptions{Path: malformedPath, Prompt: failPrompt})
+		probe = malformedBackend.ProbeMetadata(ctx)
+		assert.Equal(t, ProbeStateMalformed, probe.State)
+		assert.Equal(t, "file_vault_malformed", probe.ReasonCode)
+
+		// Symlinked vault file reports malformed without following it.
+		if runtime.GOOS != "windows" {
+			symlinkPath := filepath.Join(tempDir, "symlink.enc.json")
+			require.NoError(t, os.Symlink(vaultPath, symlinkPath))
+			symlinkBackend := NewFileBackend(FileOptions{Path: symlinkPath, Prompt: failPrompt})
+			probe = symlinkBackend.ProbeMetadata(ctx)
+			assert.Equal(t, ProbeStateMalformed, probe.State)
+			assert.Equal(t, "file_vault_symlink", probe.ReasonCode)
+
+			// Symlinked ancestor directory containing a regular vault file reports malformed without reading through it.
+			symlinkDir := filepath.Join(tempDir, "linked-config-dir")
+			require.NoError(t, os.Symlink(tempDir, symlinkDir))
+			ancestorSymlinkBackend := NewFileBackend(FileOptions{
+				Path:   filepath.Join(symlinkDir, DefaultFileName),
+				Prompt: failPrompt,
+			})
+			probe = ancestorSymlinkBackend.ProbeMetadata(ctx)
+			assert.Equal(t, ProbeStateMalformed, probe.State)
+			assert.Equal(t, "file_vault_symlink", probe.ReasonCode)
+		}
+	})
+
+	t.Run("manager auto mode reports unknown when OS keyring probe is non-interactive", func(t *testing.T) {
+		unknownOS := &fakeProbingBackend{
+			fakeBackend: *newFakeBackend(BackendSecretService, false, "unknown"),
+			probe: BackendProbe{
+				Name:       BackendSecretService,
+				State:      ProbeStateUnknown,
+				ReasonCode: "secret_service_probe_non_interactive",
+			},
+		}
+		readyFile := &fakeProbingBackend{
+			fakeBackend: *newFakeBackend(BackendFile, true, "ready"),
+			probe: BackendProbe{
+				Name:       BackendFile,
+				State:      ProbeStateReady,
+				ReasonCode: "file_vault_uninitialized",
+			},
+		}
+		manager, err := NewManager(Options{
+			Mode:        ModeAuto,
+			OSBackends:  []Backend{unknownOS},
+			FileBackend: readyFile,
+		})
+		require.NoError(t, err)
+
+		report := manager.ProbeMetadata(ctx)
+		assert.Equal(t, ModeAuto, report.Mode)
+		assert.Equal(t, ProbeStateUnknown, report.OSKeyringState)
+		assert.Equal(t, ProbeStateUnknown, report.ActiveState)
+		assert.Equal(t, "secret_service_probe_non_interactive", report.ActiveReasonCode)
+	})
+}

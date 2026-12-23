@@ -85,6 +85,44 @@ type StatusReport struct {
 	Backends          []BackendStatus `json:"backends"`
 }
 
+// BackendProbeState classifies a credential backend's status discovered via
+// side-effect-free metadata inspection without unlocking or prompting.
+type BackendProbeState string
+
+const (
+	ProbeStateReady       BackendProbeState = "ready"
+	ProbeStateLocked      BackendProbeState = "locked"
+	ProbeStateUnavailable BackendProbeState = "unavailable"
+	ProbeStateUnknown     BackendProbeState = "unknown"
+	ProbeStateMalformed   BackendProbeState = "malformed"
+)
+
+// BackendProbe is the sanitized, side-effect-free probe result for one backend.
+type BackendProbe struct {
+	Name       BackendName       `json:"name"`
+	State      BackendProbeState `json:"state"`
+	ReasonCode string            `json:"reason_code"`
+	Active     bool              `json:"active,omitempty"`
+}
+
+// MetadataProbeReport summarizes configured mode and side-effect-free backend probes
+// without exposing raw filesystem paths or backend error strings.
+type MetadataProbeReport struct {
+	Mode             Mode              `json:"mode"`
+	ActiveBackend    BackendName       `json:"active_backend,omitempty"`
+	ActiveState      BackendProbeState `json:"active_state"`
+	ActiveReasonCode string            `json:"active_reason_code"`
+	OSKeyringState   BackendProbeState `json:"os_keyring_state"`
+	FileVaultExists  bool              `json:"file_vault_exists"`
+	Backends         []BackendProbe    `json:"backends"`
+}
+
+// MetadataProber is an optional interface implemented by backends that support
+// non-interactive, side-effect-free metadata inspection without triggering unlock prompts.
+type MetadataProber interface {
+	ProbeMetadata(ctx context.Context) BackendProbe
+}
+
 // Options configures a credential store Manager.
 type Options struct {
 	Mode               Mode
@@ -438,6 +476,157 @@ func (m *Manager) Status(ctx context.Context) StatusReport {
 	}
 	report.Backends = statuses
 	return report
+}
+
+// ProbeMetadata inspects all configured backends without triggering keyring unlock
+// prompts, mutating disk state, or returning raw filesystem paths or stderr output.
+func (m *Manager) ProbeMetadata(ctx context.Context) MetadataProbeReport {
+	report := MetadataProbeReport{
+		Mode:           m.mode,
+		OSKeyringState: ProbeStateUnavailable,
+	}
+
+	if trimmedPath := strings.TrimSpace(m.filePath); trimmedPath != "" {
+		if _, exists, _ := readVaultFileForProbe(trimmedPath); exists {
+			report.FileVaultExists = true
+		}
+	}
+
+	probes := make([]BackendProbe, 0, len(m.osBackends)+1)
+	var (
+		readyOS       *BackendProbe
+		lockedOS      *BackendProbe
+		unknownOS     *BackendProbe
+		unavailableOS *BackendProbe
+	)
+
+	for _, backend := range m.osBackends {
+		if backend == nil {
+			continue
+		}
+		probe := probeSingleBackend(ctx, backend)
+		probes = append(probes, probe)
+		copied := probes[len(probes)-1]
+		switch probe.State {
+		case ProbeStateReady:
+			if readyOS == nil {
+				readyOS = &copied
+			}
+		case ProbeStateLocked:
+			if lockedOS == nil {
+				lockedOS = &copied
+			}
+		case ProbeStateUnknown:
+			if unknownOS == nil {
+				unknownOS = &copied
+			}
+		default:
+			if unavailableOS == nil {
+				unavailableOS = &copied
+			}
+		}
+	}
+
+	switch {
+	case readyOS != nil:
+		report.OSKeyringState = ProbeStateReady
+	case lockedOS != nil:
+		report.OSKeyringState = ProbeStateLocked
+	case unknownOS != nil:
+		report.OSKeyringState = ProbeStateUnknown
+	default:
+		report.OSKeyringState = ProbeStateUnavailable
+	}
+
+	var fileProbe *BackendProbe
+	if m.fileBackend != nil {
+		probe := probeSingleBackend(ctx, m.fileBackend)
+		probes = append(probes, probe)
+		copied := probes[len(probes)-1]
+		fileProbe = &copied
+	}
+
+	switch m.mode {
+	case ModeFile:
+		if fileProbe != nil {
+			report.ActiveBackend = fileProbe.Name
+			report.ActiveState = fileProbe.State
+			report.ActiveReasonCode = fileProbe.ReasonCode
+		} else {
+			report.ActiveState = ProbeStateUnavailable
+			report.ActiveReasonCode = "file_vault_unconfigured"
+		}
+
+	case ModeKeyring:
+		switch {
+		case readyOS != nil:
+			report.ActiveBackend = readyOS.Name
+			report.ActiveState = ProbeStateReady
+			report.ActiveReasonCode = readyOS.ReasonCode
+		case lockedOS != nil:
+			report.ActiveBackend = lockedOS.Name
+			report.ActiveState = ProbeStateLocked
+			report.ActiveReasonCode = lockedOS.ReasonCode
+		case unknownOS != nil:
+			report.ActiveBackend = unknownOS.Name
+			report.ActiveState = ProbeStateUnknown
+			report.ActiveReasonCode = unknownOS.ReasonCode
+		case unavailableOS != nil:
+			report.ActiveState = ProbeStateUnavailable
+			report.ActiveReasonCode = unavailableOS.ReasonCode
+		default:
+			report.ActiveState = ProbeStateUnavailable
+			report.ActiveReasonCode = "no_os_keyring_supported"
+		}
+
+	case ModeAuto:
+		switch {
+		case readyOS != nil:
+			report.ActiveBackend = readyOS.Name
+			report.ActiveState = ProbeStateReady
+			report.ActiveReasonCode = readyOS.ReasonCode
+		case unknownOS != nil:
+			report.ActiveState = ProbeStateUnknown
+			report.ActiveReasonCode = unknownOS.ReasonCode
+		case fileProbe != nil:
+			report.ActiveBackend = fileProbe.Name
+			report.ActiveState = fileProbe.State
+			report.ActiveReasonCode = fileProbe.ReasonCode
+		case lockedOS != nil:
+			report.ActiveBackend = lockedOS.Name
+			report.ActiveState = ProbeStateLocked
+			report.ActiveReasonCode = lockedOS.ReasonCode
+		default:
+			report.ActiveState = ProbeStateUnavailable
+			report.ActiveReasonCode = "no_backend_available"
+		}
+	}
+
+	for index := range probes {
+		if report.ActiveBackend != "" && probes[index].Name == report.ActiveBackend {
+			probes[index].Active = true
+		}
+	}
+	report.Backends = probes
+	return report
+}
+
+func probeSingleBackend(ctx context.Context, backend Backend) BackendProbe {
+	if prober, ok := backend.(MetadataProber); ok {
+		return prober.ProbeMetadata(ctx)
+	}
+	if available, _ := backend.Available(ctx); available {
+		return BackendProbe{
+			Name:       backend.Name(),
+			State:      ProbeStateReady,
+			ReasonCode: "backend_ready",
+		}
+	}
+	return BackendProbe{
+		Name:       backend.Name(),
+		State:      ProbeStateUnavailable,
+		ReasonCode: "backend_unavailable",
+	}
 }
 
 func encodeStoredSecret(secret string) string {

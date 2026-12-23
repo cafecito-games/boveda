@@ -1241,6 +1241,77 @@
       }
     },
     {
+      "path": "doctor",
+      "use": "doctor",
+      "short": "Run read-only local and optional online diagnostic checks",
+      "subcommands": [
+        {
+          "path": "doctor security",
+          "use": "security",
+          "short": "Run read-only security checks on local credential storage, broker sinks, provenance, and active session",
+          "flags": [
+            {
+              "name": "agent-config",
+              "type": "string",
+              "usage": "Optional path to agent.yaml to inspect its configured broker sink and endpoint without starting the daemon"
+            },
+            {
+              "name": "broker-group",
+              "type": "string",
+              "usage": "Expected operator-managed group name or numeric GID allowed read-only access to a broker token sink"
+            },
+            {
+              "name": "expected-listener",
+              "type": "string",
+              "usage": "Expected Boveda listener for --online verification (workload or admin)"
+            },
+            {
+              "name": "online",
+              "type": "bool",
+              "default": "false",
+              "usage": "Call GET /v1/auth/whoami once using an existing unexpired session or token file without refresh or redirects"
+            },
+            {
+              "name": "receipt",
+              "type": "string",
+              "usage": "Optional path to an independently verified installation receipt JSON file"
+            },
+            {
+              "name": "strict",
+              "type": "bool",
+              "default": "false",
+              "usage": "Fail (exit 1) on warnings and unknowns in addition to failures"
+            }
+          ],
+          "security": {
+            "mutates_state": false,
+            "emits_credentials": false,
+            "requires_admin": false,
+            "supports_secure_output": false,
+            "risk": "low",
+            "effects": [
+              "metadata_read"
+            ],
+            "conflicts": [
+              {
+                "reason": "--expected-listener requires --online",
+                "all_of": [
+                  {
+                    "flag": "expected-listener",
+                    "present": true
+                  },
+                  {
+                    "flag": "online",
+                    "bool": false
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "path": "env",
       "use": "env",
       "short": "Manage environments inside a project (Admin Listener)",

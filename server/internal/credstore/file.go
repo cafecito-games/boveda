@@ -121,6 +121,95 @@ func (f *FileBackend) Available(_ context.Context) (bool, string) {
 	}
 }
 
+// ProbeMetadata inspects the encrypted-file vault without following symlinks
+// (including ancestor symlinks), blocking on FIFOs, prompting for a passphrase,
+// decrypting entries, or mutating disk state.
+func (f *FileBackend) ProbeMetadata(_ context.Context) BackendProbe {
+	path := f.Path()
+	if path == "" {
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "file_vault_path_missing",
+		}
+	}
+
+	data, exists, reason := readVaultFileForProbe(path)
+	if reason != "" {
+		state := ProbeStateMalformed
+		if reason == "file_vault_unreadable" {
+			state = ProbeStateUnknown
+		}
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      state,
+			ReasonCode: reason,
+		}
+	}
+	if !exists {
+		if strings.TrimSpace(f.options.KeyFilePath) != "" ||
+			strings.TrimSpace(f.options.PassphraseFilePath) != "" ||
+			f.options.Passphrase != "" {
+			return BackendProbe{
+				Name:       f.Name(),
+				State:      ProbeStateReady,
+				ReasonCode: "file_vault_uninitialized_ready",
+			}
+		}
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateReady,
+			ReasonCode: "file_vault_uninitialized",
+		}
+	}
+
+	var vaultFile encryptedVaultFile
+	if err := json.Unmarshal(data, &vaultFile); err != nil ||
+		vaultFile.Version != encryptedVaultVersion ||
+		validateKDFHeader(vaultFile.KDF) != nil {
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateMalformed,
+			ReasonCode: "file_vault_malformed",
+		}
+	}
+
+	switch vaultFile.KDF.Algorithm {
+	case kdfAlgorithmKeyFile:
+		if strings.TrimSpace(f.options.KeyFilePath) != "" {
+			return BackendProbe{
+				Name:       f.Name(),
+				State:      ProbeStateReady,
+				ReasonCode: "file_vault_keyfile_configured",
+			}
+		}
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateLocked,
+			ReasonCode: "file_vault_keyfile_unset",
+		}
+	case kdfAlgorithmArgon2id:
+		if strings.TrimSpace(f.options.PassphraseFilePath) != "" || f.options.Passphrase != "" {
+			return BackendProbe{
+				Name:       f.Name(),
+				State:      ProbeStateReady,
+				ReasonCode: "file_vault_passphrase_configured",
+			}
+		}
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateLocked,
+			ReasonCode: "file_vault_locked",
+		}
+	default:
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      ProbeStateMalformed,
+			ReasonCode: "file_vault_malformed",
+		}
+	}
+}
+
 // PreflightWrite verifies the encrypted-file vault can be opened or initialized
 // with the configured key material without modifying disk state.
 func (f *FileBackend) PreflightWrite(_ context.Context) error {

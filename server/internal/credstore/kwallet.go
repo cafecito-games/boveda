@@ -103,6 +103,30 @@ func (w *KWalletBackend) Available(ctx context.Context) (bool, string) {
 	return true, fmt.Sprintf("KDE Wallet active (%s)", w.wallet())
 }
 
+// ProbeMetadata checks local KWallet prerequisites without invoking kwallet-query,
+// which can trigger an interactive KDE Wallet unlock dialog.
+func (w *KWalletBackend) ProbeMetadata(_ context.Context) BackendProbe {
+	if _, err := w.lookPath("kwallet-query"); err != nil {
+		return BackendProbe{
+			Name:       w.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "kwallet_cli_missing",
+		}
+	}
+	if !w.hasSessionBus() {
+		return BackendProbe{
+			Name:       w.Name(),
+			State:      ProbeStateUnavailable,
+			ReasonCode: "dbus_session_missing",
+		}
+	}
+	return BackendProbe{
+		Name:       w.Name(),
+		State:      ProbeStateUnknown,
+		ReasonCode: "kwallet_probe_non_interactive",
+	}
+}
+
 // Set writes an encoded secret to KDE Wallet via stdin.
 func (w *KWalletBackend) Set(ctx context.Context, account, secret string) error {
 	trimmedAccount := strings.TrimSpace(account)
