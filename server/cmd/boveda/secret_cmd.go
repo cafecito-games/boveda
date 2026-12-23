@@ -368,6 +368,7 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 		contentType     string
 		expectedVersion int
 		createFolders   bool
+		planOpts        planModeOptions
 	)
 
 	cmd := &cobra.Command{
@@ -375,6 +376,10 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 		Short: "Create or update a secret preserving exact bytes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
 				return usageError("--project and --env are required")
 			}
@@ -397,7 +402,6 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 			}
 
 			var rawBytes []byte
-			var err error
 			switch {
 			case strings.TrimSpace(fromFile) != "":
 				rawBytes, err = os.ReadFile(fromFile)
@@ -444,6 +448,28 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				return err
 			}
 
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationSecretPut,
+					SecretPut: &client.PlanSecretPutInput{
+						Project:         project,
+						Environment:     env,
+						Path:            request.Path,
+						Name:            args[0],
+						Value:           request.Value,
+						Encoding:        request.Encoding,
+						ContentType:     request.ContentType,
+						Notes:           request.Notes,
+						ExpectedVersion: request.ExpectedVersion,
+						CreateFolders:   request.CreateFolders,
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
+			}
+
 			item, err := apiClient.PutSecret(cmd.Context(), project, env, args[0], request)
 			if err != nil {
 				return apiError(err)
@@ -480,13 +506,14 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 	flags.StringVar(&contentType, "content-type", "", "Optional MIME content type")
 	flags.IntVar(&expectedVersion, "expected-version", 0, "Require current version match for optimistic concurrency")
 	flags.BoolVar(&createFolders, "create-folders", true, "Automatically create missing intermediate folders")
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        false,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskMedium,
-		Effects:              []SecurityEffect{EffectCredentialAccess, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead, EffectRemoteWrite},
 		Conflicts: []SecurityModeConflict{
 			{
 				Reason: "cannot combine --from-file with --stdin",
@@ -499,6 +526,19 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 			{
 				Reason: "cannot combine --stdin with --value",
 				AllOf:  []SecurityFlagPredicate{flagBool("stdin", true), flagChanged("value", true)},
+			},
+			planModeConflict(),
+		},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --dry-run, reads the candidate secret input and requests a server-computed redacted preview without modifying vault state.",
+				AllOf:                []SecurityFlagPredicate{flagBool("dry-run", true)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectMetadataRead},
 			},
 		},
 	})
@@ -520,6 +560,7 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 		project    string
 		env        string
 		folderPath string
+		planOpts   planModeOptions
 	)
 
 	cmd := &cobra.Command{
@@ -527,6 +568,10 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 		Short: "Delete a secret",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
 				return usageError("--project and --env are required")
 			}
@@ -534,6 +579,21 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
+			}
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationSecretDelete,
+					SecretDelete: &client.PlanSecretDeleteInput{
+						Project:     project,
+						Environment: env,
+						Path:        folderPath,
+						Name:        args[0],
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
 			}
 			if err := apiClient.DeleteSecret(cmd.Context(), project, env, folderPath, args[0]); err != nil {
 				return apiError(err)
@@ -555,13 +615,16 @@ func (app *cliApp) newSecretDeleteCommand() *cobra.Command {
 	flags := cmd.Flags()
 	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Folder path")
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        false,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectDestructive, EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(false)},
 	})
 	return cmd
 }
@@ -685,6 +748,7 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 		targetVersion   int
 		targetVerLegacy int
 		notes           string
+		planOpts        planModeOptions
 	)
 
 	cmd := &cobra.Command{
@@ -692,6 +756,10 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 		Short: "Roll back a secret to a historical version (creates a new head version)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
 				return usageError("--project and --env are required")
 			}
@@ -709,6 +777,24 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
+			}
+
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationSecretRollback,
+					SecretRollback: &client.PlanSecretRollbackInput{
+						Project:       project,
+						Environment:   env,
+						Path:          folderPath,
+						Name:          args[0],
+						TargetVersion: resolvedTarget,
+						Notes:         notes,
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
 			}
 
 			item, err := apiClient.RollbackSecret(cmd.Context(), project, env, args[0], client.RollbackSecretRequest{
@@ -742,13 +828,16 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 	flags.IntVar(&targetVersion, "to", 0, "Historical version number to restore")
 	flags.IntVar(&targetVerLegacy, "to-version", 0, "Alias for --to")
 	flags.StringVar(&notes, "notes", "", "Optional rollback notes")
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        false,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskMedium,
-		Effects:              []SecurityEffect{EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(false)},
 	})
 	return cmd
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -590,19 +591,25 @@ type applyIdentityResult struct {
 }
 
 func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
-	var filePath string
+	var (
+		filePath string
+		planOpts planModeOptions
+	)
 
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Declaratively create or update an identity from a YAML or JSON manifest",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(filePath) == "" {
 				return usageError("-f / --file is required (use '-' for stdin)")
 			}
 
 			var raw []byte
-			var err error
 			if strings.TrimSpace(filePath) == "-" {
 				raw, err = io.ReadAll(cmd.InOrStdin())
 				if err != nil {
@@ -621,13 +628,18 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 			if err := decoder.Decode(&manifest); err != nil {
 				return usageError("parse identity manifest: %v", err)
 			}
+			var trailing any
+			if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+				return usageError("parse identity manifest: unexpected trailing document or data")
+			}
 
 			manifest.Name = strings.TrimSpace(manifest.Name)
 			manifest.ID = strings.TrimSpace(manifest.ID)
 			if manifest.Name == "" {
 				return usageError("identity manifest requires 'name'")
 			}
-			if manifest.AuthType == "" {
+			explicitAuthType := strings.TrimSpace(manifest.AuthType)
+			if explicitAuthType == "" {
 				if manifest.OIDC != nil {
 					manifest.AuthType = client.AuthTypeOIDC
 				} else if manifest.IsAdmin {
@@ -635,6 +647,8 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				} else {
 					manifest.AuthType = client.AuthTypeUniversal
 				}
+			} else {
+				manifest.AuthType = explicitAuthType
 			}
 
 			resolvedOIDC, err := buildOIDCFromManifest(manifest.OIDC)
@@ -647,10 +661,36 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				return err
 			}
 
-			existingID := ""
+			if dryRun || approvePlanID != "" {
+				planInput := &client.PlanIdentityApplyInput{
+					ID:              manifest.ID,
+					Name:            manifest.Name,
+					Description:     manifest.Description,
+					AuthType:        explicitAuthType,
+					IsAdmin:         manifest.IsAdmin,
+					AgentAccess:     manifest.AgentAccess,
+					Disabled:        manifest.Disabled,
+					NetworkScope:    manifest.NetworkScope,
+					AllowedCIDRs:    manifest.AllowedCIDRs,
+					TokenTTLSeconds: manifest.TokenTTLSeconds,
+					MaxTTLSeconds:   manifest.MaxTTLSeconds,
+					Policies:        manifest.Policies,
+					OIDC:            resolvedOIDC,
+				}
+				planReq := client.PlanRequest{
+					Operation:     client.PlanOperationIdentityApply,
+					IdentityApply: planInput,
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
+			}
+
+			var existingIdentity *client.Identity
 			if manifest.ID != "" {
 				if existing, getErr := apiClient.GetIdentity(cmd.Context(), manifest.ID); getErr == nil {
-					existingID = existing.ID
+					existingIdentity = &existing
 				} else if !client.IsNotFound(getErr) {
 					return apiError(getErr)
 				}
@@ -659,20 +699,30 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				if listErr != nil {
 					return apiError(listErr)
 				}
+				var matches []client.Identity
 				for _, candidate := range listed.Identities {
 					if candidate.Name == manifest.Name {
-						existingID = candidate.ID
-						break
+						matches = append(matches, candidate)
 					}
+				}
+				if len(matches) > 1 {
+					return usageError("ambiguous identity name %q matches %d identities; specify 'id' explicitly", manifest.Name, len(matches))
+				}
+				if len(matches) == 1 {
+					match := matches[0]
+					existingIdentity = &match
 				}
 			}
 
 			var identity client.Identity
 			action := "created"
-			if existingID != "" {
+			if existingIdentity != nil {
+				if explicitAuthType != "" && explicitAuthType != existingIdentity.AuthType {
+					return usageError("cannot change auth_type of identity %q from %q to %q", existingIdentity.ID, existingIdentity.AuthType, explicitAuthType)
+				}
 				action = "updated"
 				updateReq := buildUpdateRequestFromManifest(manifest, resolvedOIDC)
-				identity, err = apiClient.UpdateIdentity(cmd.Context(), existingID, updateReq)
+				identity, err = apiClient.UpdateIdentity(cmd.Context(), existingIdentity.ID, updateReq)
 				if err != nil {
 					return apiError(err)
 				}
@@ -681,6 +731,7 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				if manifest.AgentAccess != nil {
 					createAgentAccess = strings.TrimSpace(*manifest.AgentAccess)
 				}
+				disabledOnCreate := manifest.Disabled != nil && *manifest.Disabled
 				identity, err = apiClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
 					ID:              manifest.ID,
 					Name:            manifest.Name,
@@ -688,6 +739,7 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 					AuthType:        manifest.AuthType,
 					IsAdmin:         manifest.IsAdmin,
 					AgentAccess:     createAgentAccess,
+					Disabled:        disabledOnCreate,
 					NetworkScope:    manifest.NetworkScope,
 					AllowedCIDRs:    manifest.AllowedCIDRs,
 					TokenTTLSeconds: manifest.TokenTTLSeconds,
@@ -697,15 +749,6 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 				})
 				if err != nil {
 					return apiError(err)
-				}
-				if manifest.Disabled != nil && *manifest.Disabled {
-					disabledVal := true
-					identity, err = apiClient.UpdateIdentity(cmd.Context(), identity.ID, client.UpdateIdentityRequest{
-						Disabled: &disabledVal,
-					})
-					if err != nil {
-						return apiError(err)
-					}
 				}
 			}
 
@@ -721,13 +764,16 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Path to YAML/JSON identity manifest, or '-' for stdin")
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        true,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectAccessChange, EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(true)},
 	})
 	return cmd
 }

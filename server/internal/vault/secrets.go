@@ -198,26 +198,44 @@ func (v *Vault) DeleteProject(ctx context.Context, caller *Caller, slug string) 
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executeDeleteProjectLocked(ctx, caller, slug)
+}
+
+func (v *Vault) executeDeleteProjectLocked(ctx context.Context, caller *Caller, slug string) error {
 	if _, exists := v.projects[slug]; !exists {
 		return fmt.Errorf("%w: project %q", model.ErrNotFound, slug)
 	}
 
-	for _, secretMap := range v.secrets[slug] {
-		for _, record := range secretMap {
+	envSlugs := make([]string, 0, len(v.secrets[slug]))
+	for envSlug := range v.secrets[slug] {
+		envSlugs = append(envSlugs, envSlug)
+	}
+	slices.Sort(envSlugs)
+
+	for _, envSlug := range envSlugs {
+		secretMap := v.secrets[slug][envSlug]
+		secretKeys := make([]string, 0, len(secretMap))
+		for key := range secretMap {
+			secretKeys = append(secretKeys, key)
+		}
+		slices.Sort(secretKeys)
+		for _, key := range secretKeys {
+			record := secretMap[key]
 			objectKey := model.SecretObjectKey(record.Project, record.Environment, record.Path, record.Name)
 			if err := v.store.Delete(ctx, objectKey); err != nil {
-				return fmt.Errorf("delete secret object %q: %w", objectKey, err)
+				return &storageCommitError{err: fmt.Errorf("delete secret object %q: %w", objectKey, err)}
 			}
+			delete(secretMap, key)
 		}
 	}
 
 	if err := v.store.Delete(ctx, model.ProjectMetaObjectKey(slug)); err != nil {
-		return fmt.Errorf("delete project metadata %q: %w", slug, err)
+		return &storageCommitError{err: fmt.Errorf("delete project metadata %q: %w", slug, err)}
 	}
 
 	if v.keyring.DeleteProjectDEK(slug) {
 		if err := v.persistKeyringLocked(ctx); err != nil {
-			return err
+			return &storageCommitError{err: err}
 		}
 	}
 
@@ -298,6 +316,10 @@ func (v *Vault) DeleteEnvironment(ctx context.Context, caller *Caller, projectSl
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executeDeleteEnvironmentLocked(ctx, caller, projectSlug, environmentSlug)
+}
+
+func (v *Vault) executeDeleteEnvironmentLocked(ctx context.Context, caller *Caller, projectSlug, environmentSlug string) error {
 	existing, exists := v.projects[projectSlug]
 	if !exists {
 		return fmt.Errorf("%w: project %q", model.ErrNotFound, projectSlug)
@@ -306,11 +328,20 @@ func (v *Vault) DeleteEnvironment(ctx context.Context, caller *Caller, projectSl
 		return fmt.Errorf("%w: environment %q in project %q", model.ErrNotFound, environmentSlug, projectSlug)
 	}
 
-	for _, record := range v.secrets[projectSlug][environmentSlug] {
+	secretMap := v.secrets[projectSlug][environmentSlug]
+	secretKeys := make([]string, 0, len(secretMap))
+	for key := range secretMap {
+		secretKeys = append(secretKeys, key)
+	}
+	slices.Sort(secretKeys)
+
+	for _, key := range secretKeys {
+		record := secretMap[key]
 		objectKey := model.SecretObjectKey(record.Project, record.Environment, record.Path, record.Name)
 		if err := v.store.Delete(ctx, objectKey); err != nil {
-			return fmt.Errorf("delete secret object %q: %w", objectKey, err)
+			return &storageCommitError{err: fmt.Errorf("delete secret object %q: %w", objectKey, err)}
 		}
+		delete(secretMap, key)
 	}
 
 	updatedProject := cloneProject(existing)
@@ -318,7 +349,7 @@ func (v *Vault) DeleteEnvironment(ctx context.Context, caller *Caller, projectSl
 	updatedProject.UpdatedAt = v.currentTime().UTC()
 
 	if err := v.persistProjectLocked(ctx, &updatedProject); err != nil {
-		return err
+		return &storageCommitError{err: err}
 	}
 
 	v.projects[projectSlug] = &updatedProject
@@ -516,18 +547,9 @@ func (v *Vault) DeleteFolder(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := model.ValidateSlug(projectSlug); err != nil {
-		return err
-	}
-	if err := model.ValidateSlug(environmentSlug); err != nil {
-		return err
-	}
-	folderPath, err := model.NormalizeFolderPath(rawPath)
+	folderPath, err := validateDeleteFolderInput(projectSlug, environmentSlug, rawPath)
 	if err != nil {
 		return err
-	}
-	if folderPath == "/" {
-		return fmt.Errorf("%w: root folder '/' cannot be deleted", model.ErrInvalidInput)
 	}
 	if err := v.authorizeOperation(ctx, caller, model.OperationFolderDelete, "folder.delete", projectSlug, environmentSlug, folderPath, ""); err != nil {
 		return err
@@ -536,16 +558,37 @@ func (v *Vault) DeleteFolder(
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executeDeleteFolderLocked(ctx, caller, projectSlug, environmentSlug, folderPath, recursive)
+}
+
+func validateDeleteFolderInput(projectSlug, environmentSlug, rawPath string) (string, error) {
+	if err := model.ValidateSlug(projectSlug); err != nil {
+		return "", err
+	}
+	if err := model.ValidateSlug(environmentSlug); err != nil {
+		return "", err
+	}
+	folderPath, err := model.NormalizeFolderPath(rawPath)
+	if err != nil {
+		return "", err
+	}
+	if folderPath == "/" {
+		return "", fmt.Errorf("%w: root folder '/' cannot be deleted", model.ErrInvalidInput)
+	}
+	return folderPath, nil
+}
+
+func (v *Vault) collectFolderDeleteTargetsLocked(projectSlug, environmentSlug, folderPath string) (*model.Project, *model.Environment, []string, []*model.SecretRecord, error) {
 	existing, exists := v.projects[projectSlug]
 	if !exists {
-		return fmt.Errorf("%w: project %q", model.ErrNotFound, projectSlug)
+		return nil, nil, nil, nil, fmt.Errorf("%w: project %q", model.ErrNotFound, projectSlug)
 	}
 	environment, envExists := existing.Environments[environmentSlug]
 	if !envExists {
-		return fmt.Errorf("%w: environment %q", model.ErrNotFound, environmentSlug)
+		return nil, nil, nil, nil, fmt.Errorf("%w: environment %q", model.ErrNotFound, environmentSlug)
 	}
 	if !slices.Contains(environment.Folders, folderPath) {
-		return fmt.Errorf("%w: folder %q", model.ErrNotFound, folderPath)
+		return nil, nil, nil, nil, fmt.Errorf("%w: folder %q", model.ErrNotFound, folderPath)
 	}
 
 	var childFolders []string
@@ -554,6 +597,7 @@ func (v *Vault) DeleteFolder(
 			childFolders = append(childFolders, candidate)
 		}
 	}
+	slices.Sort(childFolders)
 
 	var affectedSecrets []*model.SecretRecord
 	for _, record := range v.secrets[projectSlug][environmentSlug] {
@@ -561,27 +605,86 @@ func (v *Vault) DeleteFolder(
 			affectedSecrets = append(affectedSecrets, record)
 		}
 	}
+	slices.SortFunc(affectedSecrets, func(left, right *model.SecretRecord) int {
+		if pathCmp := cmp.Compare(left.Path, right.Path); pathCmp != 0 {
+			return pathCmp
+		}
+		return cmp.Compare(left.Name, right.Name)
+	})
+	return existing, environment, childFolders, affectedSecrets, nil
+}
+
+func (v *Vault) authorizeFolderDescendantsLocked(
+	ctx context.Context,
+	caller *Caller,
+	auditAction string,
+	projectSlug string,
+	environmentSlug string,
+	folderPath string,
+	childFolders []string,
+	affectedSecrets []*model.SecretRecord,
+) error {
+	for _, childFolder := range childFolders {
+		decision := policy.Evaluate(policy.Request{
+			Identity:    caller.Identity,
+			Action:      model.ActionDelete,
+			Operation:   model.OperationFolderDelete,
+			Project:     projectSlug,
+			Environment: environmentSlug,
+			Path:        childFolder,
+			Listener:    caller.Listener,
+			SourceIP:    caller.SourceIP,
+		})
+		if !decision.Allowed {
+			v.recordCallerAudit(ctx, caller, auditAction, projectSlug, environmentSlug, folderPath, "", "denied", "forbidden", "insufficient permission for recursive descendant deletion")
+			return fmt.Errorf("%w: insufficient permission to recursively delete one or more descendants under folder %q", model.ErrForbidden, folderPath)
+		}
+	}
+	for _, record := range affectedSecrets {
+		secretPath := model.JoinSecretPath(record.Path, record.Name)
+		decision := policy.Evaluate(policy.Request{
+			Identity:    caller.Identity,
+			Action:      model.ActionDelete,
+			Operation:   model.OperationSecretDelete,
+			Project:     projectSlug,
+			Environment: environmentSlug,
+			Path:        secretPath,
+			Listener:    caller.Listener,
+			SourceIP:    caller.SourceIP,
+		})
+		if !decision.Allowed {
+			v.recordCallerAudit(ctx, caller, auditAction, projectSlug, environmentSlug, folderPath, "", "denied", "forbidden", "insufficient permission for recursive descendant deletion")
+			return fmt.Errorf("%w: insufficient permission to recursively delete one or more descendants under folder %q", model.ErrForbidden, folderPath)
+		}
+	}
+	return nil
+}
+
+func (v *Vault) executeDeleteFolderLocked(
+	ctx context.Context,
+	caller *Caller,
+	projectSlug string,
+	environmentSlug string,
+	folderPath string,
+	recursive bool,
+) error {
+	existing, environment, childFolders, affectedSecrets, err := v.collectFolderDeleteTargetsLocked(projectSlug, environmentSlug, folderPath)
+	if err != nil {
+		return err
+	}
 
 	if !recursive && (len(childFolders) > 0 || len(affectedSecrets) > 0) {
-		return fmt.Errorf("%w: folder %q contains %d child folders and %d secrets", model.ErrFolderNotEmpty, folderPath, len(childFolders), len(affectedSecrets))
+		return fmt.Errorf("%w: folder %q is not empty; pass recursive=true to delete nested contents", model.ErrFolderNotEmpty, folderPath)
 	}
 
 	if recursive {
-		for _, childFolder := range childFolders {
-			if err := v.authorizeOperation(ctx, caller, model.OperationFolderDelete, "folder.delete", projectSlug, environmentSlug, childFolder, ""); err != nil {
-				return err
-			}
-		}
-		for _, record := range affectedSecrets {
-			secretPath := model.JoinSecretPath(record.Path, record.Name)
-			if err := v.authorizeOperation(ctx, caller, model.OperationSecretDelete, "folder.delete", projectSlug, environmentSlug, secretPath, record.Name); err != nil {
-				return err
-			}
+		if err := v.authorizeFolderDescendantsLocked(ctx, caller, "folder.delete", projectSlug, environmentSlug, folderPath, childFolders, affectedSecrets); err != nil {
+			return err
 		}
 		for _, record := range affectedSecrets {
 			objectKey := model.SecretObjectKey(record.Project, record.Environment, record.Path, record.Name)
 			if err := v.store.Delete(ctx, objectKey); err != nil {
-				return fmt.Errorf("delete secret object %q: %w", objectKey, err)
+				return &storageCommitError{err: fmt.Errorf("delete secret object %q: %w", objectKey, err)}
 			}
 			delete(v.secrets[projectSlug][environmentSlug], secretMapKey(record.Path, record.Name))
 		}
@@ -599,7 +702,7 @@ func (v *Vault) DeleteFolder(
 	updatedProject.UpdatedAt = v.currentTime().UTC()
 
 	if err := v.persistProjectLocked(ctx, &updatedProject); err != nil {
-		return err
+		return &storageCommitError{err: err}
 	}
 	v.projects[projectSlug] = &updatedProject
 
@@ -816,17 +919,8 @@ func (v *Vault) PutSecret(
 	if err := ctx.Err(); err != nil {
 		return model.SecretItem{}, err
 	}
-	if err := model.ValidateSlug(projectSlug); err != nil {
-		return model.SecretItem{}, err
-	}
-	if err := model.ValidateSlug(environmentSlug); err != nil {
-		return model.SecretItem{}, err
-	}
-	folderPath, err := model.NormalizeFolderPath(request.Path)
+	folderPath, rawBytes, err := validatePutSecretInput(projectSlug, environmentSlug, name, request)
 	if err != nil {
-		return model.SecretItem{}, err
-	}
-	if err := model.ValidateSecretName(name); err != nil {
 		return model.SecretItem{}, err
 	}
 
@@ -841,14 +935,43 @@ func (v *Vault) PutSecret(
 	})
 	defer func() { _ = span.End(observe.SpanStatusOK) }()
 
-	rawBytes, err := model.DecodeSecretBytes(request.Value, request.Encoding)
-	if err != nil {
-		return model.SecretItem{}, err
-	}
-
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executePutSecretLocked(ctx, caller, projectSlug, environmentSlug, folderPath, name, rawBytes, request)
+}
+
+func validatePutSecretInput(projectSlug, environmentSlug, name string, request model.PutSecretRequest) (string, []byte, error) {
+	if err := model.ValidateSlug(projectSlug); err != nil {
+		return "", nil, err
+	}
+	if err := model.ValidateSlug(environmentSlug); err != nil {
+		return "", nil, err
+	}
+	folderPath, err := model.NormalizeFolderPath(request.Path)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := model.ValidateSecretName(name); err != nil {
+		return "", nil, err
+	}
+	rawBytes, err := model.DecodeSecretBytes(request.Value, request.Encoding)
+	if err != nil {
+		return "", nil, err
+	}
+	return folderPath, rawBytes, nil
+}
+
+func (v *Vault) executePutSecretLocked(
+	ctx context.Context,
+	caller *Caller,
+	projectSlug string,
+	environmentSlug string,
+	folderPath string,
+	name string,
+	rawBytes []byte,
+	request model.PutSecretRequest,
+) (model.SecretItem, error) {
 	project, exists := v.projects[projectSlug]
 	if !exists {
 		return model.SecretItem{}, fmt.Errorf("%w: project %q", model.ErrNotFound, projectSlug)
@@ -873,7 +996,7 @@ func (v *Vault) PutSecret(
 		updatedEnvironment.Folders = ensureRootAndSortFolders(append(updatedEnvironment.Folders, model.AncestorFolders(folderPath)...))
 		updatedProject.UpdatedAt = now
 		if err := v.persistProjectLocked(ctx, &updatedProject); err != nil {
-			return model.SecretItem{}, err
+			return model.SecretItem{}, &storageCommitError{err: err}
 		}
 		v.projects[projectSlug] = &updatedProject
 	}
@@ -929,7 +1052,7 @@ func (v *Vault) PutSecret(
 	}
 
 	if err := v.persistSecretLocked(ctx, &updatedRecord); err != nil {
-		return model.SecretItem{}, err
+		return model.SecretItem{}, &storageCommitError{err: err}
 	}
 
 	if v.secrets[projectSlug] == nil {
@@ -956,17 +1079,8 @@ func (v *Vault) DeleteSecret(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := model.ValidateSlug(projectSlug); err != nil {
-		return err
-	}
-	if err := model.ValidateSlug(environmentSlug); err != nil {
-		return err
-	}
-	folderPath, err := model.NormalizeFolderPath(rawPath)
+	folderPath, err := validateSecretCoordinate(projectSlug, environmentSlug, rawPath, name)
 	if err != nil {
-		return err
-	}
-	if err := model.ValidateSecretName(name); err != nil {
 		return err
 	}
 
@@ -984,6 +1098,35 @@ func (v *Vault) DeleteSecret(
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executeDeleteSecretLocked(ctx, caller, projectSlug, environmentSlug, folderPath, name)
+}
+
+func validateSecretCoordinate(projectSlug, environmentSlug, rawPath, name string) (string, error) {
+	if err := model.ValidateSlug(projectSlug); err != nil {
+		return "", err
+	}
+	if err := model.ValidateSlug(environmentSlug); err != nil {
+		return "", err
+	}
+	folderPath, err := model.NormalizeFolderPath(rawPath)
+	if err != nil {
+		return "", err
+	}
+	if err := model.ValidateSecretName(name); err != nil {
+		return "", err
+	}
+	return folderPath, nil
+}
+
+func (v *Vault) executeDeleteSecretLocked(
+	ctx context.Context,
+	caller *Caller,
+	projectSlug string,
+	environmentSlug string,
+	folderPath string,
+	name string,
+) error {
+	secretPath := model.JoinSecretPath(folderPath, name)
 	record, exists := v.findSecretLocked(projectSlug, environmentSlug, folderPath, name)
 	if !exists {
 		return fmt.Errorf("%w: secret %s", model.ErrNotFound, secretPath)
@@ -991,7 +1134,7 @@ func (v *Vault) DeleteSecret(
 
 	objectKey := model.SecretObjectKey(record.Project, record.Environment, record.Path, record.Name)
 	if err := v.store.Delete(ctx, objectKey); err != nil {
-		return fmt.Errorf("delete secret object %q: %w", objectKey, err)
+		return &storageCommitError{err: fmt.Errorf("delete secret object %q: %w", objectKey, err)}
 	}
 	delete(v.secrets[projectSlug][environmentSlug], secretMapKey(folderPath, name))
 
@@ -1086,21 +1229,9 @@ func (v *Vault) RollbackSecret(
 	if err := ctx.Err(); err != nil {
 		return model.SecretItem{}, err
 	}
-	if err := model.ValidateSlug(projectSlug); err != nil {
-		return model.SecretItem{}, err
-	}
-	if err := model.ValidateSlug(environmentSlug); err != nil {
-		return model.SecretItem{}, err
-	}
-	folderPath, err := model.NormalizeFolderPath(request.Path)
+	folderPath, err := validateRollbackSecretInput(projectSlug, environmentSlug, name, request)
 	if err != nil {
 		return model.SecretItem{}, err
-	}
-	if err := model.ValidateSecretName(name); err != nil {
-		return model.SecretItem{}, err
-	}
-	if request.TargetVersion <= 0 {
-		return model.SecretItem{}, fmt.Errorf("%w: target_version must be a positive integer", model.ErrInvalidInput)
 	}
 
 	secretPath := model.JoinSecretPath(folderPath, name)
@@ -1117,6 +1248,30 @@ func (v *Vault) RollbackSecret(
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	return v.executeRollbackSecretLocked(ctx, caller, projectSlug, environmentSlug, folderPath, name, request)
+}
+
+func validateRollbackSecretInput(projectSlug, environmentSlug, name string, request model.RollbackSecretRequest) (string, error) {
+	folderPath, err := validateSecretCoordinate(projectSlug, environmentSlug, request.Path, name)
+	if err != nil {
+		return "", err
+	}
+	if request.TargetVersion <= 0 {
+		return "", fmt.Errorf("%w: target_version must be a positive integer", model.ErrInvalidInput)
+	}
+	return folderPath, nil
+}
+
+func (v *Vault) executeRollbackSecretLocked(
+	ctx context.Context,
+	caller *Caller,
+	projectSlug string,
+	environmentSlug string,
+	folderPath string,
+	name string,
+	request model.RollbackSecretRequest,
+) (model.SecretItem, error) {
+	secretPath := model.JoinSecretPath(folderPath, name)
 	existing, exists := v.findSecretLocked(projectSlug, environmentSlug, folderPath, name)
 	if !exists {
 		return model.SecretItem{}, fmt.Errorf("%w: secret %s", model.ErrNotFound, secretPath)
@@ -1166,7 +1321,7 @@ func (v *Vault) RollbackSecret(
 	}
 
 	if err := v.persistSecretLocked(ctx, &updatedRecord); err != nil {
-		return model.SecretItem{}, err
+		return model.SecretItem{}, &storageCommitError{err: err}
 	}
 
 	v.secrets[projectSlug][environmentSlug][secretMapKey(folderPath, name)] = &updatedRecord

@@ -19,7 +19,9 @@ func WorkloadOpenAPISpec() *huma.OpenAPI {
 	mux := http.NewServeMux()
 	humaAPI := NewWorkloadAPI(mux)
 	RegisterWorkloadOperations(humaAPI, Dependencies{}, model.ListenerWorkload)
-	return humaAPI.OpenAPI()
+	spec := humaAPI.OpenAPI()
+	sanitizeOpenAPISpec(spec)
+	return spec
 }
 
 // AdminOpenAPISpec constructs the OpenAPI 3.1 specification for the
@@ -29,13 +31,13 @@ func AdminOpenAPISpec() *huma.OpenAPI {
 	humaAPI := NewAdminAPI(mux)
 	RegisterAdminOperations(humaAPI, Dependencies{}, model.ListenerAdmin)
 	spec := humaAPI.OpenAPI()
-	sanitizeAdminOpenAPISpec(spec)
+	sanitizeOpenAPISpec(spec)
 	return spec
 }
 
-// sanitizeAdminOpenAPISpec removes storage-only fields that are stripped by
+// sanitizeOpenAPISpec removes storage-only fields that are stripped by
 // Identity.Sanitized() before any HTTP response is serialized.
-func sanitizeAdminOpenAPISpec(spec *huma.OpenAPI) {
+func sanitizeOpenAPISpec(spec *huma.OpenAPI) {
 	if spec == nil || spec.Components == nil || spec.Components.Schemas == nil {
 		return
 	}

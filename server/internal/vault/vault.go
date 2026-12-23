@@ -83,6 +83,9 @@ type Vault struct {
 	activeKEK   []byte
 	keyring     *crypto.Keyring
 	tokenSigner *auth.TokenSigner
+	instanceID  string
+	planHMACKey []byte
+	plans       map[string]*storedPlan
 	projects    map[string]*model.Project
 	secrets     map[string]map[string]map[string]*model.SecretRecord
 	identities  map[string]*model.Identity
@@ -206,6 +209,17 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 	)
 	auditCtx, auditCancel := context.WithCancel(context.Background())
 
+	instanceID, err := generateHexID("inst_", instanceIDRandomBytes)
+	if err != nil {
+		auditCancel()
+		return nil, fmt.Errorf("generate vault instance ID: %w", err)
+	}
+	planHMACKey := make([]byte, planHMACKeyBytes)
+	if _, err := rand.Read(planHMACKey); err != nil {
+		auditCancel()
+		return nil, fmt.Errorf("generate plan HMAC key: %w", err)
+	}
+
 	vaultInstance := &Vault{
 		config:            cfg,
 		store:             store,
@@ -221,6 +235,9 @@ func Open(ctx context.Context, options Options) (*Vault, error) {
 		activeKEK:         bytes.Clone(kek),
 		keyring:           keyring,
 		tokenSigner:       tokenSigner,
+		instanceID:        instanceID,
+		planHMACKey:       planHMACKey,
+		plans:             make(map[string]*storedPlan),
 		projects:          make(map[string]*model.Project),
 		secrets:           make(map[string]map[string]map[string]*model.SecretRecord),
 		identities:        make(map[string]*model.Identity),
