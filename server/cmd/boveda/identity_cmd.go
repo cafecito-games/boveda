@@ -802,13 +802,15 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolvedServerURL, err := validateProtectedServerURL(connection.baseURL)
+			if err != nil {
+				return err
+			}
 
 			response, err := issuanceClient.CreateClientSecret(cmd.Context(), identityID, request)
 			if err != nil {
 				return formatIssuanceError("identity.secret.create", identityID, err)
 			}
-
-			resolvedServerURL := strings.TrimRight(strings.TrimSpace(connection.baseURL), "/")
 
 			switch destination.kind {
 			case credentialDestinationFile:

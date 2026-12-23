@@ -103,6 +103,10 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolvedServerURL, err := validateProtectedServerURL(connection.baseURL)
+			if err != nil {
+				return err
+			}
 
 			resolvedClientID := firstNonEmpty(clientID, os.Getenv(envBovedaClientID), connection.clientID)
 			resolvedClientSecret := firstNonEmpty(clientSecret, os.Getenv(envBovedaClientSecret), connection.clientSecret)
@@ -162,7 +166,6 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 				return runtimeError(errors.New("server response contained no access token"))
 			}
 
-			resolvedServerURL := strings.TrimRight(strings.TrimSpace(connection.baseURL), "/")
 			tokenExpiry := resolveTokenResponseExpiry(tokenResponse)
 
 			switch destination.kind {

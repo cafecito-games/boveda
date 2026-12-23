@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,6 +261,18 @@ func validateCredentialOutFileSyntax(rawPath string) (string, error) {
 	return absPath, nil
 }
 
+func validateProtectedServerURL(rawURL string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", usageError("server URL must be a valid http or https URL")
+	}
+	if parsed.User != nil {
+		return "", usageError("server URL must not contain embedded userinfo credentials")
+	}
+	return trimmed, nil
+}
+
 func validateCredentialProfileName(rawName string) (string, error) {
 	trimmed := strings.TrimSpace(rawName)
 	if trimmed == "" {
@@ -447,11 +461,56 @@ func checkCredentialPathNotGitTracked(absPath string) error {
 	if _, err := os.Stat(parentDir); err != nil {
 		return nil
 	}
+
+	inRepo, err := pathWithinGitRepository(parentDir)
+	if err != nil {
+		return fmt.Errorf("refusing to write credential to %q because git repository status could not be verified: %w", absPath, err)
+	}
+	if !inRepo {
+		return nil
+	}
+
+	var stderrBuf bytes.Buffer
 	gitCommand := exec.Command("git", "-C", parentDir, "ls-files", "--error-unmatch", "--", baseName)
-	if err := gitCommand.Run(); err == nil {
+	gitCommand.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	gitCommand.Stderr = &stderrBuf
+	err = gitCommand.Run()
+	if err == nil {
 		return fmt.Errorf("refusing to write credential to %q because it is tracked by git", absPath)
 	}
-	return nil
+
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.Contains(stderrBuf.String(), "did not match any file") {
+		return nil
+	}
+
+	detail := strings.TrimSpace(stderrBuf.String())
+	if detail == "" {
+		detail = err.Error()
+	}
+	return fmt.Errorf("refusing to write credential to %q inside git repository because git tracking status could not be verified: %s", absPath, detail)
+}
+
+func pathWithinGitRepository(parentDir string) (bool, error) {
+	if strings.TrimSpace(os.Getenv("GIT_DIR")) != "" || strings.TrimSpace(os.Getenv("GIT_WORK_TREE")) != "" {
+		return true, nil
+	}
+	current := filepath.Clean(parentDir)
+	for {
+		gitPath := filepath.Join(current, ".git")
+		_, err := os.Lstat(gitPath)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return true, fmt.Errorf("inspect %q: %w", gitPath, err)
+		}
+		next := filepath.Dir(current)
+		if next == current {
+			return false, nil
+		}
+		current = next
+	}
 }
 
 func generateCredentialTempName() (string, error) {
@@ -538,12 +597,14 @@ func compensateProvisionFailure(
 
 	identityID := createdIdentity.ID
 	if mintedSecret == nil {
-		// Secret creation failed after identity creation.
-		if isUncertainOutcomeError(causeErr) {
-			current, getErr := apiClient.GetIdentity(cleanupCtx, identityID)
-			if getErr != nil {
+		// Secret creation failed after identity creation. Because the server API does not support
+		// an atomic unchanged-state precondition on DELETE, inspect and preserve the identity
+		// rather than issuing an unconditional delete that could race with concurrent admin updates.
+		current, getErr := apiClient.GetIdentity(cleanupCtx, identityID)
+		if getErr != nil {
+			if isUncertainOutcomeError(causeErr) {
 				return runtimeError(fmt.Errorf(
-					"mint client secret for newly created identity %q failed with unknown outcome: %v; cleanup check failed (%v); inspect `boveda identity get %s` and `boveda audit list`, revoke any unintended secret, or delete with `boveda identity delete %s`",
+					"mint client secret for newly created identity %q failed with unknown outcome: %v; cleanup check failed (%v); identity preserved; inspect `boveda identity get %s` and `boveda audit list`, revoke any unintended secret, or delete with `boveda identity delete %s`",
 					identityID,
 					cleanCause,
 					sanitizeSecretError(getErr, secretsToRedact...),
@@ -551,70 +612,46 @@ func compensateProvisionFailure(
 					identityID,
 				))
 			}
-			if !isProvisionedIdentityUnchanged(current, createdIdentity, "") {
-				return runtimeError(fmt.Errorf(
-					"mint client secret for newly created identity %q failed with unknown outcome: %v; cleanup preserved identity %q because it is no longer unchanged (%d client secret(s) present); inspect `boveda identity get %s` and reconcile manually",
-					identityID,
-					cleanCause,
-					identityID,
-					len(current.ClientSecrets),
-					identityID,
-				))
-			}
-			if delErr := apiClient.DeleteIdentity(cleanupCtx, identityID); delErr != nil {
-				return runtimeError(fmt.Errorf(
-					"mint client secret for newly created identity %q failed with unknown outcome: %v; cleanup failed to delete unchanged identity %q (%v); reconcile with `boveda identity delete %s`",
-					identityID,
-					cleanCause,
-					identityID,
-					sanitizeSecretError(delErr, secretsToRedact...),
-					identityID,
-				))
-			}
 			return runtimeError(fmt.Errorf(
-				"mint client secret failed with unknown outcome: %v; cleanup deleted unchanged newly created identity %q (reconcile `boveda audit list` before retrying)",
-				cleanCause,
-				identityID,
-			))
-		}
-
-		current, getErr := apiClient.GetIdentity(cleanupCtx, identityID)
-		if getErr != nil {
-			return runtimeError(fmt.Errorf(
-				"mint client secret for newly created identity %q failed: %v; cleanup check failed (%v); inspect `boveda identity get %s` and delete if unused",
+				"mint client secret for newly created identity %q failed: %v; cleanup check failed (%v); identity preserved; inspect `boveda identity get %s` and delete if unused with `boveda identity delete %s`",
 				identityID,
 				cleanCause,
 				sanitizeSecretError(getErr, secretsToRedact...),
+				identityID,
 				identityID,
 			))
 		}
 		if !isProvisionedIdentityUnchanged(current, createdIdentity, "") {
 			return runtimeError(fmt.Errorf(
-				"mint client secret for newly created identity %q failed: %v; cleanup preserved identity %q because it was modified concurrently; inspect `boveda identity get %s`",
+				"mint client secret for newly created identity %q failed: %v; cleanup preserved identity %q because it is no longer unchanged (%d client secret(s) present); inspect `boveda identity get %s` and reconcile manually",
 				identityID,
 				cleanCause,
 				identityID,
+				len(current.ClientSecrets),
 				identityID,
 			))
 		}
-		if delErr := apiClient.DeleteIdentity(cleanupCtx, identityID); delErr != nil {
+		if isUncertainOutcomeError(causeErr) {
 			return runtimeError(fmt.Errorf(
-				"mint client secret for newly created identity %q failed: %v; cleanup failed to delete unchanged identity %q (%v); reconcile with `boveda identity delete %s`",
-				identityID,
+				"mint client secret failed with unknown outcome: %v; newly created identity %q had no secrets at inspection and was preserved to avoid non-atomic deletion; reconcile `boveda audit list` and delete with `boveda identity delete %s` if unused",
 				cleanCause,
 				identityID,
-				sanitizeSecretError(delErr, secretsToRedact...),
 				identityID,
 			))
 		}
-		return apiError(fmt.Errorf("%w (cleanup deleted unchanged newly created identity %q)", cleanCause, identityID))
+		return apiError(fmt.Errorf(
+			"%w (newly created identity %q had no secrets at inspection and was preserved to avoid non-atomic deletion; remove with `boveda identity delete %s` if unused)",
+			cleanCause,
+			identityID,
+			identityID,
+		))
 	}
 
 	// Delivery failed AFTER identity creation AND secret minting.
 	secretID := mintedSecret.SecretID
 	if revokeErr := apiClient.RevokeClientSecret(cleanupCtx, identityID, secretID); revokeErr != nil {
 		return runtimeError(fmt.Errorf(
-			"deliver provisioned credential failed: %v; cleanup failed to revoke newly minted client secret %q on identity %q (%v); reconcile with `boveda identity secret revoke %s %s` and inspect `boveda identity get %s`",
+			"deliver provisioned credential failed: %v; cleanup failed to revoke newly minted client secret %q on identity %q (%v); identity preserved; reconcile with `boveda identity secret revoke %s %s` and inspect `boveda identity get %s`",
 			cleanCause,
 			secretID,
 			identityID,
@@ -628,37 +665,31 @@ func compensateProvisionFailure(
 	current, getErr := apiClient.GetIdentity(cleanupCtx, identityID)
 	if getErr != nil {
 		return runtimeError(fmt.Errorf(
-			"deliver provisioned credential failed: %v; cleanup revoked client secret %q on identity %q, but could not verify whether identity %q remained unchanged (%v); inspect `boveda identity get %s` before deleting",
+			"deliver provisioned credential failed: %v; cleanup revoked client secret %q on identity %q and preserved identity %q (status check failed: %v); inspect `boveda identity get %s` before deleting with `boveda identity delete %s`",
 			cleanCause,
 			secretID,
 			identityID,
 			identityID,
 			sanitizeSecretError(getErr, secretsToRedact...),
 			identityID,
+			identityID,
 		))
 	}
 	if !isProvisionedIdentityUnchanged(current, createdIdentity, secretID) {
 		return runtimeError(fmt.Errorf(
-			"deliver provisioned credential failed: %v; cleanup revoked client secret %q and preserved identity %q because it was modified concurrently",
+			"deliver provisioned credential failed: %v; cleanup revoked client secret %q and preserved identity %q because it was modified concurrently; inspect `boveda identity get %s`",
 			cleanCause,
 			secretID,
 			identityID,
-		))
-	}
-	if delErr := apiClient.DeleteIdentity(cleanupCtx, identityID); delErr != nil {
-		return runtimeError(fmt.Errorf(
-			"deliver provisioned credential failed: %v; cleanup revoked client secret %q, but failed to delete unchanged identity %q (%v); reconcile with `boveda identity delete %s`",
-			cleanCause,
-			secretID,
-			identityID,
-			sanitizeSecretError(delErr, secretsToRedact...),
 			identityID,
 		))
 	}
 	return runtimeError(fmt.Errorf(
-		"deliver provisioned credential failed: %v; cleanup revoked client secret %q and deleted unchanged newly created identity %q",
+		"deliver provisioned credential failed: %v; cleanup revoked client secret %q and preserved newly created identity %q to avoid non-atomic deletion; verify with `boveda identity get %s` and remove with `boveda identity delete %s` if unused",
 		cleanCause,
 		secretID,
+		identityID,
+		identityID,
 		identityID,
 	))
 }

@@ -578,6 +578,91 @@ func TestZeroIssuanceRequestsWhenDestinationInvalidOrPreflightFails(t *testing.T
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, "tracked by git")
 		assert.Equal(t, before, apiHits.Load())
+
+		// When git cannot inspect the repository (unavailable on PATH), fail closed inside a repo.
+		t.Run("git unavailable inside repository fails closed before API", func(t *testing.T) {
+			t.Setenv("PATH", "")
+			beforeMissingGit := apiHits.Load()
+			code, stdout, stderr := runProfileCLI(
+				t,
+				"--url", fakeServer.URL, "--token", "bvd_adm_x",
+				"identity", "secret", "create", "dev1",
+				"--out-file", trackedPath,
+			)
+			assert.Equal(t, exitCodeFailure, code, "stdout=%s stderr=%s", stdout, stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "git tracking status could not be verified")
+			assert.Equal(t, beforeMissingGit, apiHits.Load())
+		})
+
+		// When git index is unreadable/corrupt inside a repository, fail closed before API.
+		t.Run("corrupt git index fails closed before API", func(t *testing.T) {
+			corruptRepo := newPrivateTempDir(t)
+			require.NoError(t, exec.Command("git", "-C", corruptRepo, "init", "-q").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(corruptRepo, ".git", "index"), []byte("not-a-valid-git-index"), 0o600))
+			beforeCorrupt := apiHits.Load()
+			code, stdout, stderr := runProfileCLI(
+				t,
+				"--url", fakeServer.URL, "--token", "bvd_adm_x",
+				"identity", "secret", "create", "dev1",
+				"--out-file", filepath.Join(corruptRepo, "cred.json"),
+			)
+			assert.Equal(t, exitCodeFailure, code, "stdout=%s stderr=%s", stdout, stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "git tracking status could not be verified")
+			assert.Equal(t, beforeCorrupt, apiHits.Load())
+		})
+	})
+
+	// Test credential-bearing server URLs (userinfo) rejected before issuance with zero secret leakage.
+	t.Run("server URL with embedded userinfo rejected before API without echoing credentials", func(t *testing.T) {
+		const urlPassword = "SUPER_SECRET_URL_PASSWORD_999"
+		userinfoURL := strings.Replace(fakeServer.URL, "http://", "http://operator:"+urlPassword+"@", 1)
+
+		userinfoCases := []struct {
+			name string
+			args []string
+		}{
+			{
+				name: "auth login out-file",
+				args: []string{"--url", userinfoURL, "auth", "login", "--universal", "--client-id", "c", "--client-secret", "s", "--out-file", filepath.Join(newPrivateTempDir(t), "tok"), "--json"},
+			},
+			{
+				name: "auth login save-profile",
+				args: []string{"--url", userinfoURL, "auth", "login", "--universal", "--client-id", "c", "--client-secret", "s", "--save-profile", "userinfo-login", "--json"},
+			},
+			{
+				name: "identity secret create out-file",
+				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "secret", "create", "dev1", "--out-file", filepath.Join(newPrivateTempDir(t), "mint.json"), "--json"},
+			},
+			{
+				name: "identity secret create save-profile",
+				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "secret", "create", "dev1", "--save-profile", "userinfo-mint", "--json"},
+			},
+			{
+				name: "identity provision out-file",
+				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "provision", "dev1", "--public-url", "https://boveda.example.com", "--out-file", filepath.Join(newPrivateTempDir(t), "enroll.json"), "--json"},
+			},
+		}
+
+		for _, tc := range userinfoCases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := apiHits.Load()
+				code, stdout, stderr := runProfileCLI(t, tc.args...)
+				assert.Equal(t, exitCodeUsage, code, "stdout=%s stderr=%s", stdout, stderr)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, "userinfo credentials")
+				assert.NotContains(t, stderr, urlPassword, "error must never echo URL credentials")
+				assert.Equal(t, before, apiHits.Load())
+			})
+		}
+
+		// Verify profiles.json never persisted any credential-bearing URL.
+		profilesPath, err := userConfigPath("profiles.json")
+		require.NoError(t, err)
+		rawProfiles, err := os.ReadFile(profilesPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(rawProfiles), urlPassword)
 	})
 }
 
@@ -776,7 +861,7 @@ func TestSentinelNeverLeaksOnBackendFailure(t *testing.T) {
 }
 
 func TestPostIssuanceFailuresAndCompensation(t *testing.T) {
-	t.Run("interrupted write cleans temp state revokes secret and deletes unchanged provisioned identity", func(t *testing.T) {
+	t.Run("interrupted write cleans temp state revokes secret and preserves provisioned identity with cleanup guidance", func(t *testing.T) {
 		harness := newTestHarness(t)
 		dir := newPrivateTempDir(t)
 		target := filepath.Join(dir, "interrupted.json")
@@ -796,7 +881,9 @@ func TestPostIssuanceFailuresAndCompensation(t *testing.T) {
 		assert.Equal(t, exitCodeFailure, code)
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, "simulated disk full")
-		assert.Contains(t, stderr, "deleted unchanged newly created identity")
+		assert.Contains(t, stderr, "revoked client secret")
+		assert.Contains(t, stderr, "preserved newly created identity")
+		assert.Contains(t, stderr, "boveda identity delete interrupted-dev")
 		assert.NotContains(t, stderr, "bvd_sec_")
 
 		// No target file and no leftover temporary files.
@@ -804,9 +891,12 @@ func TestPostIssuanceFailuresAndCompensation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, entries, "interrupted write must leave zero files behind")
 
-		// Provisioned identity was deleted cleanly.
-		getCode, _, _ := harness.runAdmin("", "identity", "get", "interrupted-dev", "--json")
-		assert.Equal(t, exitCodeNotFound, getCode)
+		// Provisioned identity is preserved with its owned secret revoked (no non-atomic DELETE).
+		idOut := harness.mustAdmin("", "identity", "get", "interrupted-dev", "--json")
+		var identity client.Identity
+		require.NoError(t, json.Unmarshal([]byte(idOut), &identity))
+		require.Len(t, identity.ClientSecrets, 1)
+		assert.NotNil(t, identity.ClientSecrets[0].RevokedAt, "newly minted secret must be revoked")
 	})
 
 	t.Run("sync failure cleans temp state and revokes client secret while preserving preexisting identity", func(t *testing.T) {

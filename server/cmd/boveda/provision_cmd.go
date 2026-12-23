@@ -113,8 +113,11 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return err
 			}
 
-			apiClient, _, err := app.buildClient(true)
+			apiClient, connection, err := app.buildClient(true)
 			if err != nil {
+				return err
+			}
+			if _, err := validateProtectedServerURL(connection.baseURL); err != nil {
 				return err
 			}
 			issuanceClient, _, err := app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
