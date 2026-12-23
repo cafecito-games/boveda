@@ -524,6 +524,26 @@ func (c *Client) Status(ctx context.Context) (VaultStatusResponse, error) {
 	return response, err
 }
 
+// RequireCapability verifies via GET /v1/admin/status that the server positively
+// advertises capability, returning an UnsupportedCapabilityError otherwise.
+func (c *Client) RequireCapability(ctx context.Context, capability string) error {
+	trimmed := strings.TrimSpace(capability)
+	if trimmed == "" {
+		return errors.New("boveda client: capability name is required")
+	}
+	status, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.HasCapability(trimmed) {
+		return &UnsupportedCapabilityError{
+			Capability:    trimmed,
+			ServerVersion: status.Version,
+		}
+	}
+	return nil
+}
+
 // ListProjects calls GET /v1/admin/projects.
 func (c *Client) ListProjects(ctx context.Context) (ListProjectsResponse, error) {
 	var response ListProjectsResponse
@@ -592,18 +612,55 @@ func (c *Client) GetIdentity(ctx context.Context, identityID string) (Identity, 
 }
 
 // CreateIdentity calls POST /v1/admin/identities.
+// When request.AgentAccess is non-empty, the client positively negotiates the
+// agent_access capability before sending the mutation so older servers cannot
+// silently downgrade a restricted identity to an ordinary one.
 func (c *Client) CreateIdentity(ctx context.Context, request CreateIdentityRequest) (Identity, error) {
+	if request.AgentAccess != "" {
+		if err := c.RequireCapability(ctx, CapabilityAgentAccess); err != nil {
+			return Identity{}, err
+		}
+	}
 	var response Identity
-	err := c.doAuthenticatedJSON(ctx, http.MethodPost, "/v1/admin/identities", nil, request, &response)
-	return response, err
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, "/v1/admin/identities", nil, request, &response); err != nil {
+		return Identity{}, err
+	}
+	if request.AgentAccess != "" {
+		expected := strings.TrimSpace(request.AgentAccess)
+		if response.AgentAccess == "" || response.AgentAccess != expected {
+			return Identity{}, &UnsupportedCapabilityError{
+				Capability: CapabilityAgentAccess,
+				Detail:     fmt.Sprintf("server returned agent_access=%q for requested %q", response.AgentAccess, expected),
+			}
+		}
+	}
+	return response, nil
 }
 
 // UpdateIdentity calls PATCH /v1/admin/identities/{id}.
+// When request.AgentAccess is non-nil, the client positively negotiates the
+// agent_access capability before sending the update.
 func (c *Client) UpdateIdentity(ctx context.Context, identityID string, request UpdateIdentityRequest) (Identity, error) {
+	if request.AgentAccess != nil {
+		if err := c.RequireCapability(ctx, CapabilityAgentAccess); err != nil {
+			return Identity{}, err
+		}
+	}
 	endpoint := "/v1/admin/identities/" + url.PathEscape(identityID)
 	var response Identity
-	err := c.doAuthenticatedJSON(ctx, http.MethodPatch, endpoint, nil, request, &response)
-	return response, err
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPatch, endpoint, nil, request, &response); err != nil {
+		return Identity{}, err
+	}
+	if request.AgentAccess != nil {
+		expected := strings.TrimSpace(*request.AgentAccess)
+		if expected != "" && response.AgentAccess != expected {
+			return Identity{}, &UnsupportedCapabilityError{
+				Capability: CapabilityAgentAccess,
+				Detail:     fmt.Sprintf("server returned agent_access=%q for requested %q", response.AgentAccess, expected),
+			}
+		}
+	}
+	return response, nil
 }
 
 // DeleteIdentity calls DELETE /v1/admin/identities/{id}.
@@ -633,7 +690,14 @@ func (c *Client) RevokeIdentityTokens(ctx context.Context, identityID string) er
 }
 
 // CheckPolicy calls POST /v1/admin/policies/check.
+// When request.Operation is non-empty, the client positively negotiates the
+// agent_access capability so older servers cannot silently ignore the operation selector.
 func (c *Client) CheckPolicy(ctx context.Context, request PolicyCheckRequest) (PolicyCheckResponse, error) {
+	if request.Operation != "" {
+		if err := c.RequireCapability(ctx, CapabilityAgentAccess); err != nil {
+			return PolicyCheckResponse{}, err
+		}
+	}
 	var response PolicyCheckResponse
 	err := c.doAuthenticatedJSON(ctx, http.MethodPost, "/v1/admin/policies/check", nil, request, &response)
 	return response, err
