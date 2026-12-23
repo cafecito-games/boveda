@@ -69,15 +69,20 @@ func (app *cliApp) newIdentityListCommand() *cobra.Command {
 				return nil
 			}
 			writer := newTabWriter(cmd.OutOrStdout())
-			_, _ = fmt.Fprintln(writer, "ID\tNAME\tAUTH\tSCOPE\tADMIN\tDISABLED\tPOLICIES")
+			_, _ = fmt.Fprintln(writer, "ID\tNAME\tAUTH\tSCOPE\tAGENT\tADMIN\tDISABLED\tPOLICIES")
 			for _, identity := range response.Identities {
+				agentAccess := identity.AgentAccess
+				if agentAccess == "" {
+					agentAccess = "-"
+				}
 				_, _ = fmt.Fprintf(
 					writer,
-					"%s\t%s\t%s\t%s\t%t\t%t\t%d\n",
+					"%s\t%s\t%s\t%s\t%s\t%t\t%t\t%d\n",
 					identity.ID,
 					identity.Name,
 					identity.AuthType,
 					identity.NetworkScope,
+					agentAccess,
 					identity.IsAdmin,
 					identity.Disabled,
 					len(identity.Policies),
@@ -137,6 +142,8 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 		description  string
 		authType     string
 		isAdmin      bool
+		agentPreset  bool
+		agentAccess  string
 		networkScope string
 		allowedCIDRs []string
 		tokenTTL     time.Duration
@@ -158,6 +165,28 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 				return usageError("--token-ttl and --max-ttl must be non-negative")
 			}
 
+			resolvedAgentAccess := strings.TrimSpace(agentAccess)
+			if agentPreset && resolvedAgentAccess == "" {
+				resolvedAgentAccess = client.AgentAccessMetadata
+			}
+			resolvedNetworkScope := strings.TrimSpace(networkScope)
+			resolvedTokenTTL := tokenTTL
+			resolvedMaxTTL := maxTTL
+			if resolvedAgentAccess != "" {
+				if !cmd.Flags().Changed("network") {
+					resolvedNetworkScope = client.NetworkScopePrivateOnly
+				}
+				if !cmd.Flags().Changed("max-ttl") {
+					resolvedMaxTTL = time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+				}
+				if !cmd.Flags().Changed("token-ttl") {
+					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+					if resolvedMaxTTL > 0 && resolvedMaxTTL < resolvedTokenTTL {
+						resolvedTokenTTL = resolvedMaxTTL
+					}
+				}
+			}
+
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
@@ -169,10 +198,11 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 				Description:     strings.TrimSpace(description),
 				AuthType:        strings.TrimSpace(authType),
 				IsAdmin:         isAdmin,
-				NetworkScope:    strings.TrimSpace(networkScope),
+				AgentAccess:     resolvedAgentAccess,
+				NetworkScope:    resolvedNetworkScope,
 				AllowedCIDRs:    splitCommaList(allowedCIDRs),
-				TokenTTLSeconds: int(tokenTTL.Seconds()),
-				MaxTTLSeconds:   int(maxTTL.Seconds()),
+				TokenTTLSeconds: int(resolvedTokenTTL.Seconds()),
+				MaxTTLSeconds:   int(resolvedMaxTTL.Seconds()),
 				Policies:        rules,
 			})
 			if err != nil {
@@ -191,6 +221,8 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 	flags.StringVar(&description, "description", "", "Human-readable identity description")
 	flags.StringVar(&authType, "auth-type", client.AuthTypeUniversal, "Auth type (universal, oidc, admin)")
 	flags.BoolVar(&isAdmin, "admin", false, "Grant admin privileges (Admin Listener only)")
+	flags.BoolVar(&agentPreset, "agent", false, "Create a restricted agent identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)")
+	flags.StringVar(&agentAccess, "agent-access", "", "Restricted agent operation ceiling (metadata, read, write, read_write)")
 	flags.StringVar(&networkScope, "network", client.NetworkScopePrivateOnly, "Network scope (private_only or any)")
 	flags.StringSliceVar(&allowedCIDRs, "cidr", nil, "Optional allowed client CIDR or IP (repeatable)")
 	flags.DurationVar(&tokenTTL, "token-ttl", 15*time.Minute, "Short-lived session token TTL")
@@ -213,6 +245,7 @@ func (app *cliApp) newIdentityUpdateCommand() *cobra.Command {
 		name         string
 		description  string
 		isAdmin      bool
+		agentAccess  string
 		disabled     bool
 		networkScope string
 		allowedCIDRs []string
@@ -243,6 +276,11 @@ func (app *cliApp) newIdentityUpdateCommand() *cobra.Command {
 			if cmd.Flags().Changed("admin") {
 				value := isAdmin
 				request.IsAdmin = &value
+				changed = true
+			}
+			if cmd.Flags().Changed("agent-access") {
+				trimmed := strings.TrimSpace(agentAccess)
+				request.AgentAccess = &trimmed
 				changed = true
 			}
 			if cmd.Flags().Changed("disabled") {
@@ -302,6 +340,7 @@ func (app *cliApp) newIdentityUpdateCommand() *cobra.Command {
 	flags.StringVar(&name, "name", "", "Updated identity name")
 	flags.StringVar(&description, "description", "", "Updated identity description")
 	flags.BoolVar(&isAdmin, "admin", false, "Enable or disable admin role")
+	flags.StringVar(&agentAccess, "agent-access", "", "Convert to or narrow restricted agent ceiling (metadata, read, write, read_write)")
 	flags.BoolVar(&disabled, "disabled", false, "Disable or re-enable identity immediately")
 	flags.StringVar(&networkScope, "network", "", "Network scope (private_only or any)")
 	flags.StringSliceVar(&allowedCIDRs, "cidr", nil, "Replace allowed client CIDRs")
@@ -367,6 +406,9 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 		environments []string
 		workflow     string
 		audience     string
+		agentPreset  bool
+		agentAccess  string
+		networkScope string
 		privateOnly  bool
 		allowBroad   bool
 		tokenTTL     time.Duration
@@ -384,6 +426,9 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if tokenTTL < 0 || maxTTL < 0 {
+				return usageError("--token-ttl and --max-ttl must be non-negative")
+			}
 
 			modelOIDC, err := auth.BuildGitHubOIDCConfig(auth.GitHubOIDCOptions{
 				Repo:         repo,
@@ -397,9 +442,41 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 				return usageError("%v", err)
 			}
 
-			networkScope := client.NetworkScopeAny
-			if privateOnly {
-				networkScope = client.NetworkScopePrivateOnly
+			resolvedAgentAccess := strings.TrimSpace(agentAccess)
+			if agentPreset && resolvedAgentAccess == "" {
+				resolvedAgentAccess = client.AgentAccessMetadata
+			}
+
+			if cmd.Flags().Changed("network") && cmd.Flags().Changed("private-only") {
+				return usageError("cannot combine --network and --private-only")
+			}
+
+			resolvedScope := client.NetworkScopeAny
+			if resolvedAgentAccess != "" {
+				resolvedScope = client.NetworkScopePrivateOnly
+			}
+			if cmd.Flags().Changed("network") {
+				resolvedScope = strings.TrimSpace(networkScope)
+			} else if cmd.Flags().Changed("private-only") {
+				if privateOnly {
+					resolvedScope = client.NetworkScopePrivateOnly
+				} else {
+					resolvedScope = client.NetworkScopeAny
+				}
+			}
+
+			resolvedTokenTTL := tokenTTL
+			resolvedMaxTTL := maxTTL
+			if resolvedAgentAccess != "" {
+				if !cmd.Flags().Changed("max-ttl") {
+					resolvedMaxTTL = time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+				}
+				if !cmd.Flags().Changed("token-ttl") {
+					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+					if resolvedMaxTTL > 0 && resolvedMaxTTL < resolvedTokenTTL {
+						resolvedTokenTTL = resolvedMaxTTL
+					}
+				}
 			}
 
 			apiClient, connection, err := app.buildClient(true)
@@ -412,9 +489,10 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 				Name:            strings.TrimSpace(args[0]),
 				Description:     strings.TrimSpace(description),
 				AuthType:        client.AuthTypeOIDC,
-				NetworkScope:    networkScope,
-				TokenTTLSeconds: int(tokenTTL.Seconds()),
-				MaxTTLSeconds:   int(maxTTL.Seconds()),
+				AgentAccess:     resolvedAgentAccess,
+				NetworkScope:    resolvedScope,
+				TokenTTLSeconds: int(resolvedTokenTTL.Seconds()),
+				MaxTTLSeconds:   int(resolvedMaxTTL.Seconds()),
 				Policies:        rules,
 				OIDC:            modelOIDCToClient(modelOIDC),
 			})
@@ -450,6 +528,9 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 	flags.StringSliceVar(&environments, "env", nil, "Allowed GitHub Actions deployment environments (repeatable or comma-separated)")
 	flags.StringVar(&workflow, "workflow", "", "Allowed GitHub workflow path or job_workflow_ref")
 	flags.StringVar(&audience, "audience", "", "Expected OIDC audience (defaults to server public_url)")
+	flags.BoolVar(&agentPreset, "agent", false, "Create a restricted agent OIDC identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)")
+	flags.StringVar(&agentAccess, "agent-access", "", "Restricted agent operation ceiling (metadata, read, write, read_write)")
+	flags.StringVar(&networkScope, "network", "", "Explicit network scope override (private_only or any; public any allowed for read/metadata OIDC)")
 	flags.BoolVar(&privateOnly, "private-only", false, "Restrict identity to the private Admin Listener (network_scope=private_only)")
 	flags.BoolVar(&allowBroad, "allow-broad", false, "Allow creating an OIDC identity without pinning --repo")
 	flags.DurationVar(&tokenTTL, "token-ttl", 2*time.Hour, "Short-lived session token TTL")
@@ -463,6 +544,12 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
 		Effects:              []SecurityEffect{EffectAccessChange, EffectRemoteWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot combine --network and --private-only",
+				AllOf:  []SecurityFlagPredicate{flagChanged("network", true), flagChanged("private-only", true)},
+			},
+		},
 	})
 	return cmd
 }
@@ -487,6 +574,7 @@ type declarativeIdentityManifest struct {
 	Description     string                   `yaml:"description" json:"description"`
 	AuthType        string                   `yaml:"auth_type" json:"auth_type"`
 	IsAdmin         bool                     `yaml:"is_admin" json:"is_admin"`
+	AgentAccess     *string                  `yaml:"agent_access" json:"agent_access"`
 	Disabled        *bool                    `yaml:"disabled" json:"disabled"`
 	NetworkScope    string                   `yaml:"network_scope" json:"network_scope"`
 	AllowedCIDRs    []string                 `yaml:"allowed_cidrs" json:"allowed_cidrs"`
@@ -589,12 +677,17 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 					return apiError(err)
 				}
 			} else {
+				createAgentAccess := ""
+				if manifest.AgentAccess != nil {
+					createAgentAccess = strings.TrimSpace(*manifest.AgentAccess)
+				}
 				identity, err = apiClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
 					ID:              manifest.ID,
 					Name:            manifest.Name,
 					Description:     manifest.Description,
 					AuthType:        manifest.AuthType,
 					IsAdmin:         manifest.IsAdmin,
+					AgentAccess:     createAgentAccess,
 					NetworkScope:    manifest.NetworkScope,
 					AllowedCIDRs:    manifest.AllowedCIDRs,
 					TokenTTLSeconds: manifest.TokenTTLSeconds,
@@ -714,6 +807,10 @@ func buildUpdateRequestFromManifest(manifest declarativeIdentityManifest, oidcCo
 		AllowedCIDRs: &allowedCIDRs,
 		Policies:     &policies,
 		OIDC:         oidcConfig,
+	}
+	if manifest.AgentAccess != nil {
+		trimmedAccess := strings.TrimSpace(*manifest.AgentAccess)
+		request.AgentAccess = &trimmedAccess
 	}
 	if strings.TrimSpace(manifest.NetworkScope) != "" {
 		scope := strings.TrimSpace(manifest.NetworkScope)
@@ -1025,6 +1122,7 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 	var (
 		identityID string
 		action     string
+		operation  string
 		project    string
 		env        string
 		targetPath string
@@ -1034,7 +1132,7 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "check [id]",
-		Short: "Dry-run evaluate whether an identity is permitted to perform an action",
+		Short: "Dry-run evaluate whether an identity is permitted to perform an action or operation",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resolvedID := strings.TrimSpace(identityID)
@@ -1047,8 +1145,8 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 			if resolvedID == "" {
 				return usageError("identity ID is required via --identity <id> or positional argument")
 			}
-			if strings.TrimSpace(action) == "" || strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" || strings.TrimSpace(targetPath) == "" {
-				return usageError("--action, --project, --env, and --path are required")
+			if (strings.TrimSpace(action) == "" && strings.TrimSpace(operation) == "") || strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" || strings.TrimSpace(targetPath) == "" {
+				return usageError("at least one of --action or --operation, plus --project, --env, and --path are required")
 			}
 
 			apiClient, _, err := app.buildClient(true)
@@ -1058,6 +1156,7 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 			response, err := apiClient.CheckPolicy(cmd.Context(), client.PolicyCheckRequest{
 				IdentityID:  resolvedID,
 				Action:      strings.TrimSpace(action),
+				Operation:   strings.TrimSpace(operation),
 				Project:     strings.TrimSpace(project),
 				Environment: strings.TrimSpace(env),
 				Path:        strings.TrimSpace(targetPath),
@@ -1080,6 +1179,12 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Decision:"), verdict)
 			_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Reason:  "), response.Reason)
+			if response.Operation != "" {
+				_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Operation:"), response.Operation)
+			}
+			if response.AgentAccess != "" {
+				_, _ = fmt.Fprintf(output, "%s %s\n", palette.dim("Agent:   "), response.AgentAccess)
+			}
 			if response.MatchedRule != nil {
 				_, _ = fmt.Fprintf(
 					output,
@@ -1111,6 +1216,7 @@ func (app *cliApp) newIdentityPolicyCheckCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&identityID, "identity", "", "Identity ID to evaluate")
 	flags.StringVar(&action, "action", "", "Action to test (list, read, write, delete, admin)")
+	flags.StringVar(&operation, "operation", "", "Canonical operation to test (e.g. secret.put, folder.create, secret.rollback, secret.read)")
 	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&targetPath, "path", "", "Canonical folder or secret path (e.g. /deploy/token)")
 	flags.StringVar(&listener, "listener", client.ListenerWorkload, "Listener to simulate (workload or admin)")
@@ -1616,6 +1722,9 @@ func writeIdentitySummary(output io.Writer, identity client.Identity) {
 	}
 	_, _ = fmt.Fprintf(output, "Auth Type:     %s\n", identity.AuthType)
 	_, _ = fmt.Fprintf(output, "Admin:         %t\n", identity.IsAdmin)
+	if identity.AgentAccess != "" {
+		_, _ = fmt.Fprintf(output, "Agent Access:  %s\n", identity.AgentAccess)
+	}
 	_, _ = fmt.Fprintf(output, "Disabled:      %t\n", identity.Disabled)
 	_, _ = fmt.Fprintf(output, "Network Scope: %s\n", identity.NetworkScope)
 	if len(identity.AllowedCIDRs) > 0 {

@@ -15,6 +15,7 @@ import (
 
 	client "github.com/cafecito-games/boveda/sdk/go"
 	"github.com/cafecito-games/boveda/server/internal/credstore"
+	"github.com/cafecito-games/boveda/server/internal/model"
 )
 
 const enrollmentPayloadVersion = 1
@@ -36,6 +37,8 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 		secretDescription string
 		secretTTL         string
 		isAdmin           bool
+		agentPreset       bool
+		agentAccess       string
 		networkScope      string
 		allowedCIDRs      []string
 		tokenTTL          time.Duration
@@ -123,6 +126,28 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return err
 			}
 
+			resolvedAgentAccess := strings.TrimSpace(agentAccess)
+			if agentPreset && resolvedAgentAccess == "" {
+				resolvedAgentAccess = client.AgentAccessMetadata
+			}
+			resolvedNetworkScope := strings.TrimSpace(networkScope)
+			resolvedTokenTTL := tokenTTL
+			resolvedMaxTTL := maxTTL
+			if resolvedAgentAccess != "" {
+				if !cmd.Flags().Changed("network") {
+					resolvedNetworkScope = client.NetworkScopePrivateOnly
+				}
+				if !cmd.Flags().Changed("max-ttl") {
+					resolvedMaxTTL = time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+				}
+				if !cmd.Flags().Changed("token-ttl") {
+					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+					if resolvedMaxTTL > 0 && resolvedMaxTTL < resolvedTokenTTL {
+						resolvedTokenTTL = resolvedMaxTTL
+					}
+				}
+			}
+
 			requestedID := strings.TrimSpace(identityID)
 			identity, err := issuanceClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{
 				ID:              requestedID,
@@ -130,10 +155,11 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				Description:     strings.TrimSpace(description),
 				AuthType:        client.AuthTypeUniversal,
 				IsAdmin:         isAdmin,
-				NetworkScope:    strings.TrimSpace(networkScope),
+				AgentAccess:     resolvedAgentAccess,
+				NetworkScope:    resolvedNetworkScope,
 				AllowedCIDRs:    splitCommaList(allowedCIDRs),
-				TokenTTLSeconds: int(tokenTTL.Seconds()),
-				MaxTTLSeconds:   int(maxTTL.Seconds()),
+				TokenTTLSeconds: int(resolvedTokenTTL.Seconds()),
+				MaxTTLSeconds:   int(resolvedMaxTTL.Seconds()),
 				Policies:        rules,
 			})
 			if err != nil {
@@ -264,6 +290,8 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 	flags.StringVar(&secretDescription, "secret-description", "device enrollment", "Label describing the minted client secret")
 	flags.StringVar(&secretTTL, "secret-ttl", "", "Expiration duration for the minted client secret; the enrolled device or host must be re-enrolled after it expires (e.g. 24h, 30d, 90d)")
 	flags.BoolVar(&isAdmin, "admin", false, "Grant admin privileges (Admin Listener only)")
+	flags.BoolVar(&agentPreset, "agent", false, "Create a restricted agent identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)")
+	flags.StringVar(&agentAccess, "agent-access", "", "Restricted agent operation ceiling (metadata, read, write, read_write)")
 	flags.StringVar(&networkScope, "network", client.NetworkScopePrivateOnly, "Network scope (private_only or any)")
 	flags.StringSliceVar(&allowedCIDRs, "cidr", nil, "Optional allowed client CIDR or IP (repeatable)")
 	flags.DurationVar(&tokenTTL, "token-ttl", 15*time.Minute, "Short-lived session token TTL")

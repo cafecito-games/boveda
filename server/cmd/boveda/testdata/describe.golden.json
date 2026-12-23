@@ -1624,6 +1624,17 @@
               "usage": "Grant admin privileges (Admin Listener only)"
             },
             {
+              "name": "agent",
+              "type": "bool",
+              "default": "false",
+              "usage": "Create a restricted agent identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)"
+            },
+            {
+              "name": "agent-access",
+              "type": "string",
+              "usage": "Restricted agent operation ceiling (metadata, read, write, read_write)"
+            },
+            {
               "name": "allow",
               "type": "stringArray",
               "default": "[]",
@@ -1694,6 +1705,17 @@
           "short": "Create a GitHub Actions OIDC identity and print a ready-to-paste workflow snippet",
           "flags": [
             {
+              "name": "agent",
+              "type": "bool",
+              "default": "false",
+              "usage": "Create a restricted agent OIDC identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)"
+            },
+            {
+              "name": "agent-access",
+              "type": "string",
+              "usage": "Restricted agent operation ceiling (metadata, read, write, read_write)"
+            },
+            {
               "name": "allow",
               "type": "stringArray",
               "default": "[]",
@@ -1739,6 +1761,11 @@
               "usage": "Maximum renewable token lifetime"
             },
             {
+              "name": "network",
+              "type": "string",
+              "usage": "Explicit network scope override (private_only or any; public any allowed for read/metadata OIDC)"
+            },
+            {
               "name": "private-only",
               "type": "bool",
               "default": "false",
@@ -1776,6 +1803,21 @@
             "effects": [
               "access_change",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --network and --private-only",
+                "all_of": [
+                  {
+                    "flag": "network",
+                    "changed": true
+                  },
+                  {
+                    "flag": "private-only",
+                    "changed": true
+                  }
+                ]
+              }
             ]
           }
         },
@@ -1968,7 +2010,7 @@
             {
               "path": "identity policy check",
               "use": "check [id]",
-              "short": "Dry-run evaluate whether an identity is permitted to perform an action",
+              "short": "Dry-run evaluate whether an identity is permitted to perform an action or operation",
               "flags": [
                 {
                   "name": "action",
@@ -1990,6 +2032,11 @@
                   "type": "string",
                   "default": "workload",
                   "usage": "Listener to simulate (workload or admin)"
+                },
+                {
+                  "name": "operation",
+                  "type": "string",
+                  "usage": "Canonical operation to test (e.g. secret.put, folder.create, secret.rollback, secret.read)"
                 },
                 {
                   "name": "path",
@@ -2071,6 +2118,17 @@
               "type": "bool",
               "default": "false",
               "usage": "Grant admin privileges (Admin Listener only)"
+            },
+            {
+              "name": "agent",
+              "type": "bool",
+              "default": "false",
+              "usage": "Create a restricted agent identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)"
+            },
+            {
+              "name": "agent-access",
+              "type": "string",
+              "usage": "Restricted agent operation ceiling (metadata, read, write, read_write)"
             },
             {
               "name": "allow",
@@ -2622,6 +2680,11 @@
               "type": "bool",
               "default": "false",
               "usage": "Enable or disable admin role"
+            },
+            {
+              "name": "agent-access",
+              "type": "string",
+              "usage": "Convert to or narrow restricted agent ceiling (metadata, read, write, read_write)"
             },
             {
               "name": "allow",

@@ -323,6 +323,7 @@ func (v *Vault) Status(ctx context.Context, caller *Caller) (model.VaultStatusRe
 
 	return model.VaultStatusResponse{
 		Version:          v.version,
+		Capabilities:     model.ServerCapabilities(),
 		StorageDriver:    v.store.Driver(),
 		StorageBucket:    v.store.Bucket(),
 		StoragePrefix:    v.store.Prefix(),
@@ -428,7 +429,17 @@ func (v *Vault) AuthenticateBearer(ctx context.Context, rawToken string, listene
 		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: identity is disabled", model.ErrUnauthorized)
 	}
-	if identityCopy.RevokedBefore != nil && claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
+	if identityCopy.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(identityCopy); err != nil {
+			v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
+			return nil, fmt.Errorf("%w: identity has malformed agent_access restriction", model.ErrUnauthorized)
+		}
+	}
+	if claims.TokenGeneration != identityCopy.TokenGeneration || claims.AgentAccess != identityCopy.AgentAccess {
+		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
+		return nil, fmt.Errorf("%w: token was invalidated by identity revocation or restriction change", model.ErrUnauthorized)
+	}
+	if identityCopy.TokenGeneration == 0 && identityCopy.RevokedBefore != nil && claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
 		v.recordAuthMetric(spanCtx, claims.AuthMethod, listener, "denied", 0)
 		return nil, fmt.Errorf("%w: token was issued before identity revocation", model.ErrUnauthorized)
 	}
@@ -571,6 +582,13 @@ func (v *Vault) LoginUniversal(
 		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "identity is disabled")
 		return model.TokenResponse{}, fmt.Errorf("%w: identity is disabled", model.ErrUnauthorized)
 	}
+	if identityCopy.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(identityCopy); err != nil {
+			v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
+			v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "universal", listener, sourceIP, "auth.universal.login", "unauthorized", "identity has malformed agent_access restriction")
+			return model.TokenResponse{}, fmt.Errorf("%w: identity has malformed agent_access restriction", model.ErrUnauthorized)
+		}
+	}
 
 	if err := checkIdentityNetworkAccess(identityCopy, listener, sourceIP); err != nil {
 		v.recordAuthMetric(spanCtx, "universal", listener, "denied", time.Since(started))
@@ -655,6 +673,13 @@ func (v *Vault) LoginOIDC(
 		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity is disabled")
 		return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
 	}
+	if identityCopy.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(identityCopy); err != nil {
+			v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
+			v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "unauthorized", "identity has malformed agent_access restriction")
+			return model.TokenResponse{}, fmt.Errorf("%w: oidc authentication failed", model.ErrUnauthorized)
+		}
+	}
 	if err := checkIdentityNetworkAccess(identityCopy, listener, sourceIP); err != nil {
 		v.recordAuthMetric(spanCtx, "oidc", listener, "denied", time.Since(started))
 		v.recordAuthFailure(spanCtx, requestID, identityCopy.ID, identityCopy.Name, "oidc", listener, sourceIP, "auth.oidc.login", "forbidden", err.Error())
@@ -734,7 +759,25 @@ func (v *Vault) RenewToken(ctx context.Context, caller *Caller) (model.TokenResp
 		})
 		return model.TokenResponse{}, fmt.Errorf("%w: token cannot be renewed", model.ErrUnauthorized)
 	}
-	if identityCopy.RevokedBefore != nil && caller.Claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
+	if identityCopy.AgentAccess != "" {
+		if err := validateRestrictedIdentityCandidate(identityCopy); err != nil {
+			v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+				"method":   caller.AuthMethod,
+				"listener": string(caller.Listener),
+				"outcome":  "denied",
+			})
+			return model.TokenResponse{}, fmt.Errorf("%w: identity has malformed agent_access restriction", model.ErrUnauthorized)
+		}
+	}
+	if caller.Claims.TokenGeneration != identityCopy.TokenGeneration || caller.Claims.AgentAccess != identityCopy.AgentAccess {
+		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
+			"method":   caller.AuthMethod,
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
+		return model.TokenResponse{}, fmt.Errorf("%w: token has been invalidated by identity restriction change", model.ErrUnauthorized)
+	}
+	if identityCopy.TokenGeneration == 0 && identityCopy.RevokedBefore != nil && caller.Claims.IssuedAt <= identityCopy.RevokedBefore.Unix() {
 		v.telemetry.RecordCounter(ctx, "boveda.auth.tokens.renewed", 1, observe.Attributes{
 			"method":   caller.AuthMethod,
 			"listener": string(caller.Listener),
@@ -834,6 +877,7 @@ func (v *Vault) WhoAmI(caller *Caller) model.WhoAmIResponse {
 		AuthType:     caller.Identity.AuthType,
 		AuthMethod:   caller.AuthMethod,
 		IsAdmin:      caller.Identity.IsAdmin,
+		AgentAccess:  caller.Identity.AgentAccess,
 		NetworkScope: networkScope,
 		Listener:     caller.Listener,
 		ExpiresAt:    expiresAt,
@@ -902,6 +946,11 @@ func (v *Vault) hydrateLocked(ctx context.Context) error {
 			}
 			if identity.Policies == nil {
 				identity.Policies = []model.PolicyRule{}
+			}
+			if identity.AgentAccess != "" {
+				if err := validateRestrictedIdentityCandidate(&identity); err != nil {
+					return fmt.Errorf("identity %q has invalid persisted restriction: %w", key, err)
+				}
 			}
 			identities[identity.ID] = &identity
 
@@ -993,16 +1042,28 @@ func (v *Vault) authorizeAdmin(ctx context.Context, caller *Caller, auditAction,
 		v.recordCallerAudit(ctx, caller, auditAction, project, environment, path, "", "denied", "forbidden", reason)
 		return fmt.Errorf("%w: %s", model.ErrForbidden, reason)
 	}
-	return v.authorizeAction(ctx, caller, model.ActionAdmin, auditAction, project, environment, path, "")
+	return v.authorizeOperation(ctx, caller, model.OperationAdmin, auditAction, project, environment, path, "")
 }
 
-func (v *Vault) authorizeAction(ctx context.Context, caller *Caller, action model.Action, auditAction, project, environment, path, secretName string) error {
+func (v *Vault) authorizeOperation(ctx context.Context, caller *Caller, operation model.Operation, auditAction, project, environment, path, secretName string) error {
 	if caller == nil || caller.Identity == nil {
 		return fmt.Errorf("%w: authentication required", model.ErrUnauthorized)
 	}
+	spec, ok := model.LookupOperation(operation)
+	if !ok {
+		reason := fmt.Sprintf("unknown operation %q", operation)
+		v.telemetry.RecordCounter(ctx, "boveda.policy.evaluations", 1, observe.Attributes{
+			"action":   "unknown",
+			"listener": string(caller.Listener),
+			"outcome":  "denied",
+		})
+		v.recordCallerAudit(ctx, caller, auditAction, project, environment, path, secretName, "denied", "forbidden", reason)
+		return fmt.Errorf("%w: %s", model.ErrForbidden, reason)
+	}
 	decision := policy.Evaluate(policy.Request{
 		Identity:    caller.Identity,
-		Action:      action,
+		Action:      spec.PolicyAction,
+		Operation:   spec.Operation,
 		Project:     project,
 		Environment: environment,
 		Path:        path,
@@ -1014,7 +1075,7 @@ func (v *Vault) authorizeAction(ctx context.Context, caller *Caller, action mode
 		outcome = "denied"
 	}
 	v.telemetry.RecordCounter(ctx, "boveda.policy.evaluations", 1, observe.Attributes{
-		"action":   string(action),
+		"action":   string(spec.PolicyAction),
 		"listener": string(caller.Listener),
 		"outcome":  outcome,
 	})
@@ -1176,6 +1237,14 @@ func checkIdentityNetworkAccess(identity *model.Identity, listener model.Listene
 	}
 	if networkScope == model.NetworkScopePrivateOnly && listener == model.ListenerWorkload {
 		return fmt.Errorf("%w: identity is restricted to private listener (network_scope=private_only)", model.ErrForbidden)
+	}
+	if identity.AgentAccess != "" && listener == model.ListenerWorkload {
+		if model.AgentAccessAllowsWrite(identity.AgentAccess) {
+			return fmt.Errorf("%w: restricted agent identity with agent_access=%s requires private listener (network_scope=private_only)", model.ErrForbidden, identity.AgentAccess)
+		}
+		if identity.AuthType == model.AuthTypeUniversal {
+			return fmt.Errorf("%w: restricted universal agent identity requires private listener (network_scope=private_only)", model.ErrForbidden)
+		}
 	}
 	if len(identity.AllowedCIDRs) == 0 {
 		return nil

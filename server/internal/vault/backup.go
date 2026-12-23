@@ -610,6 +610,11 @@ func hydrateFromSnapshotObjects(
 			if identity.Policies == nil {
 				identity.Policies = []model.PolicyRule{}
 			}
+			if identity.AgentAccess != "" {
+				if err := validateRestrictedIdentityCandidate(&identity); err != nil {
+					return nil, nil, nil, nil, fmt.Errorf("identity %q has invalid persisted restriction: %w", identityID, err)
+				}
+			}
 			identities[identity.ID] = &identity
 
 		case strings.HasPrefix(key, "vault/projects/") && strings.HasSuffix(key, "/meta.enc"):

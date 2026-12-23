@@ -668,6 +668,17 @@
               "usage": "Grant admin privileges (Admin Listener only)"
             },
             {
+              "name": "agent",
+              "type": "bool",
+              "default": "false",
+              "usage": "Create a restricted agent identity (defaults: agent_access=metadata, network=private_only, token-ttl=15m, max-ttl=1h)"
+            },
+            {
+              "name": "agent-access",
+              "type": "string",
+              "usage": "Restricted agent operation ceiling (metadata, read, write, read_write)"
+            },
+            {
               "name": "allow",
               "type": "stringArray",
               "default": "[]",

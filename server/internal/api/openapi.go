@@ -39,14 +39,18 @@ func sanitizeAdminOpenAPISpec(spec *huma.OpenAPI) {
 	if spec == nil || spec.Components == nil || spec.Components.Schemas == nil {
 		return
 	}
-	clientSecretSchema, ok := spec.Components.Schemas.Map()["ClientSecretRecord"]
-	if !ok || clientSecretSchema == nil {
-		return
+	if clientSecretSchema, ok := spec.Components.Schemas.Map()["ClientSecretRecord"]; ok && clientSecretSchema != nil {
+		delete(clientSecretSchema.Properties, "hash")
+		clientSecretSchema.Required = slices.DeleteFunc(clientSecretSchema.Required, func(field string) bool {
+			return field == "hash"
+		})
 	}
-	delete(clientSecretSchema.Properties, "hash")
-	clientSecretSchema.Required = slices.DeleteFunc(clientSecretSchema.Required, func(field string) bool {
-		return field == "hash"
-	})
+	if identitySchema, ok := spec.Components.Schemas.Map()["Identity"]; ok && identitySchema != nil {
+		delete(identitySchema.Properties, "token_generation")
+		identitySchema.Required = slices.DeleteFunc(identitySchema.Required, func(field string) bool {
+			return field == "token_generation"
+		})
+	}
 }
 
 // MarshalWorkloadOpenAPIYAML marshals the workload operation group OpenAPI 3.1

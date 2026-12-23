@@ -1,6 +1,9 @@
 {
   "active_kek_id": "kek-v1",
   "audit_buffered": 18,
+  "capabilities": [
+    "agent_access"
+  ],
   "environment_count": 2,
   "identity_count": 2,
   "project_count": 1,
