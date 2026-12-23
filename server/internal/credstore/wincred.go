@@ -74,6 +74,23 @@ func (w *WinCredBackend) Available(_ context.Context) (bool, string) {
 	return w.api().Available()
 }
 
+// ProbeMetadata inspects Windows Credential Manager availability without accessing
+// stored credentials or returning raw error details.
+func (w *WinCredBackend) ProbeMetadata(_ context.Context) BackendProbe {
+	if available, _ := w.api().Available(); available {
+		return BackendProbe{
+			Name:       w.Name(),
+			State:      ProbeStateReady,
+			ReasonCode: "wincred_ready",
+		}
+	}
+	return BackendProbe{
+		Name:       w.Name(),
+		State:      ProbeStateUnavailable,
+		ReasonCode: "wincred_unavailable",
+	}
+}
+
 // Set writes a secret to Windows Credential Manager.
 func (w *WinCredBackend) Set(_ context.Context, account, secret string) error {
 	target, err := w.targetName(account)

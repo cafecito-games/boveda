@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "mode": "offline",
+  "strict": false,
+  "checked_at": "2026-05-01T12:00:00Z",
+  "overall": "unknown",
+  "summary": {
+    "total": 10,
+    "pass": 5,
+    "warn": 0,
+    "fail": 0,
+    "unknown": 1,
+    "skipped": 4
+  },
+  "checks": [
+    {
+      "id": "storage.vault_backend",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "vault_backend_ready",
+      "summary": "Active credential vault backend is ready (keychain).",
+      "details": {
+        "active_backend": "keychain",
+        "file_vault_exists": false,
+        "mode": "auto",
+        "mode_source": "override",
+        "os_keyring_state": "ready"
+      }
+    },
+    {
+      "id": "storage.legacy_plaintext",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "no_profiles_configured",
+      "summary": "No saved profile store exists; no legacy plaintext credentials found.",
+      "details": {
+        "legacy_plaintext_count": 0,
+        "profile_count": 0
+      }
+    },
+    {
+      "id": "storage.local_files",
+      "category": "storage",
+      "status": "pass",
+      "reason_code": "no_local_files",
+      "summary": "No local CLI config, profile, cache, or vault files exist yet.",
+      "details": {
+        "acl_checked": false,
+        "checked_targets": []
+      }
+    },
+    {
+      "id": "broker.sink",
+      "category": "broker",
+      "status": "skipped",
+      "reason_code": "broker_sink_not_configured",
+      "summary": "No broker token sink or token file is configured."
+    },
+    {
+      "id": "network.endpoint_transport",
+      "category": "network",
+      "status": "pass",
+      "reason_code": "endpoint_loopback_http",
+      "summary": "Active endpoint uses loopback HTTP transport.",
+      "details": {
+        "loopback": true,
+        "scheme": "http",
+        "url_source": "default"
+      }
+    },
+    {
+      "id": "auth.credential_overrides",
+      "category": "auth",
+      "status": "pass",
+      "reason_code": "no_exposed_credential_overrides",
+      "summary": "No exposed CLI token flags or ambient secret environment overrides detected.",
+      "details": {
+        "ambient_env_overrides": [],
+        "exposed_flag_overrides": []
+      }
+    },
+    {
+      "id": "auth.session_expiry",
+      "category": "auth",
+      "status": "skipped",
+      "reason_code": "no_session_configured",
+      "summary": "No active session token, token file, or cached session is configured.",
+      "details": {
+        "warn_threshold_seconds": 300
+      }
+    },
+    {
+      "id": "binary.provenance",
+      "category": "provenance",
+      "status": "unknown",
+      "reason_code": "receipt_missing",
+      "summary": "No cached installation verification receipt found; binary provenance is unknown.",
+      "remediation": "Verify the release independently with scripts/install-verified.sh (or scripts/install-verified.ps1) using cosign and gh attestation verify to record a local receipt.",
+      "details": {
+        "receipt_status": "missing"
+      }
+    },
+    {
+      "id": "online.whoami",
+      "category": "online",
+      "status": "skipped",
+      "reason_code": "online_not_requested",
+      "summary": "Online whoami check skipped in offline mode (pass --online to inspect active identity)."
+    },
+    {
+      "id": "online.policy_scope",
+      "category": "online",
+      "status": "skipped",
+      "reason_code": "online_not_requested",
+      "summary": "Online policy scope check skipped in offline mode (pass --online to inspect effective privileges)."
+    }
+  ]
+}

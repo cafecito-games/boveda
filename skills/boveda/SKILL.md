@@ -93,6 +93,7 @@ Check the binary locally. Once connected, verify the caller and listener before 
 ```sh
 boveda version --json
 boveda describe --json
+boveda doctor security --json
 boveda auth whoami --json
 ```
 

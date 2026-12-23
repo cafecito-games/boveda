@@ -1,0 +1,15 @@
+Boveda Security Doctor (offline, strict=true)
+Overall: PASS (pass=8 warn=0 fail=0 unknown=0 skipped=2 total=10)
+Checked At: 2026-05-01T12:00:00Z
+
+STATUS   CHECK                       REASON                           SUMMARY
+pass     storage.vault_backend       vault_backend_ready              Active credential vault backend is ready (keychain).
+pass     storage.legacy_plaintext    no_legacy_plaintext              No legacy plaintext credentials detected in saved profiles.
+pass     storage.local_files         local_files_secure               All present local CLI config, profile, cache, and vault files have safe ownership, permissions, and ACLs.
+pass     broker.sink                 broker_sink_secure               Broker token sink is a regular volatile-backed file with safe ownership, permissions, and ACLs.
+pass     network.endpoint_transport  endpoint_https                   Active endpoint uses HTTPS transport.
+pass     auth.credential_overrides   no_exposed_credential_overrides  No exposed CLI token flags or ambient secret environment overrides detected.
+pass     auth.session_expiry         session_valid                    Active local session token is unexpired.
+pass     binary.provenance           cached_receipt_match             Running binary SHA-256 matches cached installation receipt (cached local evidence, not live attestation).
+skipped  online.whoami               online_not_requested             Online whoami check skipped in offline mode (pass --online to inspect active identity).
+skipped  online.policy_scope         online_not_requested             Online policy scope check skipped in offline mode (pass --online to inspect effective privileges).
