@@ -491,12 +491,14 @@ func canonicalFolderTarget(project, env, normPath string) string {
 }
 
 type agentSafeMatchRequest struct {
-	Server    string
-	Listener  string // optional for pre-auth candidate filtering; required for final check
-	Identity  string // optional for pre-auth candidate filtering; required for final check
-	Operation string
-	Target    string
-	Now       time.Time
+	Server          string
+	Listener        string // optional for pre-auth candidate filtering; required when RequireListener is true
+	Identity        string // optional for pre-auth candidate filtering; required when RequireIdentity is true
+	RequireIdentity bool
+	RequireListener bool
+	Operation       string
+	Target          string
+	Now             time.Time
 
 	PlanID string
 
@@ -551,6 +553,17 @@ type agentSafeRunParams struct {
 // candidate exceptions for pre-auth verification; when both are populated, it enforces
 // exact server, listener, identity, operation, target, parameters, and expiry binding.
 func matchAgentSafePolicy(policyDoc agentSafePolicy, req agentSafeMatchRequest) ([]agentSafeException, error) {
+	if req.RequireIdentity && strings.TrimSpace(req.Identity) == "" {
+		return nil, newAgentSafeError(exitCodeAuth, reasonActorMismatch, "verified caller identity is missing")
+	}
+	if req.RequireListener {
+		normalizedListener := strings.ToLower(strings.TrimSpace(req.Listener))
+		if normalizedListener != client.ListenerWorkload && normalizedListener != client.ListenerAdmin {
+			return nil, newAgentSafeError(exitCodeAuth, reasonListenerMismatch, "verified server listener is missing or invalid")
+		}
+		req.Listener = normalizedListener
+	}
+
 	now := req.Now.UTC()
 	var (
 		matched          []agentSafeException
@@ -584,14 +597,14 @@ func matchAgentSafePolicy(policyDoc agentSafePolicy, req agentSafeMatchRequest) 
 		}
 		sawParamsMatch = true
 
-		if req.Identity != "" {
+		if req.RequireIdentity || req.Identity != "" {
 			if exception.Identity != req.Identity {
 				continue
 			}
 			sawActorMatch = true
 		}
 
-		if req.Listener != "" {
+		if req.RequireListener || req.Listener != "" {
 			if exception.Listener != req.Listener {
 				continue
 			}
@@ -613,9 +626,9 @@ func matchAgentSafePolicy(policyDoc agentSafePolicy, req agentSafeMatchRequest) 
 	switch {
 	case sawExpired:
 		return nil, newAgentSafeError(exitCodeAuth, reasonPolicyExpired, "matching operator policy exception has expired")
-	case req.Listener != "" && sawActorMatch && !sawListenerMatch:
+	case (req.RequireListener || req.Listener != "") && sawActorMatch && !sawListenerMatch:
 		return nil, newAgentSafeError(exitCodeAuth, reasonListenerMismatch, "active listener does not match operator policy")
-	case req.Identity != "" && sawParamsMatch && !sawActorMatch:
+	case (req.RequireIdentity || req.Identity != "") && sawParamsMatch && !sawActorMatch:
 		return nil, newAgentSafeError(exitCodeAuth, reasonActorMismatch, "active identity does not match operator policy")
 	case sawTargetMatch && !sawParamsMatch:
 		return nil, newAgentSafeError(exitCodeAuth, reasonParamsMismatch, "command parameters do not match operator policy")

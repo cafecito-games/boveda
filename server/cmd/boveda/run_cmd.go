@@ -143,7 +143,7 @@ func overriddenInheritedKeys(noInheritEnv bool, injected map[string]string) []st
 }
 
 func buildChildEnvironment(noInheritEnv bool, injected map[string]string) []string {
-	var environment []string
+	environment := make([]string, 0, len(injected))
 	if !noInheritEnv {
 		for _, entry := range os.Environ() {
 			key, _, hasEquals := strings.Cut(entry, "=")

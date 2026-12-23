@@ -170,6 +170,11 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 						return runtimeError(err)
 					}
 				}
+				if app.agentSafeActive {
+					if err := app.checkAgentSafeExceptionNotExpired(approvedLogin); err != nil {
+						return err
+					}
+				}
 				tokenResponse, err = apiClient.LoginOIDC(cmd.Context(), resolvedIdentityID, jwtToken)
 				if err != nil {
 					return formatIssuanceError("auth.login", resolvedIdentityID, err, jwtToken)

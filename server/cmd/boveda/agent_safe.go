@@ -634,6 +634,87 @@ func (app *cliApp) precheckAgentSafePolicy(req agentSafeMatchRequest) error {
 	return err
 }
 
+func (app *cliApp) checkAgentSafeExceptionNotExpired(exception agentSafeException) error {
+	if exception.ExpiresAt == nil || !app.agentSafeNow().Before(exception.ExpiresAt.UTC()) {
+		return newAgentSafeError(exitCodeAuth, reasonPolicyExpired, "matching operator policy exception has expired")
+	}
+	return nil
+}
+
+// buildPinnedAgentSafeClient resolves the caller's bearer token once and returns an SDK
+// client pinned to that exact static bearer token (no token-file re-reads, no automatic
+// credential rotation, no HTTP redirects, max 1 attempt) so WhoAmI and the subsequent
+// protected operation are guaranteed to execute under the identical authenticated actor.
+func (app *cliApp) buildPinnedAgentSafeClient(ctx context.Context) (*client.Client, resolvedConnection, string, error) {
+	connection, err := app.resolveConnectionWithOptions(true)
+	if err != nil {
+		return nil, resolvedConnection{}, "", err
+	}
+	resolvedServerURL, err := normalizeAgentSafeServerURL(connection.baseURL)
+	if err != nil {
+		return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeUsage, reasonInvalidServerURL, "server URL must be a valid http or https URL without credentials, query, or fragment")
+	}
+	connection.baseURL = resolvedServerURL
+
+	httpClient := app.agentSafeHTTPClient()
+	var pinnedToken string
+	switch {
+	case connection.token != "":
+		pinnedToken = strings.TrimSpace(connection.token)
+	case connection.tokenFile != "":
+		rawToken, readErr := os.ReadFile(connection.tokenFile)
+		if readErr != nil {
+			return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeAuth, reasonAuthDenied, "token file could not be read")
+		}
+		pinnedToken = strings.TrimSpace(string(rawToken))
+		if pinnedToken == "" {
+			return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeAuth, reasonAuthDenied, "token file is empty")
+		}
+	case connection.clientID != "" && connection.clientSecret != "":
+		authenticator := app.newCachedUniversalAuthenticator(connection)
+		baseClient, clientErr := client.New(resolvedServerURL, client.WithHTTPClient(httpClient), client.WithMaxAttempts(1))
+		if clientErr != nil {
+			return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeUsage, reasonInvalidServerURL, "invalid server URL configuration")
+		}
+		tok, tokErr := authenticator.Authenticate(ctx, baseClient)
+		if tokErr != nil {
+			return nil, resolvedConnection{}, "", apiError(tokErr)
+		}
+		pinnedToken = strings.TrimSpace(tok)
+	case connection.identityID != "":
+		baseClient, clientErr := client.New(resolvedServerURL, client.WithHTTPClient(httpClient), client.WithMaxAttempts(1))
+		if clientErr != nil {
+			return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeUsage, reasonInvalidServerURL, "invalid server URL configuration")
+		}
+		jwtToken, jwtErr := fetchGitHubOIDCToken(ctx, httpClient, firstNonEmpty(connection.audience, resolvedServerURL))
+		if jwtErr != nil {
+			return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeAuth, reasonAuthDenied, "OIDC authentication failed")
+		}
+		tokResp, loginErr := baseClient.LoginOIDC(ctx, connection.identityID, jwtToken)
+		if loginErr != nil {
+			return nil, resolvedConnection{}, "", apiError(loginErr)
+		}
+		pinnedToken = strings.TrimSpace(tokResp.AccessToken)
+	default:
+		return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeAuth, reasonAuthDenied, "no authentication configured")
+	}
+
+	if pinnedToken == "" {
+		return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeAuth, reasonAuthDenied, "empty authentication token")
+	}
+
+	pinnedClient, err := client.New(
+		resolvedServerURL,
+		client.WithHTTPClient(httpClient),
+		client.WithMaxAttempts(1),
+		client.WithToken(pinnedToken),
+	)
+	if err != nil {
+		return nil, resolvedConnection{}, "", newAgentSafeError(exitCodeUsage, reasonInvalidServerURL, "invalid server URL configuration")
+	}
+	return pinnedClient, connection, resolvedServerURL, nil
+}
+
 func (app *cliApp) verifyAgentSafeWhoAmIAndAuthorize(
 	ctx context.Context,
 	apiClient *client.Client,
@@ -650,6 +731,8 @@ func (app *cliApp) verifyAgentSafeWhoAmIAndAuthorize(
 	preReq := req
 	preReq.Identity = ""
 	preReq.Listener = ""
+	preReq.RequireIdentity = false
+	preReq.RequireListener = false
 	if _, err := matchAgentSafePolicy(state.policy, preReq); err != nil {
 		return agentSafeException{}, err
 	}
@@ -659,8 +742,12 @@ func (app *cliApp) verifyAgentSafeWhoAmIAndAuthorize(
 		return agentSafeException{}, apiError(err)
 	}
 
+	// Refresh timestamp after WhoAmI and enforce mandatory verified identity & listener bindings.
+	req.Now = app.agentSafeNow()
 	req.Identity = strings.TrimSpace(who.IdentityID)
 	req.Listener = strings.ToLower(strings.TrimSpace(who.Listener))
+	req.RequireIdentity = true
+	req.RequireListener = true
 	matched, err := matchAgentSafePolicy(state.policy, req)
 	if err != nil {
 		return agentSafeException{}, err
@@ -674,13 +761,12 @@ func (app *cliApp) authorizeAgentSafePlanApply(
 	operation string,
 	target string,
 	planID string,
-) error {
-	_, err := app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
+) (agentSafeException, error) {
+	return app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
 		Operation: operation,
 		Target:    target,
 		PlanID:    strings.TrimSpace(planID),
 	})
-	return err
 }
 
 func (app *cliApp) authorizeAgentSafeProvision(
@@ -688,16 +774,15 @@ func (app *cliApp) authorizeAgentSafeProvision(
 	apiClient *client.Client,
 	destination credentialDestination,
 	params agentSafeProvisionParams,
-) error {
+) (agentSafeException, error) {
 	destCopy := destination
 	paramsCopy := params
-	_, err := app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
+	return app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
 		Operation:       agentSafeOpIdentityProvision,
 		Target:          canonicalIdentityTarget(params.ID, params.Name),
 		Destination:     &destCopy,
 		ProvisionParams: &paramsCopy,
 	})
-	return err
 }
 
 func (app *cliApp) authorizeAgentSafeSecretCreate(
@@ -706,16 +791,15 @@ func (app *cliApp) authorizeAgentSafeSecretCreate(
 	identityID string,
 	destination credentialDestination,
 	params agentSafeSecretCreateParams,
-) error {
+) (agentSafeException, error) {
 	destCopy := destination
 	paramsCopy := params
-	_, err := app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
+	return app.verifyAgentSafeWhoAmIAndAuthorize(ctx, apiClient, agentSafeMatchRequest{
 		Operation:    agentSafeOpIdentitySecretCreate,
 		Target:       "identity/" + strings.TrimSpace(identityID),
 		Destination:  &destCopy,
 		SecretCreate: &paramsCopy,
 	})
-	return err
 }
 
 func (app *cliApp) authorizeAgentSafeLoginPre(
@@ -736,13 +820,14 @@ func (app *cliApp) authorizeAgentSafeLoginPre(
 	destCopy := destination
 	paramsCopy := params
 	req := agentSafeMatchRequest{
-		Server:      state.serverURL,
-		Identity:    strings.TrimSpace(subjectID),
-		Operation:   agentSafeOpAuthLogin,
-		Target:      "identity/" + strings.TrimSpace(subjectID),
-		Now:         app.agentSafeNow(),
-		Destination: &destCopy,
-		LoginParams: &paramsCopy,
+		Server:          state.serverURL,
+		Identity:        strings.TrimSpace(subjectID),
+		RequireIdentity: true,
+		Operation:       agentSafeOpAuthLogin,
+		Target:          "identity/" + strings.TrimSpace(subjectID),
+		Now:             app.agentSafeNow(),
+		Destination:     &destCopy,
+		LoginParams:     &paramsCopy,
 	}
 
 	// Pre-network candidate check (server, identity, target, destination, login parameters, expiry).
@@ -755,7 +840,9 @@ func (app *cliApp) authorizeAgentSafeLoginPre(
 	if err != nil {
 		return agentSafeException{}, apiError(err)
 	}
+	req.Now = app.agentSafeNow()
 	req.Listener = strings.ToLower(strings.TrimSpace(health.Listener))
+	req.RequireListener = true
 	matched, err := matchAgentSafePolicy(state.policy, req)
 	if err != nil {
 		return agentSafeException{}, err
@@ -851,8 +938,8 @@ func (app *cliApp) executeAgentSafeRun(
 	}
 	defer verifiedExec.Close()
 
-	// 3. Authenticate and verify caller identity & listener via WhoAmI BEFORE fetching secrets!
-	apiClient, _, err := app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
+	// 3. Pin caller credential once and verify identity & listener via WhoAmI BEFORE fetching secrets!
+	apiClient, _, _, err := app.buildPinnedAgentSafeClient(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -861,13 +948,17 @@ func (app *cliApp) executeAgentSafeRun(
 		return apiError(err)
 	}
 
+	req.Now = app.agentSafeNow()
 	req.Identity = strings.TrimSpace(who.IdentityID)
 	req.Listener = strings.ToLower(strings.TrimSpace(who.Listener))
+	req.RequireIdentity = true
+	req.RequireListener = true
 	filteredPolicy := agentSafePolicy{
 		SchemaVersion: state.policy.SchemaVersion,
 		Exceptions:    matchingExec,
 	}
-	if _, err := matchAgentSafePolicy(filteredPolicy, req); err != nil {
+	matchedRun, err := matchAgentSafePolicy(filteredPolicy, req)
+	if err != nil {
 		return err
 	}
 
@@ -875,6 +966,11 @@ func (app *cliApp) executeAgentSafeRun(
 	listed, err := apiClient.ListSecrets(cmd.Context(), runParams.Project, runParams.Env, runParams.Path, false, true)
 	if err != nil {
 		return apiError(err)
+	}
+
+	// Re-verify exception has not expired after fetching secrets and before spawning the consumer.
+	if err := app.checkAgentSafeExceptionNotExpired(matchedRun[0]); err != nil {
+		return err
 	}
 
 	secrets := slices.Clone(listed.Secrets)
@@ -903,8 +999,12 @@ func (app *cliApp) executeAgentSafeRun(
 		return newAgentSafeError(exitCodeAuth, reasonUnsafeEnvName, "unsafe environment variable name denied in agent-safe run")
 	}
 
-	// Build strictly clean environment without inheriting parent process environment.
+	// Build strictly clean non-nil environment without inheriting parent process environment
+	// (Go os/exec treats nil Env as inheriting parent env, so empty folders must pass []string{}).
 	childEnv := buildChildEnvironment(true, injected)
+	if childEnv == nil {
+		childEnv = []string{}
+	}
 
 	// Re-verify executable integrity right before execution.
 	if err := verifiedExec.reverifyBeforeExec(); err != nil {

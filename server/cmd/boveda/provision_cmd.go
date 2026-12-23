@@ -182,8 +182,10 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 				return err
 			}
 
+			var approvedProvision agentSafeException
 			if app.agentSafeActive {
-				if err := app.authorizeAgentSafeProvision(cmd.Context(), apiClient, destination, provisionParams); err != nil {
+				approvedProvision, err = app.authorizeAgentSafeProvision(cmd.Context(), apiClient, destination, provisionParams)
+				if err != nil {
 					return err
 				}
 			}
@@ -191,6 +193,12 @@ func (app *cliApp) newIdentityProvisionCommand() *cobra.Command {
 			resolvedURL, err := resolveEnrollmentURL(cmd, apiClient, publicURL)
 			if err != nil {
 				return err
+			}
+
+			if app.agentSafeActive {
+				if err := app.checkAgentSafeExceptionNotExpired(approvedProvision); err != nil {
+					return err
+				}
 			}
 
 			identity, err := issuanceClient.CreateIdentity(cmd.Context(), client.CreateIdentityRequest{

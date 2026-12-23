@@ -668,7 +668,7 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 
 			var apiClient *client.Client
 			if app.agentSafeActive && approvePlanID != "" {
-				apiClient, _, err = app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
 			} else {
 				apiClient, _, err = app.buildClient(true)
 			}
@@ -678,13 +678,17 @@ func (app *cliApp) newIdentityApplyCommand() *cobra.Command {
 
 			if dryRun || approvePlanID != "" {
 				if app.agentSafeActive && approvePlanID != "" {
-					if err := app.authorizeAgentSafePlanApply(
+					approvedPlan, authErr := app.authorizeAgentSafePlanApply(
 						cmd.Context(),
 						apiClient,
 						agentSafeOpIdentityApply,
 						canonicalIdentityTarget(manifest.ID, manifest.Name),
 						approvePlanID,
-					); err != nil {
+					)
+					if authErr != nil {
+						return authErr
+					}
+					if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
 						return err
 					}
 				}
@@ -994,7 +998,11 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 			}
 
 			if app.agentSafeActive {
-				if err := app.authorizeAgentSafeSecretCreate(cmd.Context(), apiClient, identityID, destination, secretCreateParams); err != nil {
+				approvedCreate, authErr := app.authorizeAgentSafeSecretCreate(cmd.Context(), apiClient, identityID, destination, secretCreateParams)
+				if authErr != nil {
+					return authErr
+				}
+				if err := app.checkAgentSafeExceptionNotExpired(approvedCreate); err != nil {
 					return err
 				}
 			}

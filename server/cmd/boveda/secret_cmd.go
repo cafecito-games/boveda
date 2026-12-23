@@ -401,24 +401,18 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				return usageError("specify only one of --from-file, --stdin, or --value")
 			}
 
-			var preAuthClient *client.Client
+			var secretPutTarget string
 			if app.agentSafeActive && approvePlanID != "" {
 				target, targetErr := canonicalSecretTarget(project, env, folderPath, args[0])
 				if targetErr != nil {
 					return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
 				}
+				secretPutTarget = target
 				if err := app.precheckAgentSafePolicy(agentSafeMatchRequest{
 					Operation: agentSafeOpSecretPut,
 					Target:    target,
 					PlanID:    approvePlanID,
 				}); err != nil {
-					return err
-				}
-				preAuthClient, _, err = app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
-				if err != nil {
-					return err
-				}
-				if err := app.authorizeAgentSafePlanApply(cmd.Context(), preAuthClient, agentSafeOpSecretPut, target, approvePlanID); err != nil {
 					return err
 				}
 			}
@@ -465,8 +459,20 @@ func (app *cliApp) newSecretSetCommand() *cobra.Command {
 				request.ExpectedVersion = &versionCopy
 			}
 
-			apiClient := preAuthClient
-			if apiClient == nil {
+			var apiClient *client.Client
+			if app.agentSafeActive && approvePlanID != "" {
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
+				if err != nil {
+					return err
+				}
+				approvedPlan, authErr := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretPut, secretPutTarget, approvePlanID)
+				if authErr != nil {
+					return authErr
+				}
+				if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
+					return err
+				}
+			} else {
 				apiClient, _, err = app.buildClient(true)
 				if err != nil {
 					return err
@@ -815,7 +821,7 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 
 			var apiClient *client.Client
 			if app.agentSafeActive && approvePlanID != "" {
-				apiClient, _, err = app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
+				apiClient, _, _, err = app.buildPinnedAgentSafeClient(cmd.Context())
 			} else {
 				apiClient, _, err = app.buildClient(true)
 			}
@@ -829,7 +835,11 @@ func (app *cliApp) newSecretRollbackCommand() *cobra.Command {
 					if targetErr != nil {
 						return newAgentSafeError(exitCodeUsage, reasonUsageError, "invalid secret target scope")
 					}
-					if err := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretRollback, target, approvePlanID); err != nil {
+					approvedPlan, authErr := app.authorizeAgentSafePlanApply(cmd.Context(), apiClient, agentSafeOpSecretRollback, target, approvePlanID)
+					if authErr != nil {
+						return authErr
+					}
+					if err := app.checkAgentSafeExceptionNotExpired(approvedPlan); err != nil {
 						return err
 					}
 				}

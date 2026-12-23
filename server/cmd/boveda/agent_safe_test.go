@@ -104,7 +104,13 @@ func main() {
 	fmt.Println("CHILD_STDOUT_SENTINEL_LEAK_9999 " + os.Getenv("API_KEY"))
 	fmt.Fprintln(os.Stderr, "CHILD_STDERR_SENTINEL_LEAK_8888 "+os.Getenv("API_KEY"))
 
-	if outPath := os.Getenv("RECORD_PATH"); outPath != "" {
+	outPath := os.Getenv("RECORD_PATH")
+	for index := 1; index+1 < len(os.Args); index++ {
+		if os.Args[index] == "--record-file" {
+			outPath = os.Args[index+1]
+		}
+	}
+	if outPath != "" {
 		envMap := map[string]string{}
 		for _, entry := range os.Environ() {
 			k, v, ok := strings.Cut(entry, "=")
@@ -1340,4 +1346,405 @@ func TestAgentSafeDirectAPIDenialWithRestrictedIdentity(t *testing.T) {
 	_, err = directSDK.GetSecret(context.Background(), "demo", "prod", "/", "DB_KEY", 0)
 	require.Error(t, err)
 	assert.True(t, client.IsForbidden(err), "expected HTTP 403 forbidden from restricted identity, got: %v", err)
+}
+
+func TestAgentSafeRunEmptyFolderNeverInheritsParentEnv(t *testing.T) {
+	harness := newTestHarness(t)
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	future := now.Add(30 * time.Minute)
+
+	harness.mustAdmin("", "project", "create", "app", "--env", "prod")
+	harness.mustAdmin("", "folder", "create", "/empty", "--project", "app", "--env", "prod")
+	harness.mustAdmin("", "identity", "create", "empty-runner", "--network", "any", "--allow", "app:prod:/empty/**=list,read")
+	mintOut := harness.mustAdmin("", "--json", "identity", "secret", "create", "empty-runner", "--stdout")
+	var minted client.CreateClientSecretResponse
+	require.NoError(t, json.Unmarshal([]byte(mintOut), &minted))
+	loginOut := harness.mustAdmin("", "--json", "--url", harness.workloadURL, "auth", "login", "--universal",
+		"--client-id", minted.ClientID, "--client-secret", minted.ClientSecret, "--stdout")
+	var tokResp client.TokenResponse
+	require.NoError(t, json.Unmarshal([]byte(loginOut), &tokResp))
+	tokenFile := writeTestTokenFile(t, tokResp.AccessToken)
+
+	rootDir := canonicalTempDir(t)
+	binPath, binSHA := buildSyntheticConsumerBinary(t, rootDir)
+	workDir := filepath.Join(rootDir, "wd")
+	require.NoError(t, os.MkdirAll(workDir, 0o755))
+	require.NoError(t, os.Chmod(workDir, 0o755))
+	recordFile := filepath.Join(canonicalTempDir(t), "empty-folder-env.json")
+
+	_, fsCfg := writeTestAgentSafePolicy(t, rootDir, agentSafePolicy{
+		SchemaVersion: 1,
+		Exceptions: []agentSafeException{
+			{
+				ID:        "run-empty-folder",
+				Server:    harness.workloadURL,
+				Listener:  client.ListenerWorkload,
+				Identity:  "empty-runner",
+				Operation: agentSafeOpRun,
+				Target:    "app/prod/empty",
+				ExpiresAt: &future,
+				Run: &agentSafeRunRule{
+					Executable: binPath,
+					SHA256:     binSHA,
+					Args:       []string{"--record-file", recordFile},
+					WorkingDir: workDir,
+					Project:    "app",
+					Env:        "prod",
+					Path:       "/empty",
+				},
+			},
+		},
+	})
+
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	require.NoError(t, os.Chdir(workDir))
+
+	t.Setenv("PARENT_EMPTY_FOLDER_CANARY", "MUST_NEVER_LEAK")
+
+	code, stdout, stderr := runAgentSafeCLI(t, "", fsCfg, now,
+		"--agent-safe", "--json", "--url", harness.workloadURL, "--token-file", tokenFile,
+		"run", "--project", "app", "--env", "prod", "--path", "/empty", "--", binPath, "--record-file", recordFile,
+	)
+	require.Equal(t, exitCodeOK, code, "stdout=%s stderr=%s", stdout, stderr)
+
+	rawObserved, err := os.ReadFile(recordFile)
+	require.NoError(t, err)
+	var observed struct {
+		Env map[string]string `json:"env"`
+	}
+	require.NoError(t, json.Unmarshal(rawObserved, &observed))
+	_, leaked := observed.Env["PARENT_EMPTY_FOLDER_CANARY"]
+	assert.False(t, leaked, "empty secret folder must NEVER inherit parent environment (got env=%v)", observed.Env)
+}
+
+func TestAgentSafeMissingWhoAmIOrHealthEvidenceFailsClosed(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	future := now.Add(30 * time.Minute)
+	tokenFile := writeTestTokenFile(t, "bvd_tok_mock")
+
+	var unsafeHits atomic.Int32
+	var whoamiPayload atomic.Value
+	var healthPayload atomic.Value
+	whoamiPayload.Store(`{}`)
+	healthPayload.Store(`{}`)
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/v1/auth/whoami":
+			_, _ = io.WriteString(writer, whoamiPayload.Load().(string))
+		case "/v1/healthz":
+			_, _ = io.WriteString(writer, healthPayload.Load().(string))
+		default:
+			unsafeHits.Add(1)
+			http.Error(writer, `{"error":"must not reach unsafe endpoint"}`, http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(mockServer.Close)
+
+	rootDir := canonicalTempDir(t)
+	binPath, binSHA := buildSyntheticConsumerBinary(t, rootDir)
+	workDir := filepath.Join(rootDir, "wd")
+	require.NoError(t, os.MkdirAll(workDir, 0o755))
+	require.NoError(t, os.Chmod(workDir, 0o755))
+	privateDir := filepath.Join(canonicalTempDir(t), "priv")
+	require.NoError(t, os.MkdirAll(privateDir, 0o700))
+	require.NoError(t, os.Chmod(privateDir, 0o700))
+
+	_, fsCfg := writeTestAgentSafePolicy(t, rootDir, agentSafePolicy{
+		SchemaVersion: 1,
+		Exceptions: []agentSafeException{
+			{
+				Server:    mockServer.URL,
+				Listener:  client.ListenerAdmin,
+				Identity:  "ops-admin",
+				Operation: agentSafeOpSecretPut,
+				Target:    "demo/prod/K",
+				ExpiresAt: &future,
+				Plan:      &agentSafePlanRule{PlanID: "pln_1"},
+			},
+			{
+				Server:    mockServer.URL,
+				Listener:  client.ListenerWorkload,
+				Identity:  "bot",
+				Operation: agentSafeOpRun,
+				Target:    "demo/prod/",
+				ExpiresAt: &future,
+				Run: &agentSafeRunRule{
+					Executable: binPath,
+					SHA256:     binSHA,
+					WorkingDir: workDir,
+					Project:    "demo",
+					Env:        "prod",
+					Path:       "/",
+				},
+			},
+			{
+				Server:    mockServer.URL,
+				Listener:  client.ListenerWorkload,
+				Identity:  "bot",
+				Operation: agentSafeOpAuthLogin,
+				Target:    "identity/bot",
+				ExpiresAt: &future,
+				Issuance: &agentSafeIssuanceRule{
+					DestinationKind: string(credentialDestinationFile),
+					OutFile:         filepath.Join(privateDir, "tok"),
+					AuthLogin: &agentSafeLoginRule{
+						AuthMethod: "universal",
+						ClientID:   "bot",
+					},
+				},
+			},
+		},
+	})
+
+	// 1. Empty WhoAmI ({}) must fail closed on approved plan with ZERO ApplyPlan calls!
+	unsafeHits.Store(0)
+	whoamiPayload.Store(`{}`)
+	code, _, stderr := runAgentSafeCLI(t, "val", fsCfg, now,
+		"--agent-safe", "--json", "--url", mockServer.URL, "--token-file", tokenFile,
+		"secret", "set", "K", "--project", "demo", "--env", "prod", "--stdin", "--approve-plan", "pln_1",
+	)
+	assert.Equal(t, exitCodeAuth, code)
+	assert.Contains(t, stderr, reasonActorMismatch)
+	assert.Equal(t, int32(0), unsafeHits.Load())
+
+	// 2. WhoAmI with identity but missing listener must fail closed!
+	unsafeHits.Store(0)
+	whoamiPayload.Store(`{"identity_id":"ops-admin"}`)
+	code, _, stderr = runAgentSafeCLI(t, "val", fsCfg, now,
+		"--agent-safe", "--json", "--url", mockServer.URL, "--token-file", tokenFile,
+		"secret", "set", "K", "--project", "demo", "--env", "prod", "--stdin", "--approve-plan", "pln_1",
+	)
+	assert.Equal(t, exitCodeAuth, code)
+	assert.Contains(t, stderr, reasonListenerMismatch)
+	assert.Equal(t, int32(0), unsafeHits.Load())
+
+	// 3. Empty WhoAmI ({}) must fail closed on pinned run BEFORE ListSecrets!
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	require.NoError(t, os.Chdir(workDir))
+
+	unsafeHits.Store(0)
+	whoamiPayload.Store(`{}`)
+	code, _, stderr = runAgentSafeCLI(t, "", fsCfg, now,
+		"--agent-safe", "--json", "--url", mockServer.URL, "--token-file", tokenFile,
+		"run", "--project", "demo", "--env", "prod", "--", binPath,
+	)
+	assert.Equal(t, exitCodeAuth, code)
+	assert.Contains(t, stderr, reasonActorMismatch)
+	assert.Equal(t, int32(0), unsafeHits.Load())
+
+	// 4. Empty Health ({}) must fail closed on auth login BEFORE LoginUniversal!
+	t.Setenv("XDG_CONFIG_HOME", canonicalTempDir(t))
+	isolateVaultEnv(t)
+	var outBuf, errBuf bytes.Buffer
+	setupApp := newCLIApp(strings.NewReader(""), &outBuf, &errBuf)
+	require.Equal(t, exitCodeOK, setupApp.execute(context.Background(), []string{
+		"auth", "profile", "set", "bot-p", "--url", mockServer.URL, "--client-id", "bot", "--client-secret", "sec_123",
+	}), errBuf.String())
+
+	unsafeHits.Store(0)
+	healthPayload.Store(`{}`)
+	code, _, stderr = runAgentSafeCLI(t, "", fsCfg, now,
+		"--agent-safe", "--json", "--profile", "bot-p",
+		"auth", "login", "--universal", "--out-file", filepath.Join(privateDir, "tok"),
+	)
+	assert.Equal(t, exitCodeAuth, code)
+	assert.Contains(t, stderr, reasonListenerMismatch)
+	assert.Equal(t, int32(0), unsafeHits.Load())
+}
+
+func TestAgentSafeTokenFileRotationMidIssuanceStaysPinned(t *testing.T) {
+	harness := newTestHarness(t)
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	future := now.Add(30 * time.Minute)
+
+	harness.mustAdmin("", "project", "create", "demo", "--env", "prod")
+	harness.mustAdmin("", "identity", "create", "target-bot", "--allow", "demo:prod:/=list")
+
+	tokenA := harness.bootstrapToken
+	tokenB := "bvd_different_rotated_identity_token_B"
+	tokenFile := writeTestTokenFile(t, tokenA)
+
+	var observedAuthOnMutation atomic.Value
+	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/v1/auth/whoami" {
+			// Simulate concurrent token-file rotation right when WhoAmI executes!
+			_ = os.WriteFile(tokenFile, []byte(tokenB+"\n"), 0o600)
+		} else if strings.HasSuffix(request.URL.Path, "/secrets") && request.Method == http.MethodPost {
+			observedAuthOnMutation.Store(request.Header.Get("Authorization"))
+		}
+		targetURL := harness.adminURL + request.URL.RequestURI()
+		proxyReq, err := http.NewRequestWithContext(request.Context(), request.Method, targetURL, request.Body)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		proxyReq.Header = request.Header.Clone()
+		resp, err := http.DefaultClient.Do(proxyReq)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				writer.Header().Add(k, v)
+			}
+		}
+		writer.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(writer, resp.Body)
+	}))
+	t.Cleanup(proxy.Close)
+
+	rootDir := canonicalTempDir(t)
+	privateDir := filepath.Join(canonicalTempDir(t), "priv")
+	require.NoError(t, os.MkdirAll(privateDir, 0o700))
+	require.NoError(t, os.Chmod(privateDir, 0o700))
+	outFile := filepath.Join(privateDir, "minted.json")
+
+	_, fsCfg := writeTestAgentSafePolicy(t, rootDir, agentSafePolicy{
+		SchemaVersion: 1,
+		Exceptions: []agentSafeException{
+			{
+				Server:    proxy.URL,
+				Listener:  client.ListenerAdmin,
+				Identity:  "bootstrap-admin",
+				Operation: agentSafeOpIdentitySecretCreate,
+				Target:    "identity/target-bot",
+				ExpiresAt: &future,
+				Issuance: &agentSafeIssuanceRule{
+					DestinationKind: string(credentialDestinationFile),
+					OutFile:         outFile,
+					IdentitySecretCreate: &agentSafeSecretCreateRule{
+						Description: "pinned-test",
+					},
+				},
+			},
+		},
+	})
+
+	code, _, stderr := runAgentSafeCLI(t, "", fsCfg, now,
+		"--agent-safe", "--json", "--url", proxy.URL, "--token-file", tokenFile,
+		"identity", "secret", "create", "target-bot", "--description", "pinned-test", "--out-file", outFile,
+	)
+	require.Equal(t, exitCodeOK, code, "stderr=%s", stderr)
+	assert.Equal(t, "Bearer "+tokenA, observedAuthOnMutation.Load(), "issuance must stay pinned to the exact token verified by WhoAmI")
+}
+
+type clockAdvancingReader struct {
+	data    []byte
+	offset  int
+	onRead  func()
+	tripped bool
+}
+
+func (r *clockAdvancingReader) Read(p []byte) (int, error) {
+	if !r.tripped && r.onRead != nil {
+		r.tripped = true
+		r.onRead()
+	}
+	if r.offset >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.offset:])
+	r.offset += n
+	return n, nil
+}
+
+func TestAgentSafePlanExpiryDuringBlockingStdinDenied(t *testing.T) {
+	harness := newTestHarness(t)
+	tokenFile := writeTestTokenFile(t, harness.bootstrapToken)
+
+	harness.mustAdmin("", "project", "create", "demo", "--env", "prod")
+	harness.mustAdmin("", "folder", "create", "/db", "--project", "demo", "--env", "prod")
+
+	var applyHits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasSuffix(request.URL.Path, "/apply") {
+			applyHits.Add(1)
+		}
+		targetURL := harness.adminURL + request.URL.RequestURI()
+		proxyReq, err := http.NewRequestWithContext(request.Context(), request.Method, targetURL, request.Body)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		proxyReq.Header = request.Header.Clone()
+		resp, err := http.DefaultClient.Do(proxyReq)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				writer.Header().Add(k, v)
+			}
+		}
+		writer.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(writer, resp.Body)
+	}))
+	t.Cleanup(proxy.Close)
+
+	// Preview to get a live plan ID.
+	missingDir := canonicalTempDir(t)
+	require.NoError(t, os.Chmod(missingDir, 0o755))
+	missingCfg := &agentSafeFSConfig{
+		policyPath:             filepath.Join(missingDir, "missing.json"),
+		allowCurrentUserWithin: missingDir,
+	}
+	code, stdout, stderr := runAgentSafeCLI(t, "planned-secret", missingCfg, time.Now().UTC(),
+		"--agent-safe", "--json", "--url", proxy.URL, "--token-file", tokenFile,
+		"secret", "set", "DB_PASS", "--project", "demo", "--env", "prod", "--path", "/db", "--stdin", "--dry-run",
+	)
+	require.Equal(t, exitCodeOK, code, stderr)
+	var preview client.PlanResponse
+	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+
+	// Operator policy expires at T+1s; stdin read advances clock to T+5s!
+	startTime := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	expiresAt := startTime.Add(time.Second)
+	currentTime := startTime
+
+	rootDir := canonicalTempDir(t)
+	_, fsCfg := writeTestAgentSafePolicy(t, rootDir, agentSafePolicy{
+		SchemaVersion: 1,
+		Exceptions: []agentSafeException{
+			{
+				Server:    proxy.URL,
+				Listener:  client.ListenerAdmin,
+				Identity:  "bootstrap-admin",
+				Operation: agentSafeOpSecretPut,
+				Target:    "demo/prod/db/DB_PASS",
+				ExpiresAt: &expiresAt,
+				Plan:      &agentSafePlanRule{PlanID: preview.PlanID},
+			},
+		},
+	})
+
+	stdinReader := &clockAdvancingReader{
+		data: []byte("planned-secret"),
+		onRead: func() {
+			currentTime = expiresAt.Add(5 * time.Second)
+		},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	app := newCLIApp(stdinReader, &outBuf, &errBuf)
+	app.agentSafeFS = fsCfg
+	app.nowFunc = func() time.Time { return currentTime }
+
+	applyHits.Store(0)
+	code = app.execute(context.Background(), []string{
+		"--agent-safe", "--json", "--url", proxy.URL, "--token-file", tokenFile,
+		"secret", "set", "DB_PASS", "--project", "demo", "--env", "prod", "--path", "/db", "--stdin", "--approve-plan", preview.PlanID,
+	})
+	assert.Equal(t, exitCodeAuth, code, "stdout=%s stderr=%s", outBuf.String(), errBuf.String())
+	assert.Contains(t, errBuf.String(), reasonPolicyExpired)
+	assert.Equal(t, int32(0), applyHits.Load(), "expired exception after blocking stdin must NEVER call ApplyPlan")
 }
