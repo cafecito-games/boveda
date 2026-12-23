@@ -614,10 +614,11 @@ func TestZeroIssuanceRequestsWhenDestinationInvalidOrPreflightFails(t *testing.T
 		})
 	})
 
-	// Test credential-bearing server URLs (userinfo) rejected before issuance with zero secret leakage.
+	// Test credential-bearing server URLs (valid and malformed) rejected before issuance with zero secret leakage.
 	t.Run("server URL with embedded userinfo rejected before API without echoing credentials", func(t *testing.T) {
 		const urlPassword = "SUPER_SECRET_URL_PASSWORD_999"
 		userinfoURL := strings.Replace(fakeServer.URL, "http://", "http://operator:"+urlPassword+"@", 1)
+		malformedUserinfoURL := "https://operator:" + urlPassword + "@localhost:badport"
 
 		userinfoCases := []struct {
 			name string
@@ -632,6 +633,10 @@ func TestZeroIssuanceRequestsWhenDestinationInvalidOrPreflightFails(t *testing.T
 				args: []string{"--url", userinfoURL, "auth", "login", "--universal", "--client-id", "c", "--client-secret", "s", "--save-profile", "userinfo-login", "--json"},
 			},
 			{
+				name: "auth login malformed userinfo url",
+				args: []string{"--url", malformedUserinfoURL, "auth", "login", "--universal", "--client-id", "c", "--client-secret", "s", "--out-file", filepath.Join(newPrivateTempDir(t), "tok-bad"), "--json"},
+			},
+			{
 				name: "identity secret create out-file",
 				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "secret", "create", "dev1", "--out-file", filepath.Join(newPrivateTempDir(t), "mint.json"), "--json"},
 			},
@@ -640,8 +645,16 @@ func TestZeroIssuanceRequestsWhenDestinationInvalidOrPreflightFails(t *testing.T
 				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "secret", "create", "dev1", "--save-profile", "userinfo-mint", "--json"},
 			},
 			{
+				name: "identity secret create malformed userinfo url",
+				args: []string{"--url", malformedUserinfoURL, "--token", "bvd_adm_x", "identity", "secret", "create", "dev1", "--out-file", filepath.Join(newPrivateTempDir(t), "mint-bad.json"), "--json"},
+			},
+			{
 				name: "identity provision out-file",
 				args: []string{"--url", userinfoURL, "--token", "bvd_adm_x", "identity", "provision", "dev1", "--public-url", "https://boveda.example.com", "--out-file", filepath.Join(newPrivateTempDir(t), "enroll.json"), "--json"},
+			},
+			{
+				name: "identity provision malformed userinfo url",
+				args: []string{"--url", malformedUserinfoURL, "--token", "bvd_adm_x", "identity", "provision", "dev1", "--public-url", "https://boveda.example.com", "--out-file", filepath.Join(newPrivateTempDir(t), "enroll-bad.json"), "--json"},
 			},
 		}
 
@@ -980,6 +993,55 @@ func TestPostIssuanceFailuresAndCompensation(t *testing.T) {
 		assert.Equal(t, "modified concurrently", identity.Description)
 		require.Len(t, identity.ClientSecrets, 1)
 		assert.NotNil(t, identity.ClientSecrets[0].RevokedAt, "owned secret must still be revoked")
+	})
+
+	t.Run("parent directory renamed before publish fails closed cleans temp file and revokes secret", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix open-dirfd rename race test runs on Unix")
+		}
+		harness := newTestHarness(t)
+		harness.mustAdmin("", "identity", "create", "rename-race", "--id", "rename-race", "--auth-type", "universal", "--json")
+
+		root := newPrivateTempDir(t)
+		parentDir := filepath.Join(root, "orig")
+		renamedDir := filepath.Join(root, "moved")
+		require.NoError(t, os.Mkdir(parentDir, 0o700))
+		require.NoError(t, os.Chmod(parentDir, 0o700))
+		target := filepath.Join(parentDir, "cred.json")
+
+		code, stdout, stderr := runCLIWithAppConfig(
+			t,
+			func(app *cliApp) {
+				app.credentialFileHooks.beforePublish = func(string) error {
+					return os.Rename(parentDir, renamedDir)
+				}
+			},
+			"--url", harness.adminURL, "--token", harness.bootstrapToken,
+			"identity", "secret", "create", "rename-race",
+			"--out-file", target,
+			"--json",
+		)
+		assert.Equal(t, exitCodeFailure, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "revoked newly minted client secret")
+		assert.NotContains(t, stderr, "bvd_sec_")
+
+		// Neither the original path nor the renamed directory contains a published or temp file.
+		_, err := os.Stat(target)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		movedEntries, err := os.ReadDir(renamedDir)
+		require.NoError(t, err)
+		assert.Empty(t, movedEntries, "temporary file must be removed when parent directory was renamed")
+
+		// Newly minted secret was revoked on the server.
+		idOut := harness.mustAdmin("", "identity", "get", "rename-race", "--json")
+		var identity client.Identity
+		require.NoError(t, json.Unmarshal([]byte(idOut), &identity))
+		require.Len(t, identity.ClientSecrets, 1)
+		assert.NotNil(t, identity.ClientSecrets[0].RevokedAt)
+
+		// Direct unit check: checkCredentialPathNotGitTracked fails closed when parent is missing.
+		require.Error(t, checkCredentialPathNotGitTracked(target))
 	})
 
 	t.Run("commit-time file race preserves winner and revokes loser credential", func(t *testing.T) {

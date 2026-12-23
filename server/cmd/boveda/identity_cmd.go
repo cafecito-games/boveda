@@ -794,15 +794,7 @@ func (app *cliApp) newIdentitySecretCreateCommand() *cobra.Command {
 				return err
 			}
 
-			apiClient, _, err := app.buildClient(true)
-			if err != nil {
-				return err
-			}
-			issuanceClient, connection, err := app.buildClientWithExtraOptions(true, true, client.WithMaxAttempts(1))
-			if err != nil {
-				return err
-			}
-			resolvedServerURL, err := validateProtectedServerURL(connection.baseURL)
+			apiClient, issuanceClient, _, resolvedServerURL, err := app.buildCredentialIssuanceClients(true, true)
 			if err != nil {
 				return err
 			}

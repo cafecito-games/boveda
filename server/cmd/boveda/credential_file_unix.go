@@ -171,6 +171,11 @@ func publishProtectedCredentialFile(absPath string, payload []byte, hooks creden
 		}
 	}
 
+	// Verify the parent path still refers to the same open directory inode (not renamed or replaced).
+	if err := verifyParentDirStillMatchesFD(filepath.Dir(absPath), dirFD); err != nil {
+		return "", err
+	}
+
 	// Re-check git tracking right before atomic no-replace publication.
 	if err := checkCredentialPathNotGitTracked(absPath); err != nil {
 		return "", err
@@ -248,6 +253,25 @@ func openValidatedCredentialParentDir(absPath string) (int, string, error) {
 	}
 
 	return dirFD, baseName, nil
+}
+
+func verifyParentDirStillMatchesFD(parentDir string, dirFD int) error {
+	var openStat unix.Stat_t
+	if err := unix.Fstat(dirFD, &openStat); err != nil {
+		return fmt.Errorf("inspect open parent directory %q: %w", parentDir, err)
+	}
+	info, err := os.Lstat(parentDir)
+	if err != nil {
+		return fmt.Errorf("parent directory %q is no longer accessible before publication: %w", parentDir, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to publish credential: parent directory %q became a symlink", parentDir)
+	}
+	pathStat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint64(pathStat.Dev) != uint64(openStat.Dev) || uint64(pathStat.Ino) != uint64(openStat.Ino) {
+		return fmt.Errorf("refusing to publish credential: parent directory %q changed during write", parentDir)
+	}
+	return nil
 }
 
 func validateAncestorPathNoUserSymlinks(parentDir string) error {

@@ -265,12 +265,70 @@ func validateProtectedServerURL(rawURL string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	parsed, err := url.Parse(trimmed)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", usageError("server URL must be a valid http or https URL")
+		return "", usageError("server URL must be a valid http or https URL without embedded userinfo credentials")
 	}
 	if parsed.User != nil {
 		return "", usageError("server URL must not contain embedded userinfo credentials")
 	}
 	return trimmed, nil
+}
+
+func (app *cliApp) buildCredentialIssuanceClients(
+	requireAuth, resolveProfileSecrets bool,
+) (*client.Client, *client.Client, resolvedConnection, string, error) {
+	connection, err := app.resolveConnectionWithOptions(resolveProfileSecrets)
+	if err != nil {
+		return nil, nil, resolvedConnection{}, "", err
+	}
+	resolvedServerURL, err := validateProtectedServerURL(connection.baseURL)
+	if err != nil {
+		return nil, nil, resolvedConnection{}, "", err
+	}
+	connection.baseURL = resolvedServerURL
+
+	baseOptions := make([]client.Option, 0, 4)
+	if app.httpClient != nil {
+		baseOptions = append(baseOptions, client.WithHTTPClient(app.httpClient))
+	}
+
+	hasAuth := false
+	switch {
+	case connection.token != "":
+		baseOptions = append(baseOptions, client.WithToken(connection.token))
+		hasAuth = true
+	case connection.tokenFile != "":
+		baseOptions = append(baseOptions, client.WithTokenFile(connection.tokenFile))
+		hasAuth = true
+	case connection.clientID != "" && connection.clientSecret != "":
+		baseOptions = append(baseOptions, client.WithAuthenticator(app.newCachedUniversalAuthenticator(connection)))
+		hasAuth = true
+	case connection.identityID != "":
+		if connection.oidcJWT != "" {
+			baseOptions = append(baseOptions, client.WithOIDCJWT(connection.identityID, connection.oidcJWT))
+		} else {
+			baseOptions = append(baseOptions, client.WithGitHubOIDC(connection.identityID, connection.audience))
+		}
+		hasAuth = true
+	}
+
+	if requireAuth && !hasAuth {
+		return nil, nil, resolvedConnection{}, "", &cliError{
+			exitCode: exitCodeAuth,
+			message:  "no authentication configured: pass --token, --token-file, BOVEDA_* credentials, or configure a profile",
+		}
+	}
+
+	apiClient, err := client.New(resolvedServerURL, baseOptions...)
+	if err != nil {
+		return nil, nil, resolvedConnection{}, "", usageError("invalid server URL configuration")
+	}
+
+	issuanceOptions := append(slices.Clone(baseOptions), client.WithMaxAttempts(1))
+	issuanceClient, err := client.New(resolvedServerURL, issuanceOptions...)
+	if err != nil {
+		return nil, nil, resolvedConnection{}, "", usageError("invalid server URL configuration")
+	}
+	return apiClient, issuanceClient, connection, resolvedServerURL, nil
 }
 
 func validateCredentialProfileName(rawName string) (string, error) {
@@ -459,7 +517,7 @@ func checkCredentialPathNotGitTracked(absPath string) error {
 	parentDir := filepath.Dir(absPath)
 	baseName := filepath.Base(absPath)
 	if _, err := os.Stat(parentDir); err != nil {
-		return nil
+		return fmt.Errorf("refusing to write credential to %q because parent directory could not be inspected for git tracking: %w", absPath, err)
 	}
 
 	inRepo, err := pathWithinGitRepository(parentDir)

@@ -99,11 +99,7 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 			}
 
 			resolveProfileSecrets := !useOIDC && (strings.TrimSpace(clientID) == "" || strings.TrimSpace(clientSecret) == "")
-			apiClient, connection, err := app.buildClientWithExtraOptions(false, resolveProfileSecrets, client.WithMaxAttempts(1))
-			if err != nil {
-				return err
-			}
-			resolvedServerURL, err := validateProtectedServerURL(connection.baseURL)
+			_, apiClient, connection, resolvedServerURL, err := app.buildCredentialIssuanceClients(false, resolveProfileSecrets)
 			if err != nil {
 				return err
 			}
