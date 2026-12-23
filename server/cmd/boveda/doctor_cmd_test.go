@@ -1210,3 +1210,177 @@ func TestDoctorSecurityACLValidatorsCrossPlatform(t *testing.T) {
 		assert.Equal(t, "acl_inspection_unavailable", code)
 	})
 }
+
+func TestDoctorSecurityReviewRegressions(t *testing.T) {
+	clearBovedaTestEnv(t)
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	binFile := filepath.Join(t.TempDir(), "boveda-bin")
+	require.NoError(t, os.WriteFile(binFile, []byte("boveda-release-binary"), 0o755))
+
+	newTestApp := func(httpClient *http.Client, manager *credstore.Manager) *cliApp {
+		app := newCLIApp(strings.NewReader(""), nil, nil)
+		app.httpClient = httpClient
+		app.nowFunc = func() time.Time { return fixedNow }
+		app.executablePathFunc = func() (string, error) { return binFile, nil }
+		app.inspectSinkFSFunc = func(path string) (broker.SinkFilesystemInfo, error) {
+			return broker.SinkFilesystemInfo{Path: path, Filesystem: "tmpfs", StorageClass: broker.SinkStorageVolatile, Volatile: true}, nil
+		}
+		if manager != nil {
+			app.credManager = manager
+		} else {
+			app.credManager = newDoctorReadyManager(
+				t,
+				credstore.ModeAuto,
+				credstore.BackendProbe{Name: credstore.BackendKeychain, State: credstore.ProbeStateReady, ReasonCode: "keychain_ready"},
+				credstore.BackendProbe{Name: credstore.BackendFile, State: credstore.ProbeStateReady, ReasonCode: "file_vault_uninitialized"},
+				nil,
+			)
+		}
+		return app
+	}
+
+	t.Run("explicit --token-file takes precedence over BOVEDA_TOKEN for offline expiry", func(t *testing.T) {
+		xdg := t.TempDir()
+		setPrivateTestPathACL(t, xdg, true)
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		t.Setenv(envBovedaToken, makeDoctorTestToken(t, fixedNow.Add(30*time.Minute), fixedNow.Add(2*time.Hour)))
+
+		sinkDir := filepath.Join(t.TempDir(), "sink")
+		require.NoError(t, os.MkdirAll(sinkDir, 0o700))
+		setPrivateTestPathACL(t, sinkDir, true)
+		expiredSink := filepath.Join(sinkDir, "token")
+		require.NoError(t, os.WriteFile(expiredSink, []byte(makeDoctorTestToken(t, fixedNow.Add(-time.Minute), fixedNow.Add(time.Hour))), 0o600))
+		setPrivateTestPathACL(t, expiredSink, false)
+
+		code, stdout, stderr := runDoctorApp(newTestApp(nil, nil), "--token-file", expiredSink, "doctor", "security", "--json")
+		assert.Equal(t, exitCodeFailure, code)
+		assert.Empty(t, stderr)
+		var report doctorSecurityReport
+		require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+		expCheck := findDoctorCheck(t, report, "auth.session_expiry")
+		assert.Equal(t, doctorStatusFail, expCheck.Status)
+		assert.Equal(t, "session_expired", expCheck.ReasonCode)
+		assert.Equal(t, "token_file", expCheck.Details["source"])
+	})
+
+	t.Run("cached profile session is never sent to overridden endpoint", func(t *testing.T) {
+		var stagingHits atomic.Int32
+		stagingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			stagingHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer stagingSrv.Close()
+
+		xdg := t.TempDir()
+		setPrivateTestPathACL(t, xdg, true)
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		configDir := filepath.Join(xdg, "boveda")
+		require.NoError(t, os.MkdirAll(configDir, 0o700))
+		setPrivateTestPathACL(t, configDir, true)
+
+		const prodURL = "https://prod.boveda.example.com"
+		const clientID = "cid-prod"
+		const clientSecret = "bvd_sec_prod_secret"
+		prodToken := makeDoctorTestToken(t, fixedNow.Add(30*time.Minute), fixedNow.Add(2*time.Hour))
+
+		profiles := profileStore{
+			DefaultProfile: "prod",
+			VaultBackend:   "file",
+			Profiles: map[string]clientProfile{
+				"prod": {
+					Name:                "prod",
+					URL:                 prodURL,
+					ClientID:            clientID,
+					ClientSecretBackend: string(credstore.BackendFile),
+				},
+			},
+		}
+		profilesRaw, err := json.Marshal(profiles)
+		require.NoError(t, err)
+		profilesPath := filepath.Join(configDir, "profiles.json")
+		require.NoError(t, os.WriteFile(profilesPath, profilesRaw, 0o600))
+		setPrivateTestPathACL(t, profilesPath, false)
+
+		cacheStore := emptyTokenCacheStore()
+		cacheStore.Entries[tokenCacheKey(prodURL, "prod", clientID, clientSecret)] = cachedTokenEntry{
+			AccessToken:  prodToken,
+			ExpiresAt:    fixedNow.Add(30 * time.Minute),
+			MaxExpiresAt: fixedNow.Add(2 * time.Hour),
+			Profile:      "prod",
+			UpdatedAt:    fixedNow,
+		}
+		cacheRaw, err := json.Marshal(cacheStore)
+		require.NoError(t, err)
+		cachePath := filepath.Join(configDir, tokenCacheFilename)
+		require.NoError(t, os.WriteFile(cachePath, cacheRaw, 0o600))
+		setPrivateTestPathACL(t, cachePath, false)
+
+		manager := newDoctorReadyManager(
+			t,
+			credstore.ModeFile,
+			credstore.BackendProbe{Name: credstore.BackendKeychain, State: credstore.ProbeStateUnavailable, ReasonCode: "keychain_unavailable"},
+			credstore.BackendProbe{Name: credstore.BackendFile, State: credstore.ProbeStateReady, ReasonCode: "file_vault_keyfile_configured"},
+			map[string]string{
+				credstore.ProfileClientSecretAccount("prod"): clientSecret,
+			},
+		)
+
+		code, stdout, _ := runDoctorApp(newTestApp(stagingSrv.Client(), manager), "--url", stagingSrv.URL, "doctor", "security", "--online", "--json")
+		assert.Equal(t, exitCodeFailure, code)
+		assert.Equal(t, int32(0), stagingHits.Load(), "production cached token must never be sent to overridden staging endpoint")
+		var report doctorSecurityReport
+		require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+		assert.Equal(t, "online_incomplete_no_session", findDoctorCheck(t, report, "online.whoami").ReasonCode)
+	})
+
+	t.Run("empty HTTP 200 and unrecognized remote enum values fail closed and never echo untrusted strings", func(t *testing.T) {
+		const untrustedPathSentinel = "/home/operator/private/SENTINEL_REMOTE_ENUM_PATH"
+		validTok := makeDoctorTestToken(t, fixedNow.Add(30*time.Minute), fixedNow.Add(2*time.Hour))
+
+		cases := []struct {
+			name string
+			body string
+		}{
+			{name: "empty body", body: ""},
+			{name: "empty json object", body: "{}"},
+			{name: "untrusted listener path", body: fmt.Sprintf(`{"identity_id":"id-1","auth_type":"universal","network_scope":"private_only","listener":%q}`, untrustedPathSentinel)},
+			{name: "untrusted auth_type", body: fmt.Sprintf(`{"identity_id":"id-1","auth_type":%q,"network_scope":"private_only","listener":"workload"}`, untrustedPathSentinel)},
+			{name: "untrusted agent_access", body: fmt.Sprintf(`{"identity_id":"id-1","auth_type":"universal","network_scope":"private_only","listener":"workload","agent_access":%q}`, untrustedPathSentinel)},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				xdg := t.TempDir()
+				setPrivateTestPathACL(t, xdg, true)
+				t.Setenv("XDG_CONFIG_HOME", xdg)
+				sinkDir := filepath.Join(t.TempDir(), "sink")
+				require.NoError(t, os.MkdirAll(sinkDir, 0o700))
+				setPrivateTestPathACL(t, sinkDir, true)
+				sinkFile := filepath.Join(sinkDir, "token")
+				require.NoError(t, os.WriteFile(sinkFile, []byte(validTok), 0o600))
+				setPrivateTestPathACL(t, sinkFile, false)
+
+				code, stdout, stderr := runDoctorApp(newTestApp(srv.Client(), nil), "--url", srv.URL, "--token-file", sinkFile, "doctor", "security", "--online", "--json")
+				assert.Equal(t, exitCodeFailure, code)
+				assert.Empty(t, stderr)
+				assert.NotContains(t, stdout+stderr, untrustedPathSentinel)
+
+				var report doctorSecurityReport
+				require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+				whoami := findDoctorCheck(t, report, "online.whoami")
+				assert.Equal(t, doctorStatusUnknown, whoami.Status)
+				assert.Equal(t, "online_incomplete_invalid_response", whoami.ReasonCode)
+				assert.Equal(t, true, whoami.Details["incomplete"])
+				assert.Equal(t, doctorStatusSkipped, findDoctorCheck(t, report, "online.policy_scope").Status)
+			})
+		}
+	})
+}

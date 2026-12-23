@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 )
@@ -488,7 +487,7 @@ func (m *Manager) ProbeMetadata(ctx context.Context) MetadataProbeReport {
 	}
 
 	if trimmedPath := strings.TrimSpace(m.filePath); trimmedPath != "" {
-		if _, err := os.Lstat(trimmedPath); err == nil {
+		if _, exists, _ := readVaultFileForProbe(trimmedPath); exists {
 			report.FileVaultExists = true
 		}
 	}

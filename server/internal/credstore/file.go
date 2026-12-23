@@ -121,8 +121,9 @@ func (f *FileBackend) Available(_ context.Context) (bool, string) {
 	}
 }
 
-// ProbeMetadata inspects the encrypted-file vault without following symlinks,
-// prompting for a passphrase, decrypting entries, or mutating disk state.
+// ProbeMetadata inspects the encrypted-file vault without following symlinks
+// (including ancestor symlinks), blocking on FIFOs, prompting for a passphrase,
+// decrypting entries, or mutating disk state.
 func (f *FileBackend) ProbeMetadata(_ context.Context) BackendProbe {
 	path := f.Path()
 	if path == "" {
@@ -133,48 +134,39 @@ func (f *FileBackend) ProbeMetadata(_ context.Context) BackendProbe {
 		}
 	}
 
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if strings.TrimSpace(f.options.KeyFilePath) != "" ||
-				strings.TrimSpace(f.options.PassphraseFilePath) != "" ||
-				f.options.Passphrase != "" {
-				return BackendProbe{
-					Name:       f.Name(),
-					State:      ProbeStateReady,
-					ReasonCode: "file_vault_uninitialized_ready",
-				}
-			}
+	data, exists, reason := readVaultFileForProbe(path)
+	if reason != "" {
+		state := ProbeStateMalformed
+		if reason == "file_vault_unreadable" {
+			state = ProbeStateUnknown
+		}
+		return BackendProbe{
+			Name:       f.Name(),
+			State:      state,
+			ReasonCode: reason,
+		}
+	}
+	if !exists {
+		if strings.TrimSpace(f.options.KeyFilePath) != "" ||
+			strings.TrimSpace(f.options.PassphraseFilePath) != "" ||
+			f.options.Passphrase != "" {
 			return BackendProbe{
 				Name:       f.Name(),
 				State:      ProbeStateReady,
-				ReasonCode: "file_vault_uninitialized",
+				ReasonCode: "file_vault_uninitialized_ready",
 			}
 		}
 		return BackendProbe{
 			Name:       f.Name(),
-			State:      ProbeStateUnknown,
-			ReasonCode: "file_vault_unreadable",
+			State:      ProbeStateReady,
+			ReasonCode: "file_vault_uninitialized",
 		}
 	}
 
-	if info.Mode()&os.ModeSymlink != 0 {
-		return BackendProbe{
-			Name:       f.Name(),
-			State:      ProbeStateMalformed,
-			ReasonCode: "file_vault_symlink",
-		}
-	}
-	if !info.Mode().IsRegular() {
-		return BackendProbe{
-			Name:       f.Name(),
-			State:      ProbeStateMalformed,
-			ReasonCode: "file_vault_non_regular",
-		}
-	}
-
-	vaultFile, _, err := f.loadVaultFile()
-	if err != nil {
+	var vaultFile encryptedVaultFile
+	if err := json.Unmarshal(data, &vaultFile); err != nil ||
+		vaultFile.Version != encryptedVaultVersion ||
+		validateKDFHeader(vaultFile.KDF) != nil {
 		return BackendProbe{
 			Name:       f.Name(),
 			State:      ProbeStateMalformed,

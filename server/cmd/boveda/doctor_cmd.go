@@ -1518,20 +1518,9 @@ func checkDoctorSessionExpiry(_ context.Context, state *doctorEvalState) doctorC
 		}
 	}
 
-	// 1. Explicit --token flag or BOVEDA_TOKEN env var.
-	if state.app.tokenChanged && strings.TrimSpace(state.app.token) != "" {
-		details["source"] = "flag_token"
-		return evaluateTokenStringExpiry(strings.TrimSpace(state.app.token), state.now, details)
-	}
-	if envToken := strings.TrimSpace(os.Getenv(envBovedaToken)); envToken != "" {
-		details["source"] = "env_token"
-		return evaluateTokenStringExpiry(envToken, state.now, details)
-	}
-
-	// 2. Explicit --token-file / BOVEDA_TOKEN_FILE / active profile token_file.
-	if state.resolvedTokenFile != "" {
+	evaluateTokenFile := func(path string) doctorCheckResult {
 		details["source"] = "token_file"
-		data, exists, reason := readDoctorRegularFileNoFollow(state.resolvedTokenFile, maxDoctorTokenFileBytes)
+		data, exists, reason := readDoctorRegularFileNoFollow(path, maxDoctorTokenFileBytes)
 		if !exists {
 			return doctorCheckResult{
 				Status:      doctorStatusFail,
@@ -1564,9 +1553,82 @@ func checkDoctorSessionExpiry(_ context.Context, state *doctorEvalState) doctorC
 		return evaluateTokenStringExpiry(trimmed, state.now, details)
 	}
 
-	// 3. Selected profile session or cached Universal Auth token.
+	// Follow exact CLI credential precedence from root.go:
+	// 1. Explicit --token flag
+	if state.app.tokenChanged && strings.TrimSpace(state.app.token) != "" {
+		details["source"] = "flag_token"
+		return evaluateTokenStringExpiry(strings.TrimSpace(state.app.token), state.now, details)
+	}
+	// 2. Explicit --token-file flag
+	if state.app.tokenFileChanged && strings.TrimSpace(state.app.tokenFile) != "" {
+		return evaluateTokenFile(strings.TrimSpace(state.app.tokenFile))
+	}
+	// 3. BOVEDA_TOKEN env var
+	if envToken := strings.TrimSpace(os.Getenv(envBovedaToken)); envToken != "" {
+		details["source"] = "env_token"
+		return evaluateTokenStringExpiry(envToken, state.now, details)
+	}
+	// 4. BOVEDA_TOKEN_FILE env var
+	if envTokenFile := strings.TrimSpace(os.Getenv(envBovedaTokenFile)); envTokenFile != "" {
+		return evaluateTokenFile(envTokenFile)
+	}
+	// 5. Ambient Universal Auth / OIDC env vars
+	envClientID := strings.TrimSpace(os.Getenv(envBovedaClientID))
+	envClientSecret := strings.TrimSpace(os.Getenv(envBovedaClientSecret))
+	if envClientID != "" || envClientSecret != "" {
+		details["source"] = "token_cache"
+		if state.tokenCacheErr != "" {
+			return doctorCheckResult{
+				Status:      doctorStatusFail,
+				ReasonCode:  state.tokenCacheErr,
+				Summary:     "Session token cache is malformed or unsafe (symlink/non-regular).",
+				Remediation: "Remove the corrupted token-cache.json file so a fresh 0600 cache is created on the next login.",
+				Details:     details,
+			}
+		}
+		if envClientID != "" && envClientSecret != "" {
+			key := tokenCacheKey(state.resolvedURL, "", envClientID, envClientSecret)
+			if entry, exists := state.tokenCache.Entries[key]; exists {
+				expiry := effectiveCachedEntryExpiry(entry)
+				if expiry.IsZero() {
+					return doctorCheckResult{
+						Status:      doctorStatusFail,
+						ReasonCode:  "token_cache_malformed",
+						Summary:     "Cached session entry is missing expiry metadata.",
+						Remediation: "Clear token-cache.json and re-authenticate.",
+						Details:     details,
+					}
+				}
+				return evaluateExpiryTime(expiry, state.now, details)
+			}
+		}
+		details["source"] = "env_credentials"
+		return doctorCheckResult{
+			Status:      doctorStatusUnknown,
+			ReasonCode:  "no_cached_session",
+			Summary:     "Environment credentials are configured, but no cached local session token is present.",
+			Remediation: "Authenticate to populate a cached short-lived session or use a rotating broker token file.",
+			Details:     details,
+		}
+	}
+	if strings.TrimSpace(os.Getenv(envBovedaIdentityID)) != "" ||
+		strings.TrimSpace(os.Getenv(envBovedaOIDCIdentityID)) != "" {
+		details["source"] = "env_credentials"
+		return doctorCheckResult{
+			Status:      doctorStatusUnknown,
+			ReasonCode:  "no_cached_session",
+			Summary:     "Environment OIDC identity is configured; no static local session token exists offline.",
+			Remediation: "Exchange an OIDC token into a protected token file or session-only profile before running --online checks.",
+			Details:     details,
+		}
+	}
+
+	// 6. Selected profile token_file, session-only/token, or cached Universal Auth token.
 	if state.selectedProfile != nil {
 		profile := *state.selectedProfile
+		if strings.TrimSpace(profile.TokenFile) != "" {
+			return evaluateTokenFile(strings.TrimSpace(profile.TokenFile))
+		}
 		switch {
 		case profile.SessionOnly:
 			details["source"] = "profile_session_only"
@@ -1617,6 +1679,17 @@ func checkDoctorSessionExpiry(_ context.Context, state *doctorEvalState) doctorC
 					ReasonCode:  state.tokenCacheErr,
 					Summary:     "Session token cache is malformed or unsafe (symlink/non-regular).",
 					Remediation: "Remove the corrupted token-cache.json file so a fresh 0600 cache is created on the next login.",
+					Details:     details,
+				}
+			}
+			// If the endpoint was overridden away from the profile URL, avoid matching a different endpoint's cache entry.
+			if strings.TrimSpace(profile.URL) != "" &&
+				normalizeCacheBaseURL(state.resolvedURL) != normalizeCacheBaseURL(profile.URL) {
+				return doctorCheckResult{
+					Status:      doctorStatusUnknown,
+					ReasonCode:  "session_expiry_unknown",
+					Summary:     "Endpoint URL overrides the selected profile URL; cached session expiry for the overridden endpoint could not be verified offline.",
+					Remediation: "Authenticate against the overridden endpoint or clear the URL override to inspect the profile session.",
 					Details:     details,
 				}
 			}
@@ -1680,19 +1753,6 @@ func checkDoctorSessionExpiry(_ context.Context, state *doctorEvalState) doctorC
 				}
 			}
 			return evaluateExpiryTime(expiry, state.now, details)
-		}
-	}
-
-	if strings.TrimSpace(os.Getenv(envBovedaClientID)) != "" ||
-		strings.TrimSpace(os.Getenv(envBovedaIdentityID)) != "" ||
-		strings.TrimSpace(os.Getenv(envBovedaOIDCIdentityID)) != "" {
-		details["source"] = "env_credentials"
-		return doctorCheckResult{
-			Status:      doctorStatusUnknown,
-			ReasonCode:  "no_cached_session",
-			Summary:     "Environment credentials are configured, but no cached local session token is present.",
-			Remediation: "Authenticate to populate a cached short-lived session or use a rotating broker token file.",
-			Details:     details,
 		}
 	}
 
@@ -2007,13 +2067,35 @@ func checkDoctorOnlineWhoAmI(ctx context.Context, state *doctorEvalState) doctor
 		return classifyOnlineWhoAmIError(err, incomplete)
 	}
 
-	state.onlineResult = &response
-	agentAccess := strings.TrimSpace(response.AgentAccess)
+	listener, listenerValid := canonicalDoctorListener(response.Listener)
+	authType, authTypeValid := canonicalDoctorAuthType(response.AuthType)
+	networkScope, networkScopeValid := canonicalDoctorNetworkScope(response.NetworkScope)
+	agentAccess, agentAccessValid := canonicalDoctorAgentAccess(response.AgentAccess)
+	if strings.TrimSpace(response.IdentityID) == "" ||
+		!listenerValid ||
+		!authTypeValid ||
+		!networkScopeValid ||
+		!agentAccessValid {
+		return incomplete(
+			"online_incomplete_invalid_response",
+			"Online whoami returned an empty, malformed, or unrecognized response payload.",
+			"Verify the configured endpoint points to a supported Boveda server.",
+			nil,
+		)
+	}
+
+	sanitizedResponse := response
+	sanitizedResponse.Listener = listener
+	sanitizedResponse.AuthType = authType
+	sanitizedResponse.NetworkScope = networkScope
+	sanitizedResponse.AgentAccess = agentAccess
+	state.onlineResult = &sanitizedResponse
+
 	details := map[string]any{
 		"token_source":     tokenSource,
-		"listener":         strings.TrimSpace(response.Listener),
-		"auth_type":        strings.TrimSpace(response.AuthType),
-		"network_scope":    strings.TrimSpace(response.NetworkScope),
+		"listener":         listener,
+		"auth_type":        authType,
+		"network_scope":    networkScope,
 		"is_admin":         response.IsAdmin,
 		"agent_restricted": agentAccess != "",
 	}
@@ -2042,7 +2124,7 @@ func checkDoctorOnlineWhoAmI(ctx context.Context, state *doctorEvalState) doctor
 		}
 	}
 
-	if state.opts.expectedListener != "" && !strings.EqualFold(strings.TrimSpace(response.Listener), state.opts.expectedListener) {
+	if state.opts.expectedListener != "" && listener != state.opts.expectedListener {
 		warnings = append(warnings, "unexpected_listener")
 	}
 
@@ -2054,7 +2136,7 @@ func checkDoctorOnlineWhoAmI(ctx context.Context, state *doctorEvalState) doctor
 		for _, code := range warnings {
 			switch code {
 			case "unexpected_listener":
-				summaryParts = append(summaryParts, fmt.Sprintf("connected to %q listener instead of expected %q", response.Listener, state.opts.expectedListener))
+				summaryParts = append(summaryParts, fmt.Sprintf("connected to %q listener instead of expected %q", listener, state.opts.expectedListener))
 				remediationParts = append(remediationParts, "Verify --url / BOVEDA_URL points to the intended Boveda listener.")
 			case "session_expiring_soon":
 				summaryParts = append(summaryParts, "active session expires within 5 minutes")
@@ -2073,9 +2155,9 @@ func checkDoctorOnlineWhoAmI(ctx context.Context, state *doctorEvalState) doctor
 		}
 	}
 
-	summary := fmt.Sprintf("Online whoami succeeded on %s listener (auth_type=%s).", response.Listener, response.AuthType)
+	summary := fmt.Sprintf("Online whoami succeeded on %s listener (auth_type=%s).", listener, authType)
 	if agentAccess != "" {
-		summary = fmt.Sprintf("Online whoami succeeded on %s listener (auth_type=%s, agent_access=%s).", response.Listener, response.AuthType, agentAccess)
+		summary = fmt.Sprintf("Online whoami succeeded on %s listener (auth_type=%s, agent_access=%s).", listener, authType, agentAccess)
 	}
 	return doctorCheckResult{
 		Status:     doctorStatusPass,
@@ -2163,51 +2245,11 @@ func (state *doctorEvalState) resolveExistingOnlineToken(ctx context.Context) (s
 			return tok, "profile_token", ""
 		}
 
-		// Vault-backed token: NEVER call OS keyrings (which may prompt for unlock or ACL approval).
-		// Only read from the encrypted file vault when non-interactive key material is already ready.
-		backendName, err := credstore.ParseBackendName(profile.TokenBackend)
-		if err != nil {
-			return "", "", "online_incomplete_backend_unavailable"
-		}
-		if backendName != credstore.BackendFile && state.app.credManager == nil {
-			return "", "", "online_incomplete_backend_locked"
-		}
-
-		probeReport, _, modeErr := state.ensureVaultProbe(ctx)
-		if modeErr {
-			return "", "", "online_incomplete_backend_unavailable"
-		}
-		var backendState credstore.BackendProbeState
-		for _, probe := range probeReport.Backends {
-			if probe.Name == backendName {
-				backendState = probe.State
-				break
-			}
-		}
-		if backendState != credstore.ProbeStateReady {
-			return "", "", "online_incomplete_backend_locked"
-		}
-
-		var (
-			rawToken string
-			getErr   error
-		)
-		if state.app.credManager != nil {
-			rawToken, getErr = state.app.credManager.GetFrom(ctx, backendName, credstore.ProfileTokenAccount(state.selectedProfileName))
-		} else {
-			fileBackend := credstore.NewFileBackend(credstore.FileOptions{
-				Path:               state.vaultFilePath,
-				Passphrase:         os.Getenv(envBovedaVaultPassphrase),
-				PassphraseFilePath: strings.TrimSpace(os.Getenv(envBovedaVaultPassphraseFile)),
-				KeyFilePath:        strings.TrimSpace(os.Getenv(envBovedaVaultKeyFile)),
-				Stdin:              nil,
-				Stderr:             io.Discard,
-				Prompt:             nil,
-			})
-			rawToken, getErr = fileBackend.Get(ctx, credstore.ProfileTokenAccount(state.selectedProfileName))
-		}
-		if getErr != nil {
-			return "", "", "online_incomplete_backend_locked"
+		// Vault-backed token: NEVER call OS keyrings (which may prompt for unlock or ACL approval)
+		// and never read from an encrypted vault file with unsafe path/ancestors/permissions.
+		rawToken, errCode := state.readNonInteractiveVaultAccount(ctx, profile.TokenBackend, credstore.ProfileTokenAccount(state.selectedProfileName))
+		if errCode != "" {
+			return "", "", errCode
 		}
 		trimmed := strings.TrimSpace(rawToken)
 		if trimmed == "" {
@@ -2219,13 +2261,29 @@ func (state *doctorEvalState) resolveExistingOnlineToken(ctx context.Context) (s
 		return trimmed, "profile_vault_token", ""
 	}
 
-	// Universal Auth profile: use an existing unexpired cached session token ONLY (no login/refresh).
-	if strings.TrimSpace(profile.ClientID) != "" || profile.hasClientSecret() {
+	// Universal Auth profile: require an exact tokenCacheKey match for the resolved endpoint,
+	// profile scope, client ID, and client secret so a cached token is never sent to a different
+	// endpoint or credential context.
+	if strings.TrimSpace(profile.ClientID) != "" && profile.hasClientSecret() {
 		if state.tokenCacheErr != "" {
 			return "", "", "online_incomplete_no_session"
 		}
-		entry, found := findBestCachedTokenForProfile(state.tokenCache, state.selectedProfileName)
-		if !found || strings.TrimSpace(entry.AccessToken) == "" {
+		var clientSecret string
+		if profile.hasPlaintextClientSecret() {
+			clientSecret = strings.TrimSpace(profile.ClientSecret)
+		} else {
+			secret, errCode := state.readNonInteractiveVaultAccount(ctx, profile.ClientSecretBackend, credstore.ProfileClientSecretAccount(state.selectedProfileName))
+			if errCode != "" {
+				return "", "", errCode
+			}
+			clientSecret = strings.TrimSpace(secret)
+		}
+		if clientSecret == "" {
+			return "", "", "online_incomplete_no_session"
+		}
+		key := tokenCacheKey(state.resolvedURL, state.selectedProfileName, profile.ClientID, clientSecret)
+		entry, exists := state.tokenCache.Entries[key]
+		if !exists || strings.TrimSpace(entry.AccessToken) == "" {
 			return "", "", "online_incomplete_no_session"
 		}
 		expiry := effectiveCachedEntryExpiry(entry)
@@ -2236,6 +2294,107 @@ func (state *doctorEvalState) resolveExistingOnlineToken(ctx context.Context) (s
 	}
 
 	return "", "", "online_incomplete_no_session"
+}
+
+func (state *doctorEvalState) readNonInteractiveVaultAccount(ctx context.Context, backendRaw, account string) (string, string) {
+	backendName, err := credstore.ParseBackendName(backendRaw)
+	if err != nil {
+		return "", "online_incomplete_backend_unavailable"
+	}
+	if backendName != credstore.BackendFile && state.app.credManager == nil {
+		return "", "online_incomplete_backend_locked"
+	}
+
+	if backendName == credstore.BackendFile && state.app.credManager == nil {
+		vaultCheck := inspectDoctorPath(state.vaultFilePath, doctorPathPrivateFile, "", nil)
+		if !vaultCheck.Exists || vaultCheck.Status == doctorStatusFail {
+			return "", "online_incomplete_backend_unavailable"
+		}
+	}
+
+	probeReport, _, modeErr := state.ensureVaultProbe(ctx)
+	if modeErr {
+		return "", "online_incomplete_backend_unavailable"
+	}
+	var backendState credstore.BackendProbeState
+	for _, probe := range probeReport.Backends {
+		if probe.Name == backendName {
+			backendState = probe.State
+			break
+		}
+	}
+	if backendState != credstore.ProbeStateReady {
+		return "", "online_incomplete_backend_locked"
+	}
+
+	var (
+		rawValue string
+		getErr   error
+	)
+	if state.app.credManager != nil {
+		rawValue, getErr = state.app.credManager.GetFrom(ctx, backendName, account)
+	} else {
+		fileBackend := credstore.NewFileBackend(credstore.FileOptions{
+			Path:               state.vaultFilePath,
+			Passphrase:         os.Getenv(envBovedaVaultPassphrase),
+			PassphraseFilePath: strings.TrimSpace(os.Getenv(envBovedaVaultPassphraseFile)),
+			KeyFilePath:        strings.TrimSpace(os.Getenv(envBovedaVaultKeyFile)),
+			Stdin:              nil,
+			Stderr:             io.Discard,
+			Prompt:             nil,
+		})
+		rawValue, getErr = fileBackend.Get(ctx, account)
+	}
+	if getErr != nil {
+		return "", "online_incomplete_backend_locked"
+	}
+	return rawValue, ""
+}
+
+func canonicalDoctorListener(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case client.ListenerWorkload:
+		return client.ListenerWorkload, true
+	case client.ListenerAdmin:
+		return client.ListenerAdmin, true
+	default:
+		return "", false
+	}
+}
+
+func canonicalDoctorAuthType(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case client.AuthTypeUniversal:
+		return client.AuthTypeUniversal, true
+	case client.AuthTypeOIDC:
+		return client.AuthTypeOIDC, true
+	case client.AuthTypeAdmin:
+		return client.AuthTypeAdmin, true
+	default:
+		return "", false
+	}
+}
+
+func canonicalDoctorNetworkScope(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case client.NetworkScopePrivateOnly:
+		return client.NetworkScopePrivateOnly, true
+	case client.NetworkScopeAny:
+		return client.NetworkScopeAny, true
+	default:
+		return "", false
+	}
+}
+
+func canonicalDoctorAgentAccess(raw string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", true
+	}
+	if client.ValidAgentAccess(trimmed) {
+		return trimmed, true
+	}
+	return "", false
 }
 
 func (state *doctorEvalState) readOnlineTokenFile(path string, checkLocalNotExpired func(string) bool) (string, string, string) {

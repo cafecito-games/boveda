@@ -378,7 +378,21 @@ func readDoctorRegularFileNoFollow(path string, maxBytes int64) ([]byte, bool, s
 		return nil, true, ancestorReason
 	}
 
-	fd, err := unix.Open(absPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	info, err := os.Lstat(absPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, "path_absent"
+		}
+		return nil, true, "file_unreadable"
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, true, "unsafe_symlink"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, true, "unsafe_file_type"
+	}
+
+	fd, err := unix.Open(absPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		switch {
 		case errors.Is(err, unix.ENOENT):

@@ -21,7 +21,7 @@ func inspectUnixExtendedACL(path string, ownerUID uint32, expectedGID *uint32, _
 		case errors.Is(err, unix.ENODATA), errors.Is(err, unix.ENOENT):
 			return doctorStatusPass, ""
 		case errors.Is(err, unix.EOPNOTSUPP), errors.Is(err, unix.ENOSYS):
-			return doctorStatusPass, ""
+			return doctorStatusUnknown, "acl_inspection_unavailable"
 		default:
 			return doctorStatusUnknown, "acl_inspection_unavailable"
 		}

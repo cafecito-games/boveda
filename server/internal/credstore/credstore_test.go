@@ -1314,6 +1314,17 @@ func TestProbeMetadataNonInteractiveAndSanitized(t *testing.T) {
 			probe = symlinkBackend.ProbeMetadata(ctx)
 			assert.Equal(t, ProbeStateMalformed, probe.State)
 			assert.Equal(t, "file_vault_symlink", probe.ReasonCode)
+
+			// Symlinked ancestor directory containing a regular vault file reports malformed without reading through it.
+			symlinkDir := filepath.Join(tempDir, "linked-config-dir")
+			require.NoError(t, os.Symlink(tempDir, symlinkDir))
+			ancestorSymlinkBackend := NewFileBackend(FileOptions{
+				Path:   filepath.Join(symlinkDir, DefaultFileName),
+				Prompt: failPrompt,
+			})
+			probe = ancestorSymlinkBackend.ProbeMetadata(ctx)
+			assert.Equal(t, ProbeStateMalformed, probe.State)
+			assert.Equal(t, "file_vault_symlink", probe.ReasonCode)
 		}
 	})
 
