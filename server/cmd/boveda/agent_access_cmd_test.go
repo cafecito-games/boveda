@@ -37,6 +37,19 @@ func TestCLIAgentPresetManifestWhoAmIAndPolicySimulation(t *testing.T) {
 	assert.Equal(t, 900, created.TokenTTLSeconds)
 	assert.Equal(t, 3600, created.MaxTTLSeconds)
 
+	// Explicit --max-ttl below 15m automatically caps default --token-ttl to match max-ttl.
+	shortMaxOut := harness.mustAdmin("",
+		"identity", "create", "agent-short-ttl",
+		"--agent",
+		"--max-ttl", "5m",
+		"--allow", "app:prod:/cfg/**=list",
+		"--json",
+	)
+	var shortMax client.Identity
+	require.NoError(t, json.Unmarshal([]byte(shortMaxOut), &shortMax))
+	assert.Equal(t, 300, shortMax.TokenTTLSeconds)
+	assert.Equal(t, 300, shortMax.MaxTTLSeconds)
+
 	// Explicit TTL overflow on --agent is rejected.
 	code, _, stderr := harness.runAdmin("",
 		"identity", "create", "agent-bad-ttl",

@@ -1208,6 +1208,9 @@ func hasExplicitDeniedFolderAncestor(
 	if caller == nil || caller.Identity == nil {
 		return true
 	}
+	if caller.Identity.AgentAccess == "" {
+		return false
+	}
 	spec, ok := model.LookupOperation(operation)
 	if !ok {
 		return true

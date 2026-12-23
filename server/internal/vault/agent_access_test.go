@@ -600,6 +600,32 @@ func TestAgentAccessMixedAllowedAndDeniedFoldersAndImplicitFolderCreation(t *tes
 		assert.Equal(t, "/svc/allowed", secretsResp.Secrets[0].Path)
 	}
 
+	// Ordinary identity with identical rules preserves existing per-entry evaluation
+	// (an exact folder deny on /svc/exact-denied does not hide /svc/exact-denied/EXACT_DENIED_KEY).
+	ordinaryIdentity, err := vaultEngine.CreateIdentity(ctx, admin, model.CreateIdentityRequest{
+		Name:         "ordinary-mixed",
+		AuthType:     model.AuthTypeUniversal,
+		NetworkScope: model.NetworkScopePrivateOnly,
+		Policies:     identity.Policies,
+	})
+	require.NoError(t, err)
+	ordinarySecret, err := vaultEngine.CreateClientSecret(ctx, admin, ordinaryIdentity.ID, model.CreateClientSecretRequest{})
+	require.NoError(t, err)
+	ordinaryLogin, err := vaultEngine.LoginUniversal(ctx, model.LoginUniversalRequest{
+		ClientID:     ordinaryIdentity.ID,
+		ClientSecret: ordinarySecret.ClientSecret,
+	}, model.ListenerAdmin, "127.0.0.1", "req-ordinary-mixed")
+	require.NoError(t, err)
+	ordinaryCaller, err := vaultEngine.AuthenticateBearer(ctx, ordinaryLogin.AccessToken, model.ListenerAdmin, "127.0.0.1")
+	require.NoError(t, err)
+	ordinarySecrets, err := vaultEngine.ListSecrets(ctx, ordinaryCaller, "app", "prod", "/svc", true, false)
+	require.NoError(t, err)
+	ordinaryNames := make([]string, 0, len(ordinarySecrets.Secrets))
+	for _, item := range ordinarySecrets.Secrets {
+		ordinaryNames = append(ordinaryNames, item.Name)
+	}
+	assert.Equal(t, []string{"PUBLIC_KEY", "EXACT_DENIED_KEY"}, ordinaryNames)
+
 	// PutSecret into an existing allowed folder succeeds (even with create_folders=true).
 	_, err = vaultEngine.PutSecret(ctx, agentCaller, "app", "prod", "NEW_KEY", model.PutSecretRequest{
 		Path:          "/svc/allowed",

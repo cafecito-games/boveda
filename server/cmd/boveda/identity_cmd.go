@@ -176,11 +176,14 @@ func (app *cliApp) newIdentityCreateCommand() *cobra.Command {
 				if !cmd.Flags().Changed("network") {
 					resolvedNetworkScope = client.NetworkScopePrivateOnly
 				}
-				if !cmd.Flags().Changed("token-ttl") {
-					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
-				}
 				if !cmd.Flags().Changed("max-ttl") {
 					resolvedMaxTTL = time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+				}
+				if !cmd.Flags().Changed("token-ttl") {
+					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+					if resolvedMaxTTL > 0 && resolvedMaxTTL < resolvedTokenTTL {
+						resolvedTokenTTL = resolvedMaxTTL
+					}
 				}
 			}
 
@@ -465,11 +468,14 @@ func (app *cliApp) newIdentityCreateGitHubOIDCCommand() *cobra.Command {
 			resolvedTokenTTL := tokenTTL
 			resolvedMaxTTL := maxTTL
 			if resolvedAgentAccess != "" {
-				if !cmd.Flags().Changed("token-ttl") {
-					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
-				}
 				if !cmd.Flags().Changed("max-ttl") {
 					resolvedMaxTTL = time.Duration(model.AgentMaxLifetimeSeconds) * time.Second
+				}
+				if !cmd.Flags().Changed("token-ttl") {
+					resolvedTokenTTL = time.Duration(model.AgentMaxTokenTTLSeconds) * time.Second
+					if resolvedMaxTTL > 0 && resolvedMaxTTL < resolvedTokenTTL {
+						resolvedTokenTTL = resolvedMaxTTL
+					}
 				}
 			}
 
