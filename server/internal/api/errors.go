@@ -24,6 +24,9 @@ const (
 	errCodeAlreadyExists        = "already_exists"
 	errCodeVersionConflict      = "version_conflict"
 	errCodeFolderNotEmpty       = "folder_not_empty"
+	errCodePlanConflict         = "plan_conflict"
+	errCodePlanIndeterminate    = "plan_indeterminate"
+	errCodePlanBlocked          = "plan_blocked"
 	errCodeConflict             = "conflict"
 	errCodeRequestTooLarge      = "request_too_large"
 	errCodeUnsupportedMediaType = "unsupported_media_type"
@@ -50,6 +53,9 @@ var sentinelErrorMappings = []sentinelErrorMapping{
 	{sentinel: model.ErrAlreadyExists, status: http.StatusConflict, code: errCodeAlreadyExists},
 	{sentinel: model.ErrVersionConflict, status: http.StatusConflict, code: errCodeVersionConflict},
 	{sentinel: model.ErrFolderNotEmpty, status: http.StatusConflict, code: errCodeFolderNotEmpty},
+	{sentinel: model.ErrPlanConflict, status: http.StatusConflict, code: errCodePlanConflict},
+	{sentinel: model.ErrPlanIndeterminate, status: http.StatusConflict, code: errCodePlanIndeterminate},
+	{sentinel: model.ErrPlanBlocked, status: http.StatusConflict, code: errCodePlanBlocked},
 	{sentinel: model.ErrRateLimited, status: http.StatusTooManyRequests, code: errCodeRateLimited},
 }
 

@@ -449,6 +449,8 @@ func TestWorkloadOpenAPIOperationIDs(t *testing.T) {
 		"deleteSecret",
 		"listSecretVersions",
 		"rollbackSecret",
+		"createPlan",
+		"applyPlan",
 	}
 
 	assert.Len(t, gotIDs, len(expectedIDs))

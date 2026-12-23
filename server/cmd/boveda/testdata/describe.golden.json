@@ -1271,6 +1271,19 @@
           "path": "env delete",
           "use": "delete <project> <env>",
           "short": "Delete an environment from a project",
+          "flags": [
+            {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            }
+          ],
           "security": {
             "mutates_state": true,
             "emits_credentials": false,
@@ -1279,7 +1292,42 @@
             "risk": "high",
             "effects": [
               "destructive",
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": true,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -1487,6 +1535,17 @@
           "short": "Delete a folder from a project environment",
           "flags": [
             {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            },
+            {
               "name": "env",
               "type": "string",
               "usage": "Environment slug (defaults to the selected profile's configured env)"
@@ -1511,7 +1570,42 @@
             "risk": "high",
             "effects": [
               "destructive",
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -1594,6 +1688,17 @@
           "short": "Declaratively create or update an identity from a YAML or JSON manifest",
           "flags": [
             {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            },
+            {
               "name": "file",
               "shorthand": "f",
               "type": "string",
@@ -1608,7 +1713,42 @@
             "risk": "high",
             "effects": [
               "access_change",
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": true,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -2977,6 +3117,19 @@
           "path": "project delete",
           "use": "delete <slug>",
           "short": "Delete a project and all of its environments and secrets",
+          "flags": [
+            {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            }
+          ],
           "security": {
             "mutates_state": true,
             "emits_credentials": false,
@@ -2985,7 +3138,42 @@
             "risk": "high",
             "effects": [
               "destructive",
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": true,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -3116,6 +3304,17 @@
           "short": "Delete a secret",
           "flags": [
             {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            },
+            {
               "name": "env",
               "type": "string",
               "usage": "Environment slug (defaults to the selected profile's configured env)"
@@ -3140,7 +3339,42 @@
             "risk": "high",
             "effects": [
               "destructive",
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -3334,6 +3568,17 @@
           "short": "Roll back a secret to a historical version (creates a new head version)",
           "flags": [
             {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
+            },
+            {
               "name": "env",
               "type": "string",
               "usage": "Environment slug (defaults to the selected profile's configured env)"
@@ -3374,7 +3619,42 @@
             "supports_secure_output": false,
             "risk": "medium",
             "effects": [
+              "metadata_read",
               "remote_write"
+            ],
+            "conflicts": [
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
+                ]
+              }
             ]
           }
         },
@@ -3383,6 +3663,11 @@
           "use": "set <name>",
           "short": "Create or update a secret preserving exact bytes",
           "flags": [
+            {
+              "name": "approve-plan",
+              "type": "string",
+              "usage": "Apply a previously previewed plan ID after re-verifying the exact request"
+            },
             {
               "name": "base64",
               "type": "bool",
@@ -3399,6 +3684,12 @@
               "type": "bool",
               "default": "true",
               "usage": "Automatically create missing intermediate folders"
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "default": "false",
+              "usage": "Preview the change without applying it and return a short-lived plan ID"
             },
             {
               "name": "env",
@@ -3458,6 +3749,7 @@
             "risk": "medium",
             "effects": [
               "credential_access",
+              "metadata_read",
               "remote_write"
             ],
             "conflicts": [
@@ -3498,6 +3790,38 @@
                     "flag": "value",
                     "changed": true
                   }
+                ]
+              },
+              {
+                "reason": "cannot combine --dry-run with --approve-plan",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  },
+                  {
+                    "flag": "approve-plan",
+                    "changed": true
+                  }
+                ]
+              }
+            ],
+            "overrides": [
+              {
+                "description": "With --dry-run, requests a server-computed redacted preview without modifying vault state.",
+                "all_of": [
+                  {
+                    "flag": "dry-run",
+                    "bool": true
+                  }
+                ],
+                "mutates_state": false,
+                "emits_credentials": false,
+                "requires_admin": false,
+                "supports_secure_output": false,
+                "risk": "low",
+                "effects": [
+                  "metadata_read"
                 ]
               }
             ]

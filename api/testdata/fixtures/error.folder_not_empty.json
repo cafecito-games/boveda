@@ -1,5 +1,5 @@
 {
   "code": "folder_not_empty",
-  "error": "folder not empty: folder \"/services\" contains 1 child folders and 0 secrets",
+  "error": "folder not empty: folder \"/services\" is not empty; pass recursive=true to delete nested contents",
   "request_id": "req_fixture_001"
 }

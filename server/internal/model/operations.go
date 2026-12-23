@@ -30,9 +30,13 @@ const (
 // when the server enforces restricted agent identities and operation-aware simulation.
 const CapabilityAgentAccess = "agent_access"
 
+// CapabilityPlans is advertised in /v1/healthz, /v1/readyz, and /v1/admin/status
+// when the server supports preview/apply plans and atomic disabled identity creation.
+const CapabilityPlans = "plans"
+
 // ServerCapabilities returns the sorted list of capabilities supported by this server.
 func ServerCapabilities() []string {
-	return []string{CapabilityAgentAccess}
+	return []string{CapabilityAgentAccess, CapabilityPlans}
 }
 
 // AllAgentAccessValues returns every valid agent_access wire value in canonical order.

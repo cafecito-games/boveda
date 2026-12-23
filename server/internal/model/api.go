@@ -139,6 +139,7 @@ type CreateIdentityRequest struct {
 	AuthType        AuthType     `json:"auth_type" yaml:"auth_type"`
 	IsAdmin         bool         `json:"is_admin,omitempty" yaml:"is_admin,omitempty"`
 	AgentAccess     AgentAccess  `json:"agent_access,omitempty" yaml:"agent_access,omitempty" enum:"metadata,read,write,read_write"`
+	Disabled        bool         `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	NetworkScope    NetworkScope `json:"network_scope,omitempty" yaml:"network_scope,omitempty"`
 	AllowedCIDRs    []string     `json:"allowed_cidrs,omitempty" yaml:"allowed_cidrs,omitempty"`
 	TokenTTLSeconds int          `json:"token_ttl_seconds,omitempty" yaml:"token_ttl_seconds,omitempty"`

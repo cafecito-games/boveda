@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	observe "github.com/cafecito-games/observe/sdk/go"
 
@@ -79,36 +80,49 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		return model.Identity{}, err
 	}
 
+	now := v.currentTime().UTC()
+	identity, err := v.buildCreateIdentityCandidate(request, now, true)
+	if err != nil {
+		return model.Identity{}, err
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return v.commitCreateIdentityLocked(ctx, caller, identity)
+}
+
+func (v *Vault) buildCreateIdentityCandidate(request model.CreateIdentityRequest, now time.Time, generateIDIfNeeded bool) (*model.Identity, error) {
 	name := strings.TrimSpace(request.Name)
 	if name == "" {
-		return model.Identity{}, fmt.Errorf("%w: identity name is required", model.ErrInvalidInput)
+		return nil, fmt.Errorf("%w: identity name is required", model.ErrInvalidInput)
 	}
 
 	identityID := strings.TrimSpace(request.ID)
 	if identityID == "" {
 		if model.ValidateSlug(name) == nil {
 			identityID = name
-		} else {
+		} else if generateIDIfNeeded {
 			var err error
 			identityID, err = generateHexID("id_", generatedIDRandomBytes)
 			if err != nil {
-				return model.Identity{}, err
+				return nil, err
 			}
 		}
 	} else if err := model.ValidateSlug(identityID); err != nil {
-		return model.Identity{}, err
+		return nil, err
 	}
 
 	authType := request.AuthType
 	switch authType {
 	case model.AuthTypeUniversal, model.AuthTypeOIDC, model.AuthTypeAdmin:
 	default:
-		return model.Identity{}, fmt.Errorf("%w: unsupported auth_type %q (supported: universal, oidc, admin)", model.ErrInvalidInput, authType)
+		return nil, fmt.Errorf("%w: unsupported auth_type %q (supported: universal, oidc, admin)", model.ErrInvalidInput, authType)
 	}
 
 	agentAccess := request.AgentAccess
 	if agentAccess != "" && !model.ValidAgentAccess(agentAccess) {
-		return model.Identity{}, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, agentAccess)
+		return nil, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, agentAccess)
 	}
 
 	networkScope := request.NetworkScope
@@ -122,10 +136,10 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		}
 	}
 	if err := validateNetworkScope(networkScope); err != nil {
-		return model.Identity{}, err
+		return nil, err
 	}
 	if err := validateAllowedCIDRs(request.AllowedCIDRs); err != nil {
-		return model.Identity{}, err
+		return nil, err
 	}
 
 	tokenTTLSeconds := request.TokenTTLSeconds
@@ -139,10 +153,10 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		}
 	}
 	if err := validateTTLBounds(tokenTTLSeconds, maxTTLSeconds); err != nil {
-		return model.Identity{}, err
+		return nil, err
 	}
 	if err := policy.ValidateRules(request.Policies); err != nil {
-		return model.Identity{}, err
+		return nil, err
 	}
 
 	var oidcConfig *model.OIDCConfig
@@ -150,8 +164,10 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		var err error
 		oidcConfig, err = v.normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
 		if err != nil {
-			return model.Identity{}, err
+			return nil, err
 		}
+	} else if request.OIDC != nil {
+		return nil, fmt.Errorf("%w: cannot set oidc config on %s identity", model.ErrInvalidInput, authType)
 	}
 
 	isAdmin := request.IsAdmin || authType == model.AuthTypeAdmin
@@ -160,7 +176,6 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		policies[index] = clonePolicyRule(rule)
 	}
 
-	now := v.currentTime().UTC()
 	identity := &model.Identity{
 		ID:              identityID,
 		Name:            name,
@@ -168,7 +183,7 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 		AuthType:        authType,
 		IsAdmin:         isAdmin,
 		AgentAccess:     agentAccess,
-		Disabled:        false,
+		Disabled:        request.Disabled,
 		NetworkScope:    networkScope,
 		AllowedCIDRs:    trimCIDRs(request.AllowedCIDRs),
 		TokenTTLSeconds: tokenTTLSeconds,
@@ -181,25 +196,28 @@ func (v *Vault) CreateIdentity(ctx context.Context, caller *Caller, request mode
 
 	if identity.AgentAccess != "" {
 		if err := validateRestrictedIdentityCandidate(identity); err != nil {
-			return model.Identity{}, err
+			return nil, err
 		}
 	}
+	return identity, nil
+}
 
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	if _, exists := v.identities[identityID]; exists {
-		return model.Identity{}, fmt.Errorf("%w: identity %q", model.ErrAlreadyExists, identityID)
+func (v *Vault) commitCreateIdentityLocked(ctx context.Context, caller *Caller, identity *model.Identity) (model.Identity, error) {
+	if _, exists := v.identities[identity.ID]; exists {
+		return model.Identity{}, fmt.Errorf("%w: identity %q", model.ErrAlreadyExists, identity.ID)
 	}
 
 	if err := v.persistIdentityLocked(ctx, identity); err != nil {
-		return model.Identity{}, err
+		return model.Identity{}, &storageCommitError{err: err}
 	}
 
-	v.identities[identityID] = identity
-	detail := "identity_id=" + identityID
+	v.identities[identity.ID] = identity
+	detail := "identity_id=" + identity.ID
 	if identity.AgentAccess != "" {
 		detail += " agent_access=" + string(identity.AgentAccess)
+	}
+	if identity.Disabled {
+		detail += " disabled=true"
 	}
 	v.recordCallerAudit(ctx, caller, "identity.create", "", "", "/", "", "allowed", "", detail)
 	return identity.Sanitized(), nil
@@ -225,11 +243,21 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 		return model.Identity{}, fmt.Errorf("%w: identity %q", model.ErrNotFound, identityID)
 	}
 
+	now := v.currentTime().UTC()
+	updated, tokensRevoked, err := v.buildUpdateIdentityCandidate(existing, request, now)
+	if err != nil {
+		return model.Identity{}, err
+	}
+
+	return v.commitUpdateIdentityLocked(ctx, caller, identityID, updated, tokensRevoked)
+}
+
+func (v *Vault) buildUpdateIdentityCandidate(existing *model.Identity, request model.UpdateIdentityRequest, now time.Time) (model.Identity, bool, error) {
 	updated := cloneIdentity(existing)
 	if request.Name != nil {
 		trimmedName := strings.TrimSpace(*request.Name)
 		if trimmedName == "" {
-			return model.Identity{}, fmt.Errorf("%w: identity name cannot be empty", model.ErrInvalidInput)
+			return model.Identity{}, false, fmt.Errorf("%w: identity name cannot be empty", model.ErrInvalidInput)
 		}
 		updated.Name = trimmedName
 	}
@@ -243,14 +271,14 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 		requestedAccess := *request.AgentAccess
 		if requestedAccess == "" {
 			if existing.AgentAccess != "" {
-				return model.Identity{}, fmt.Errorf("%w: cannot remove agent_access %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess)
+				return model.Identity{}, false, fmt.Errorf("%w: cannot remove agent_access %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess)
 			}
 		} else {
 			if !model.ValidAgentAccess(requestedAccess) {
-				return model.Identity{}, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, requestedAccess)
+				return model.Identity{}, false, fmt.Errorf("%w: unsupported agent_access %q (supported: metadata, read, write, read_write)", model.ErrInvalidInput, requestedAccess)
 			}
 			if !model.AgentAccessPermitsTransition(existing.AgentAccess, requestedAccess) {
-				return model.Identity{}, fmt.Errorf("%w: cannot broaden agent_access from %q to %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess, requestedAccess)
+				return model.Identity{}, false, fmt.Errorf("%w: cannot broaden agent_access from %q to %q in place; create a fresh identity instead", model.ErrInvalidInput, existing.AgentAccess, requestedAccess)
 			}
 			updated.AgentAccess = requestedAccess
 		}
@@ -260,13 +288,13 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	}
 	if request.NetworkScope != nil {
 		if err := validateNetworkScope(*request.NetworkScope); err != nil {
-			return model.Identity{}, err
+			return model.Identity{}, false, err
 		}
 		updated.NetworkScope = *request.NetworkScope
 	}
 	if request.AllowedCIDRs != nil {
 		if err := validateAllowedCIDRs(*request.AllowedCIDRs); err != nil {
-			return model.Identity{}, err
+			return model.Identity{}, false, err
 		}
 		updated.AllowedCIDRs = trimCIDRs(*request.AllowedCIDRs)
 	}
@@ -285,11 +313,11 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 		}
 	}
 	if err := validateTTLBounds(updated.TokenTTLSeconds, updated.MaxTTLSeconds); err != nil {
-		return model.Identity{}, err
+		return model.Identity{}, false, err
 	}
 	if request.Policies != nil {
 		if err := policy.ValidateRules(*request.Policies); err != nil {
-			return model.Identity{}, err
+			return model.Identity{}, false, err
 		}
 		clonedRules := make([]model.PolicyRule, len(*request.Policies))
 		for index, rule := range *request.Policies {
@@ -299,11 +327,11 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	}
 	if request.OIDC != nil {
 		if updated.AuthType != model.AuthTypeOIDC {
-			return model.Identity{}, fmt.Errorf("%w: cannot set oidc config on %s identity", model.ErrInvalidInput, updated.AuthType)
+			return model.Identity{}, false, fmt.Errorf("%w: cannot set oidc config on %s identity", model.ErrInvalidInput, updated.AuthType)
 		}
 		normalizedOIDC, err := v.normalizeOIDCConfig(request.OIDC, v.config.Server.PublicURL)
 		if err != nil {
-			return model.Identity{}, err
+			return model.Identity{}, false, err
 		}
 		updated.OIDC = normalizedOIDC
 	}
@@ -311,11 +339,10 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	// Validate the complete candidate identity before committing state or revocations.
 	if updated.AgentAccess != "" {
 		if err := validateRestrictedIdentityCandidate(&updated); err != nil {
-			return model.Identity{}, err
+			return model.Identity{}, false, err
 		}
 	}
 
-	now := v.currentTime().UTC()
 	tokensRevoked := identityRestrictionsChanged(existing, &updated)
 	if tokensRevoked {
 		updated.TokenGeneration++
@@ -323,8 +350,18 @@ func (v *Vault) UpdateIdentity(ctx context.Context, caller *Caller, identityID s
 	}
 
 	updated.UpdatedAt = now
+	return updated, tokensRevoked, nil
+}
+
+func (v *Vault) commitUpdateIdentityLocked(
+	ctx context.Context,
+	caller *Caller,
+	identityID string,
+	updated model.Identity,
+	tokensRevoked bool,
+) (model.Identity, error) {
 	if err := v.persistIdentityLocked(ctx, &updated); err != nil {
-		return model.Identity{}, err
+		return model.Identity{}, &storageCommitError{err: err}
 	}
 
 	v.identities[identityID] = &updated

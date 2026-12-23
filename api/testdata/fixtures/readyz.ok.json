@@ -1,6 +1,7 @@
 {
   "capabilities": [
-    "agent_access"
+    "agent_access",
+    "plans"
   ],
   "listener": "workload",
   "status": "ready",

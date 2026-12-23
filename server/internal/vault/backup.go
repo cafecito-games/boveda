@@ -543,6 +543,7 @@ func (v *Vault) RestoreBackup(ctx context.Context, caller *Caller, bundle []byte
 	v.secrets = secrets
 	v.identities = identities
 	v.revocations = revocations
+	clear(v.plans)
 
 	restoreStatus = observe.SpanStatusOK
 	_ = span.SetAttribute("object_count", int64(len(snapshot.Objects)))

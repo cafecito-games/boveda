@@ -149,6 +149,7 @@ func RegisterWorkloadOperations(humaAPI huma.API, deps Dependencies, listener mo
 	registerWorkloadAuthOperations(humaAPI, deps, listener)
 	registerWorkloadFolderOperations(humaAPI, deps, listener)
 	registerWorkloadSecretOperations(humaAPI, deps, listener)
+	registerWorkloadPlanOperations(humaAPI, deps, listener)
 }
 
 // RegisterAdminOperations registers all admin /v1/admin/* operations on api for listener.

@@ -10,14 +10,17 @@ import (
 
 // Sentinel errors mapped deterministically onto HTTP statuses and CLI exit codes.
 var (
-	ErrNotFound        = errors.New("not found")
-	ErrAlreadyExists   = errors.New("already exists")
-	ErrVersionConflict = errors.New("version conflict")
-	ErrFolderNotEmpty  = errors.New("folder not empty")
-	ErrUnauthorized    = errors.New("unauthorized")
-	ErrForbidden       = errors.New("forbidden")
-	ErrInvalidInput    = errors.New("invalid input")
-	ErrRateLimited     = errors.New("rate limited")
+	ErrNotFound          = errors.New("not found")
+	ErrAlreadyExists     = errors.New("already exists")
+	ErrVersionConflict   = errors.New("version conflict")
+	ErrFolderNotEmpty    = errors.New("folder not empty")
+	ErrPlanConflict      = errors.New("plan conflict")
+	ErrPlanIndeterminate = errors.New("plan indeterminate")
+	ErrPlanBlocked       = errors.New("plan blocked")
+	ErrUnauthorized      = errors.New("unauthorized")
+	ErrForbidden         = errors.New("forbidden")
+	ErrInvalidInput      = errors.New("invalid input")
+	ErrRateLimited       = errors.New("rate limited")
 )
 
 // APIError carries a safe machine-readable code and message for HTTP responses.
@@ -80,6 +83,12 @@ func HTTPStatusForError(err error) (int, string) {
 		return http.StatusConflict, "version_conflict"
 	case errors.Is(err, ErrFolderNotEmpty):
 		return http.StatusConflict, "folder_not_empty"
+	case errors.Is(err, ErrPlanConflict):
+		return http.StatusConflict, "plan_conflict"
+	case errors.Is(err, ErrPlanIndeterminate):
+		return http.StatusConflict, "plan_indeterminate"
+	case errors.Is(err, ErrPlanBlocked):
+		return http.StatusConflict, "plan_blocked"
 	case errors.Is(err, ErrRateLimited):
 		return http.StatusTooManyRequests, "rate_limited"
 	default:

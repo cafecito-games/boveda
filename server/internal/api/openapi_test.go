@@ -64,7 +64,7 @@ func TestOpenAPIGoldenFiles(t *testing.T) {
 			marshal:            api.MarshalWorkloadOpenAPIYAML,
 			expectedTitle:      "Boveda Workload API",
 			expectedServerURL:  "http://127.0.0.1:8443",
-			expectedOperations: 16,
+			expectedOperations: 18,
 		},
 		{
 			name:               "admin",
@@ -133,7 +133,7 @@ func TestOpenAPIGoldenFiles(t *testing.T) {
 		})
 	}
 
-	assert.Len(t, allOperationIDs, 38)
+	assert.Len(t, allOperationIDs, 40)
 }
 
 func TestRegisteredListenersDoNotServeOpenAPIOrDocs(t *testing.T) {

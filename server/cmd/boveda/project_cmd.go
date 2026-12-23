@@ -234,15 +234,33 @@ func (app *cliApp) newProjectUpdateCommand() *cobra.Command {
 }
 
 func (app *cliApp) newProjectDeleteCommand() *cobra.Command {
+	var planOpts planModeOptions
+
 	cmd := &cobra.Command{
 		Use:   "delete <slug>",
 		Short: "Delete a project and all of its environments and secrets",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			slug := strings.TrimSpace(args[0])
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
+			}
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationProjectDelete,
+					ProjectDelete: &client.PlanProjectDeleteInput{
+						Project: slug,
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
 			}
 			if err := apiClient.DeleteProject(cmd.Context(), slug); err != nil {
 				return apiError(err)
@@ -255,13 +273,16 @@ func (app *cliApp) newProjectDeleteCommand() *cobra.Command {
 		},
 	}
 
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        true,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectDestructive, EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(true)},
 	})
 	return cmd
 }
@@ -380,17 +401,36 @@ func (app *cliApp) newEnvCreateCommand() *cobra.Command {
 }
 
 func (app *cliApp) newEnvDeleteCommand() *cobra.Command {
+	var planOpts planModeOptions
+
 	cmd := &cobra.Command{
 		Use:   "delete <project> <env>",
 		Short: "Delete an environment from a project",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			projectSlug := strings.TrimSpace(args[0])
 			envSlug := strings.TrimSpace(args[1])
 
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
+			}
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationEnvironmentDelete,
+					EnvironmentDelete: &client.PlanEnvironmentDeleteInput{
+						Project:     projectSlug,
+						Environment: envSlug,
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
 			}
 			if err := apiClient.DeleteEnvironment(cmd.Context(), projectSlug, envSlug); err != nil {
 				return apiError(err)
@@ -403,13 +443,16 @@ func (app *cliApp) newEnvDeleteCommand() *cobra.Command {
 		},
 	}
 
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        true,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectDestructive, EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(true)},
 	})
 	return cmd
 }
@@ -532,6 +575,7 @@ func (app *cliApp) newFolderDeleteCommand() *cobra.Command {
 		project   string
 		env       string
 		recursive bool
+		planOpts  planModeOptions
 	)
 
 	cmd := &cobra.Command{
@@ -539,12 +583,31 @@ func (app *cliApp) newFolderDeleteCommand() *cobra.Command {
 		Short: "Delete a folder from a project environment",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, approvePlanID, err := validatePlanModeFlags(cmd, planOpts)
+			if err != nil {
+				return err
+			}
 			if strings.TrimSpace(project) == "" || strings.TrimSpace(env) == "" {
 				return usageError("--project and --env are required")
 			}
 			apiClient, _, err := app.buildClient(true)
 			if err != nil {
 				return err
+			}
+			if dryRun || approvePlanID != "" {
+				planReq := client.PlanRequest{
+					Operation: client.PlanOperationFolderDelete,
+					FolderDelete: &client.PlanFolderDeleteInput{
+						Project:     project,
+						Environment: env,
+						Path:        args[0],
+						Recursive:   recursive,
+					},
+				}
+				if dryRun {
+					return app.executePlanPreview(cmd, apiClient, planReq)
+				}
+				return app.executePlanApply(cmd, apiClient, approvePlanID, planReq)
 			}
 			if err := apiClient.DeleteFolder(cmd.Context(), project, env, args[0], recursive); err != nil {
 				return apiError(err)
@@ -566,13 +629,16 @@ func (app *cliApp) newFolderDeleteCommand() *cobra.Command {
 	flags := cmd.Flags()
 	registerScopeFlags(cmd, &project, &env)
 	flags.BoolVar(&recursive, "recursive", false, "Delete non-empty folders and nested secrets recursively")
+	registerPlanFlags(cmd, &planOpts)
 	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
 		MutatesState:         true,
 		EmitsCredentials:     false,
 		RequiresAdmin:        false,
 		SupportsSecureOutput: false,
 		Risk:                 SecurityRiskHigh,
-		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+		Effects:              []SecurityEffect{EffectDestructive, EffectMetadataRead, EffectRemoteWrite},
+		Conflicts:            []SecurityModeConflict{planModeConflict()},
+		Overrides:            []SecurityOverride{planDryRunOverride(false)},
 	})
 	return cmd
 }

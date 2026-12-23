@@ -131,6 +131,8 @@ components:
           type: string
         description:
           type: string
+        disabled:
+          type: boolean
         id:
           type: string
         is_admin:
