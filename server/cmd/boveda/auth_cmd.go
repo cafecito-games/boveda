@@ -53,6 +53,7 @@ func (app *cliApp) newAuthCommand() *cobra.Command {
 func (app *cliApp) newWhoAmIAliasCommand() *cobra.Command {
 	cmd := app.newAuthWhoAmICommand()
 	cmd.Hidden = true
+	app.annotateCommandAlias(cmd, "auth whoami")
 	return cmd
 }
 
@@ -163,6 +164,20 @@ func (app *cliApp) newAuthLoginCommand() *cobra.Command {
 	flags.StringVar(&audience, "audience", "", "OIDC audience claim (defaults to BOVEDA_OIDC_AUDIENCE or --url)")
 	flags.StringVar(&rawJWT, "jwt", "", "Pre-minted OIDC JWT (env: BOVEDA_OIDC_JWT)")
 	flags.BoolVar(&rawOutput, "raw", false, "Print only the raw access token on stdout")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     true,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "cannot specify both --universal and --oidc",
+				AllOf:  []SecurityFlagPredicate{flagBool("universal", true), flagBool("oidc", true)},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -216,7 +231,7 @@ func fetchGitHubOIDCToken(ctx context.Context, httpClient *http.Client, audience
 }
 
 func (app *cliApp) newAuthWhoAmICommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "whoami",
 		Short: "Inspect active identity, auth method, network scope, expiry, and effective policies",
 		Args:  cobra.NoArgs,
@@ -260,10 +275,20 @@ func (app *cliApp) newAuthWhoAmICommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newAuthRevokeCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "revoke",
 		Short: "Revoke the active bearer session token",
 		Args:  cobra.NoArgs,
@@ -292,6 +317,16 @@ func (app *cliApp) newAuthRevokeCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectAccessChange, EffectDestructive, EffectLocalWrite, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) clearSessionOnlyProfileToken(ctx context.Context, profileName, tokenBackend string) {
@@ -334,7 +369,7 @@ func (app *cliApp) newAuthProfileCommand() *cobra.Command {
 }
 
 func (app *cliApp) newAuthProfileListCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List saved client profiles without printing secret values",
 		Args:  cobra.NoArgs,
@@ -392,6 +427,16 @@ func (app *cliApp) newAuthProfileListCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func summarizeProfileAuth(profile sanitizedProfile) string {
@@ -717,6 +762,84 @@ func (app *cliApp) newAuthProfileSetCommand() *cobra.Command {
 	flags.StringVar(&audience, "audience", "", "OIDC audience override")
 	flags.BoolVar(&setDefault, "default", false, "Set this profile as the default active profile")
 	flags.BoolVar(&sessionOnly, "session-only", false, "Exchange --client-id/--client-secret for a short-lived session token without persisting the client secret")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+		Conflicts: []SecurityModeConflict{
+			{
+				Reason: "conflicting authentication flags: --token cannot be combined with --token-file",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("token-file", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token cannot be combined with --client-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("client-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token cannot be combined with --client-secret",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("client-secret", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token cannot be combined with --identity-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("identity-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token cannot be combined with --audience",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token", true), flagPresent("audience", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token-file cannot be combined with --client-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("client-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token-file cannot be combined with --client-secret",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("client-secret", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token-file cannot be combined with --identity-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("identity-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --token-file cannot be combined with --audience",
+				AllOf:  []SecurityFlagPredicate{flagPresent("token-file", true), flagPresent("audience", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --client-id cannot be combined with --identity-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("client-id", true), flagPresent("identity-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --client-id cannot be combined with --audience",
+				AllOf:  []SecurityFlagPredicate{flagPresent("client-id", true), flagPresent("audience", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --client-secret cannot be combined with --identity-id",
+				AllOf:  []SecurityFlagPredicate{flagPresent("client-secret", true), flagPresent("identity-id", true)},
+			},
+			{
+				Reason: "conflicting authentication flags: --client-secret cannot be combined with --audience",
+				AllOf:  []SecurityFlagPredicate{flagPresent("client-secret", true), flagPresent("audience", true)},
+			},
+			{
+				Reason: "--session-only cannot be combined with --token",
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("token", true)},
+			},
+			{
+				Reason: "--session-only cannot be combined with --token-file",
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("token-file", true)},
+			},
+			{
+				Reason: "--session-only cannot be combined with --identity-id",
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("identity-id", true)},
+			},
+			{
+				Reason: "--session-only cannot be combined with --audience",
+				AllOf:  []SecurityFlagPredicate{flagBool("session-only", true), flagPresent("audience", true)},
+			},
+		},
+	})
 	return cmd
 }
 
@@ -766,7 +889,7 @@ func resolveTokenResponseExpiry(response client.TokenResponse) *time.Time {
 }
 
 func (app *cliApp) newAuthProfileUseCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "use <name>",
 		Short: "Switch the default active client profile",
 		Args:  cobra.ExactArgs(1),
@@ -793,10 +916,20 @@ func (app *cliApp) newAuthProfileUseCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectLocalWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) newAuthProfileRemoveCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:     "remove <name>",
 		Aliases: []string{"delete", "rm"},
 		Short:   "Remove a saved client profile",
@@ -833,4 +966,14 @@ func (app *cliApp) newAuthProfileRemoveCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectDestructive, EffectLocalWrite},
+	})
+	return cmd
 }

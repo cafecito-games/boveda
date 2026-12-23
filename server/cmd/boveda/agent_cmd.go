@@ -165,5 +165,25 @@ Sink backing storage differs by platform and is inspected and reported at startu
 	flags := cmd.Flags()
 	flags.StringVar(&configPath, "config", "", "Path to agent.yaml token-broker configuration")
 	flags.BoolVar(&once, "once", false, "Authenticate once, write token sink atomically, and exit")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: true,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite, EffectServiceControl},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --once, agent performs a single protected token write to sink_path without running a daemon.",
+				AllOf:                []SecurityFlagPredicate{flagBool("once", true)},
+				MutatesState:         true,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: true,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess, EffectLocalWrite},
+			},
+		},
+	})
 	return cmd
 }

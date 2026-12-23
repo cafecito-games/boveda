@@ -19,7 +19,7 @@ type versionPayload struct {
 }
 
 func (app *cliApp) newVersionCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print Boveda version, commit, and build metadata",
 		Args:  cobra.NoArgs,
@@ -46,4 +46,14 @@ func (app *cliApp) newVersionCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }

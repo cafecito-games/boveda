@@ -32,7 +32,7 @@ func (app *cliApp) newProjectCommand() *cobra.Command {
 }
 
 func (app *cliApp) newProjectListCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all projects",
 		Args:  cobra.NoArgs,
@@ -68,10 +68,20 @@ func (app *cliApp) newProjectListCommand() *cobra.Command {
 			return runtimeError(writer.Flush())
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newProjectGetCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "get <slug>",
 		Short: "Get details for a single project",
 		Args:  cobra.ExactArgs(1),
@@ -101,6 +111,16 @@ func (app *cliApp) newProjectGetCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newProjectCreateCommand() *cobra.Command {
@@ -145,6 +165,14 @@ func (app *cliApp) newProjectCreateCommand() *cobra.Command {
 	flags.StringVar(&displayName, "display-name", "", "Human-friendly project display name")
 	flags.StringVar(&description, "description", "", "Project description")
 	flags.StringSliceVar(&environments, "env", nil, "Initial environment slugs (repeatable or comma-separated)")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -194,11 +222,19 @@ func (app *cliApp) newProjectUpdateCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&displayName, "display-name", "", "Updated display name")
 	flags.StringVar(&description, "description", "", "Updated description")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectRemoteWrite},
+	})
 	return cmd
 }
 
 func (app *cliApp) newProjectDeleteCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "delete <slug>",
 		Short: "Delete a project and all of its environments and secrets",
 		Args:  cobra.ExactArgs(1),
@@ -218,6 +254,16 @@ func (app *cliApp) newProjectDeleteCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) newEnvCommand() *cobra.Command {
@@ -236,7 +282,7 @@ func (app *cliApp) newEnvCommand() *cobra.Command {
 }
 
 func (app *cliApp) newEnvListCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list <project>",
 		Short: "List environments inside a project",
 		Args:  cobra.ExactArgs(1),
@@ -279,6 +325,16 @@ func (app *cliApp) newEnvListCommand() *cobra.Command {
 			return runtimeError(writer.Flush())
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
+	return cmd
 }
 
 func (app *cliApp) newEnvCreateCommand() *cobra.Command {
@@ -312,11 +368,19 @@ func (app *cliApp) newEnvCreateCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&description, "description", "", "Environment description")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectRemoteWrite},
+	})
 	return cmd
 }
 
 func (app *cliApp) newEnvDeleteCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "delete <project> <env>",
 		Short: "Delete an environment from a project",
 		Args:  cobra.ExactArgs(2),
@@ -338,6 +402,16 @@ func (app *cliApp) newEnvDeleteCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+	})
+	return cmd
 }
 
 func (app *cliApp) newFolderCommand() *cobra.Command {
@@ -400,6 +474,14 @@ func (app *cliApp) newFolderListCommand() *cobra.Command {
 	registerScopeFlags(cmd, &project, &env)
 	flags.StringVar(&folderPath, "path", "/", "Base folder path")
 	flags.BoolVar(&recursive, "recursive", false, "List nested subfolders recursively")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         false,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskLow,
+		Effects:              []SecurityEffect{EffectMetadataRead},
+	})
 	return cmd
 }
 
@@ -434,6 +516,14 @@ func (app *cliApp) newFolderCreateCommand(use, short string) *cobra.Command {
 	}
 
 	registerScopeFlags(cmd, &project, &env)
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectRemoteWrite},
+	})
 	return cmd
 }
 
@@ -476,6 +566,14 @@ func (app *cliApp) newFolderDeleteCommand() *cobra.Command {
 	flags := cmd.Flags()
 	registerScopeFlags(cmd, &project, &env)
 	flags.BoolVar(&recursive, "recursive", false, "Delete non-empty folders and nested secrets recursively")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        false,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskHigh,
+		Effects:              []SecurityEffect{EffectDestructive, EffectRemoteWrite},
+	})
 	return cmd
 }
 

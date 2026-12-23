@@ -135,6 +135,26 @@ func (app *cliApp) newImportInfisicalCommand() *cobra.Command {
 	flags.StringVar(&rootPath, "root-path", "/", "Root folder path to walk recursively")
 	flags.BoolVar(&dryRun, "dry-run", false, "Discover and summarize secrets without writing to Boveda")
 	flags.BoolVar(&verify, "verify", false, "Read back every written secret and verify byte-for-byte SHA-256 parity")
+	app.annotateCommandSecurity(cmd, CommandSecurityMetadata{
+		MutatesState:         true,
+		EmitsCredentials:     false,
+		RequiresAdmin:        true,
+		SupportsSecureOutput: false,
+		Risk:                 SecurityRiskMedium,
+		Effects:              []SecurityEffect{EffectCredentialAccess, EffectRemoteWrite},
+		Overrides: []SecurityOverride{
+			{
+				Description:          "With --dry-run, source secrets are inspected for digests and counts without writing to Boveda or requiring Boveda admin privileges.",
+				AllOf:                []SecurityFlagPredicate{flagBool("dry-run", true)},
+				MutatesState:         false,
+				EmitsCredentials:     false,
+				RequiresAdmin:        false,
+				SupportsSecureOutput: false,
+				Risk:                 SecurityRiskMedium,
+				Effects:              []SecurityEffect{EffectCredentialAccess},
+			},
+		},
+	})
 	return cmd
 }
 
