@@ -171,13 +171,14 @@ func publishProtectedCredentialFile(absPath string, payload []byte, hooks creden
 		}
 	}
 
-	// Verify the parent path still refers to the same open directory inode (not renamed or replaced).
-	if err := verifyParentDirStillMatchesFD(filepath.Dir(absPath), dirFD); err != nil {
+	// Re-check git tracking right before atomic no-replace publication.
+	if err := checkCredentialPathNotGitTracked(absPath); err != nil {
 		return "", err
 	}
 
-	// Re-check git tracking right before atomic no-replace publication.
-	if err := checkCredentialPathNotGitTracked(absPath); err != nil {
+	// Verify the parent path still refers to the same open directory inode immediately
+	// before Linkat so no intervening subprocess window allows a rename race.
+	if err := verifyParentDirStillMatchesFD(filepath.Dir(absPath), dirFD); err != nil {
 		return "", err
 	}
 
