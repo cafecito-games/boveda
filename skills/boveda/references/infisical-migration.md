@@ -1,6 +1,6 @@
 # Agent Playbook: Migrating from Infisical to Boveda
 
-Use this playbook when moving any project from Infisical to Boveda. Gather the source project IDs, environments, folder roots, consumers, identity requirements, and cutover constraints before changing either system. For a fuller operator runbook, read `docs/infisical-migration.md` in the Boveda repository.
+Use this playbook when moving any project from Infisical to Boveda. Gather the source project IDs, environments, folder roots, consumers, identity requirements, and cutover constraints before changing either system. Follow the [authorization checks](../SKILL.md#before-using-the-cli) at each stage. A dry run does not authorize an import, cutover or retirement.
 
 ## Plan the target
 
@@ -25,7 +25,7 @@ Do not copy source UUIDs, repository names, hostnames, credentials, or internal 
      --root-path / \
      --dry-run --json
    ```
-4. **Import and verify.** Review the dry-run counts, then repeat without `--dry-run` and add `--verify`. Treat any mismatch or warning as a failed migration:
+4. **Import and verify.** Review the dry-run counts, destination conflicts and rollback plan with the user. Once the exact import is approved, repeat without `--dry-run` and add `--verify`. Treat any mismatch or warning as a failed migration:
    ```sh
    boveda import infisical \
      --source-project "$INFISICAL_PROJECT_ID" \
@@ -37,7 +37,7 @@ Do not copy source UUIDs, repository names, hostnames, credentials, or internal 
 5. **Update consumers incrementally.** Prefer `BOVEDA_TOKEN_FILE` for hosts using `boveda agent`, GitHub OIDC for Actions, `boveda run` for process injection, and `boveda export --out-file ... --mode 0600` only when a consumer requires a file. Preserve existing key names, folder paths, and exact bytes.
 6. **Prove access boundaries.** Run positive and negative `boveda identity oidc test` and `boveda identity policy check` cases before switching workloads. Verify expected reads, expected denials, token renewal, and audit entries without revealing secret values.
 7. **Cut over with rollback available.** Move a low-risk consumer first, then production consumers. Keep Infisical read-only during the observation window. Roll back by restoring the old consumer configuration, not by copying secrets through logs or temporary plaintext files.
-8. **Retire the source.** After the observation window, revoke legacy identities and tokens, stop old agents, remove legacy CI variables and local credential files, and document the completion date. Do not delete the source project until retention and rollback requirements are satisfied.
+8. **Plan source retirement.** After the observation window, give the operator an inventory of legacy consumers, credentials and services. Leave shutdown, cleanup and source deletion to the operator after retention and rollback requirements are satisfied.
 
 ## Completion checks
 
