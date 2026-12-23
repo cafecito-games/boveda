@@ -670,6 +670,11 @@ func copyFileAndHash(sourcePath, destinationPath string, mode os.FileMode) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := destination.Chmod(mode); err != nil {
+		_ = destination.Close()
+		_ = os.Remove(destinationPath)
+		return "", err
+	}
 	hasher := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(destination, hasher), source); err != nil {
 		_ = destination.Close()

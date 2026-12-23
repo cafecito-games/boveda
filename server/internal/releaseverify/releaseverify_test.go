@@ -460,6 +460,11 @@ func TestEndToEndVerifyAllPlatformsStableAndPrerelease(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Equal(t, installPath, receipt.BinaryPath)
+			if runtime.GOOS != "windows" {
+				installedInfo, statErr := os.Stat(installPath)
+				require.NoError(t, statErr)
+				assert.Equal(t, os.FileMode(0o755), installedInfo.Mode().Perm())
+			}
 
 			checkResult, err := VerifyBinaryAgainstReceipt(installPath, receiptPath, policy)
 			require.NoError(t, err)
@@ -652,7 +657,9 @@ func TestPOSIXInstallerScriptEndToEnd(t *testing.T) {
 		mockBinDir := createMockCLITools(t, policy, fixture.certIdentity, testCommitA, "github-hosted", false)
 
 		installDir := t.TempDir()
-		receiptPath := filepath.Join(t.TempDir(), DefaultReceiptFilename)
+		sharedReceiptDir := t.TempDir()
+		require.NoError(t, os.Chmod(sharedReceiptDir, 0o755))
+		receiptPath := filepath.Join(sharedReceiptDir, DefaultReceiptFilename)
 		cmd := exec.Command(
 			scriptPath,
 			"--version", "v0.5.0",
@@ -666,6 +673,14 @@ func TestPOSIXInstallerScriptEndToEnd(t *testing.T) {
 		cmd.Env = append(os.Environ(), "PATH="+mockBinDir+":"+os.Getenv("PATH"))
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, "installer output:\n%s", string(output))
+
+		// Existing parent directory permissions must be preserved while receipt stays 0600.
+		dirInfo, err := os.Stat(sharedReceiptDir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), dirInfo.Mode().Perm())
+		receiptInfo, err := os.Stat(receiptPath)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), receiptInfo.Mode().Perm())
 
 		installedBinary := filepath.Join(installDir, "boveda")
 		check, err := VerifyBinaryAgainstReceipt(installedBinary, receiptPath, policy)
@@ -839,14 +854,19 @@ func writeSigstoreBundleFixture(t *testing.T, path string, cfg bundleFixtureConf
 		return encoded
 	}
 
+	// Use literal OIDs from sigstore/fulcio docs/oid-info.md independently of
+	// production constants so OID regressions cannot be masked by the fixture.
 	extensions := []pkix.Extension{
-		{Id: oidFulcioIssuerV2, Value: marshalUTF8(cfg.issuer)},
-		{Id: oidFulcioBuildSignerURI, Value: marshalUTF8(cfg.certIdentity)},
-		{Id: oidFulcioSourceRepositoryURI, Value: marshalUTF8(cfg.repoURI)},
-		{Id: oidFulcioSourceRepositorySHA, Value: marshalUTF8(cfg.commit)},
+		{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 8}, Value: marshalUTF8(cfg.issuer)},
+		{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 9}, Value: marshalUTF8(cfg.certIdentity)},
+		{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 12}, Value: marshalUTF8(cfg.repoURI)},
+		{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 13}, Value: marshalUTF8(cfg.commit)},
 	}
 	if cfg.runnerEnv != "" {
-		extensions = append(extensions, pkix.Extension{Id: oidFulcioRunnerEnvironment, Value: marshalUTF8(cfg.runnerEnv)})
+		extensions = append(extensions, pkix.Extension{
+			Id:    asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 11},
+			Value: marshalUTF8(cfg.runnerEnv),
+		})
 	}
 
 	tmpl := &x509.Certificate{

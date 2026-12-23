@@ -116,10 +116,11 @@ func PublishStagedRelease(ctx context.Context, opts PublishOptions) (result Publ
 
 	// If the release tag already exists remotely, confirm it points to the exact staged commit.
 	existingTagCommit, err := opts.ReleaseClient.GetTagCommit(ctx, manifest.Tag)
+	tagExists := err == nil
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return PublishResult{}, fmt.Errorf("check existing tag %q: %w", manifest.Tag, err)
 	}
-	if err == nil && existingTagCommit != manifest.Commit {
+	if tagExists && existingTagCommit != manifest.Commit {
 		return PublishResult{}, fmt.Errorf("existing tag %q points to commit %s, refusing to publish staged commit %s", manifest.Tag, existingTagCommit, manifest.Commit)
 	}
 
@@ -145,7 +146,13 @@ func PublishStagedRelease(ctx context.Context, opts PublishOptions) (result Publ
 		if release.TagName != manifest.Tag {
 			return PublishResult{}, fmt.Errorf("remote release tag %q does not match staged tag %q", release.TagName, manifest.Tag)
 		}
-		if release.TargetCommitish != "" && commitSHARegexp.MatchString(release.TargetCommitish) && release.TargetCommitish != manifest.Commit {
+		if !tagExists {
+			// When no git tag exists yet, GitHub creates it from target_commitish upon
+			// promotion; require target_commitish to be pinned to the exact staged commit.
+			if release.TargetCommitish != manifest.Commit {
+				return PublishResult{}, fmt.Errorf("remote release %q target_commitish %q must equal staged commit %s when git tag does not yet exist", manifest.Tag, release.TargetCommitish, manifest.Commit)
+			}
+		} else if release.TargetCommitish != "" && commitSHARegexp.MatchString(release.TargetCommitish) && release.TargetCommitish != manifest.Commit {
 			return PublishResult{}, fmt.Errorf("remote release %q target_commitish %s does not match staged commit %s", manifest.Tag, release.TargetCommitish, manifest.Commit)
 		}
 		if release.Prerelease != manifest.Prerelease {

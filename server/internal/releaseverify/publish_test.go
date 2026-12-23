@@ -357,6 +357,36 @@ func TestPublishRefusesTamperedStageOrConflictingTagOrCask(t *testing.T) {
 		assert.Contains(t, err.Error(), "refusing to publish staged commit")
 	})
 
+	t.Run("branch-targeted-draft-rejected-when-tag-missing", func(t *testing.T) {
+		t.Parallel()
+		fixture := buildStagedReleaseFixture(t, policy, "v0.5.0", testCommitA, bundleFixtureConfig{
+			certIdentity: "https://github.com/cafecito-games/boveda/.github/workflows/release.yml@refs/tags/server/v0.5.0",
+			issuer:       policy.OIDCIssuer,
+			repoURI:      policy.SourceRepositoryURI(),
+			commit:       testCommitA,
+			runnerEnv:    "github-hosted",
+		})
+		releaseAPI := newMockReleaseAPI()
+		releaseAPI.releasesByTag["v0.5.0"] = &RemoteRelease{
+			ID:              300,
+			TagName:         "v0.5.0",
+			TargetCommitish: "main",
+			Draft:           true,
+			Prerelease:      false,
+		}
+
+		_, err := PublishStagedRelease(context.Background(), PublishOptions{
+			Policy:              policy,
+			StageDir:            fixture.stageDir,
+			ExpectedStageDigest: fixture.manifest.StageDigest,
+			ReleaseClient:       releaseAPI,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must equal staged commit")
+		assert.Equal(t, 0, releaseAPI.uploadAttempts)
+		assert.True(t, releaseAPI.releasesByTag["v0.5.0"].Draft)
+	})
+
 	t.Run("conflicting-homebrew-cask-same-version", func(t *testing.T) {
 		t.Parallel()
 		fixture := buildStagedReleaseFixture(t, policy, "v0.5.0", testCommitA, bundleFixtureConfig{

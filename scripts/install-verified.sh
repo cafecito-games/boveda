@@ -164,11 +164,11 @@ verify_sigstore_bundle_cert() {
 	[[ "$cert_issuer" == "$TRUSTED_OIDC_ISSUER" ]] || die "Sigstore certificate issuer '${cert_issuer}' does not match trusted issuer '${TRUSTED_OIDC_ISSUER}'"
 
 	local cert_repo
-	cert_repo="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.11" 0 || true)"
+	cert_repo="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.12" 0 || true)"
 	[[ "$cert_repo" == "$expected_repo_uri" ]] || die "Sigstore certificate repository '${cert_repo}' does not match '${expected_repo_uri}'"
 
 	local cert_commit
-	cert_commit="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.12" 0 || true)"
+	cert_commit="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.13" 0 || true)"
 	[[ "$cert_commit" == "$expected_commit" ]] || die "Sigstore certificate commit '${cert_commit}' does not match expected commit '${expected_commit}'"
 
 	local cert_signer_uri
@@ -178,7 +178,7 @@ verify_sigstore_bundle_cert() {
 	fi
 
 	local cert_runner_env
-	cert_runner_env="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.15" 0 || true)"
+	cert_runner_env="$(extract_fulcio_ext_string "$cert_der" "1.3.6.1.4.1.57264.1.11" 0 || true)"
 	if [[ -n "$cert_runner_env" && "$cert_runner_env" != "github-hosted" ]]; then
 		die "Sigstore certificate runnerEnvironment '${cert_runner_env}' is not github-hosted"
 	fi
@@ -654,8 +654,10 @@ main() {
 	local receipt_dir
 	receipt_dir="$(dirname "$receipt_path")"
 	[[ ! -L "$receipt_path" ]] || die "refusing to write receipt through symlink '${receipt_path}'"
-	mkdir -p "$receipt_dir"
-	chmod 0700 "$receipt_dir"
+	if [[ ! -d "$receipt_dir" ]]; then
+		mkdir -p "$receipt_dir"
+		chmod 0700 "$receipt_dir"
+	fi
 
 	local verified_at
 	verified_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

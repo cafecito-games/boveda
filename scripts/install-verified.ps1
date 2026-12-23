@@ -158,12 +158,12 @@ function Verify-SigstoreBundleCertificate([string]$BundleFile, [string]$Expected
         }
 
         $expectedRepoUri = "https://$($Policy.github_host)/$($Policy.repository)"
-        $certRepo = if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.11")) { Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.11"] $false } else { $null }
+        $certRepo = if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.12")) { Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.12"] $false } else { $null }
         if ($certRepo -ne $expectedRepoUri) {
             Fail "Sigstore certificate repository '$certRepo' does not match '$expectedRepoUri'"
         }
 
-        $certCommit = if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.12")) { Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.12"] $false } else { $null }
+        $certCommit = if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.13")) { Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.13"] $false } else { $null }
         if ($certCommit -ne $ExpectedCommit) {
             Fail "Sigstore certificate commit '$certCommit' does not match expected commit '$ExpectedCommit'"
         }
@@ -174,8 +174,8 @@ function Verify-SigstoreBundleCertificate([string]$BundleFile, [string]$Expected
                 Fail "Sigstore certificate buildSignerURI '$signerUri' does not match trusted workflow pattern"
             }
         }
-        if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.15")) {
-            $runnerEnv = Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.15"] $false
+        if ($extMap.ContainsKey("1.3.6.1.4.1.57264.1.11")) {
+            $runnerEnv = Decode-Asn1Utf8String $extMap["1.3.6.1.4.1.57264.1.11"] $false
             if ($runnerEnv -and ($runnerEnv -ne "github-hosted")) {
                 Fail "Sigstore certificate runnerEnvironment '$runnerEnv' is not github-hosted"
             }

@@ -345,6 +345,9 @@ func installBinaryAtomic(sourcePath, destinationPath, expectedSHA256 string) err
 	if copiedDigest != expectedSHA256 {
 		return fmt.Errorf("staged install binary digest %s does not match verified digest %s", copiedDigest, expectedSHA256)
 	}
+	if err := os.Chmod(tempPath, 0o755); err != nil {
+		return fmt.Errorf("chmod staged install binary: %w", err)
+	}
 
 	if err := os.Rename(tempPath, destinationPath); err != nil {
 		return fmt.Errorf("atomically replace %q: %w", destinationPath, err)
