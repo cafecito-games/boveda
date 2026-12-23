@@ -43,6 +43,15 @@ tasks:
     cmds:
       - task: server:test:integration
 
+  test:release-verification:
+    desc: Run offline release signing, verification, archive safety, installer, and publication ordering tests
+    cmds:
+      - |
+        if command -v shellcheck >/dev/null 2>&1; then
+          shellcheck scripts/install-verified.sh
+        fi
+      - task: server:test:release-verification
+
   bench:
     desc: Run benchmarks across all Go modules
     cmds:
@@ -263,6 +272,12 @@ tasks:
     dir: server
     cmds:
       - go test -v -race -count=1 -tags=integration ./internal/storage ./internal/server
+
+  server:test:release-verification:
+    desc: Run offline release verification, installer, and publication ordering tests
+    dir: server
+    cmds:
+      - go test -v -race -count=1 ./internal/releaseverify ./cmd/releasehelper
 
   server:bench:
     desc: Run server benchmarks

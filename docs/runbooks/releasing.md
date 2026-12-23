@@ -22,8 +22,12 @@ changes that `server` depends on.
 
 Run **Release** from `main` with `component: both` and the desired increment.
 The workflow publishes the SDK, opens the server dependency PR, and enables
-auto-merge. Once the required checks pass and the PR merges, GoReleaser
-publishes the server from the PR's merge commit.
+auto-merge. Once the required checks pass and the PR merges, the workflow
+verifies the merged commit with `GOWORK=off` and pushes the annotated
+`server/vA.B.C` tag via `cafecito-ci-bot`. Pushing that tag starts a dedicated
+`Release` run on `refs/tags/server/vA.B.C` so the GitHub Actions OIDC
+`github.sha` embedded in Sigstore certificates and SLSA provenance attestations
+matches the exact merged commit byte-for-byte.
 
 The workflow uses the organization's `cafecito-ci-bot` app through the Actions
 secrets `CAFECITO_CI_BOT_APP_ID` and `CAFECITO_CI_BOT_PRIVATE_KEY` shared with
@@ -88,6 +92,51 @@ catch release-ordering drift at PR time instead of tag time, `task ci` and
 If `task check:release-order` fails on your PR, `server/` is referencing an
 unreleased symbol or behavior in `sdk/go`. Tag and release `sdk/go` first, bump
 `server/go.mod` to the newly published version, and re-run `task ci`.
+
+## Signed, Attested, Verify-Before-Promote Server Releases
+
+Server releases (`server/vA.B.C` or prereleases such as `server/vA.B.C-rc.1`)
+run through three isolated jobs in `.github/workflows/release.yml`:
+
+1. **`stage-and-sign-server`** (`contents: write`, `id-token: write`, `attestations: write`):
+   - Checks out the exact `github.sha` and asserts `HEAD == GITHUB_SHA` and tag
+     resolution match.
+   - Runs GoReleaser **once** with `--skip=validate,publish,docker` to build all
+     six OS/architecture binaries (`darwin`, `linux`, `windows` x `amd64`,
+     `arm64`), six archives, `dist/homebrew/Casks/boveda.rb`, and
+     `dist/CHANGELOG.md`.
+   - Runs `server/cmd/releasehelper stage` to stage the exact archive and binary
+     bytes once, verify every archive extracts safely to the exact raw binary,
+     generate deterministic SPDX 2.3 JSON SBOMs (`*.spdx.json`) for each binary,
+     write the canonical 18-entry `checksums.txt` (6 archives + 6 SBOMs + 6
+     uniquely named raw binaries), validate Homebrew cask digests, and compute
+     an immutable `stage_digest` keyed by tag and commit in `stage-manifest.json`.
+   - Signs `checksums.txt` with Sigstore keyless signing (`cosign sign-blob`)
+     producing `checksums.txt.sigstore.json` and records its digest in
+     `stage-manifest.json`.
+   - Generates GitHub SLSA provenance attestations (`actions/attest-build-provenance`,
+     pinned by commit SHA) for all six archives and all six raw binaries.
+2. **`verify-staged-server`** (`contents: read`, `attestations: read`):
+   - Downloads the staged artifact, verifies `stage_digest`, and runs
+     `releasehelper verify-stage` plus `scripts/install-verified.sh` using
+     independently installed `cosign` and `gh` against the single trusted
+     policy in `server/internal/releaseverify/policy.json`.
+   - Blocks all release promotion and Homebrew updates if any signature,
+     attestation, commit, workflow, issuer, SBOM, archive, binary, or cask
+     digest check fails.
+3. **`publish-server`** (`contents: write`, `packages: write`):
+   - Downloads the **same** verified staged artifact without rebuilding and
+     re-verifies `stage_digest` and every file's SHA-256 before any remote write.
+   - Reconciles against a draft GitHub Release (`vA.B.C`), skips identical
+     already-uploaded assets on partial retries, refuses any conflicting or
+     unexpected asset, re-checks all 14 uploaded assets, and promotes the draft.
+   - Builds and pushes the multi-arch GHCR container (`linux/amd64`,
+     `linux/arm64`) with `--sbom=true` directly from the verified staged Linux
+     binaries via `Dockerfile.goreleaser` (preserving stable vs prerelease tag
+     rules).
+   - For stable (non-prerelease) releases only, updates
+     `cafecito-games/homebrew-tap` (`Casks/boveda.rb`) strictly after GitHub
+     Release promotion succeeds.
 
 ## Verifying a Release from a Clean Module Cache
 

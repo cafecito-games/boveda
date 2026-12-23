@@ -83,10 +83,15 @@ See [demo/README.md](demo/README.md) for the seed script, storyboard, and record
 ## Install
 
 ```sh
-# Homebrew
+# Verified release binary install (recommended: verifies Sigstore checksum signature,
+# SPDX SBOM, and GitHub SLSA attestations for both archive and extracted binary)
+./scripts/install-verified.sh \
+  --version v0.5.0 --os linux --arch amd64 --commit <40-char-release-commit-sha>
+
+# Homebrew (verifies archive SHA-256 against cafecito-games/homebrew-tap; does not run cosign/gh locally)
 brew install cafecito-games/tap/boveda
 
-# Go
+# Go source build (verifies Go module sums via go.sum; binaries are local builds and do not match release attestations)
 go install github.com/cafecito-games/boveda/server/cmd/boveda@latest
 
 # Docker (multi-arch: linux/amd64, linux/arm64)
@@ -103,9 +108,14 @@ docker run -d --name boveda \
 npx skills add cafecito-games/boveda
 ```
 
-See [Docker](#docker) for the port-binding, KEK ownership, and shutdown details that matter.
+See [Docker](#docker) for the port-binding, KEK ownership, and shutdown details that matter, and
+[docs/security/release-verification.md](docs/security/release-verification.md) for exact POSIX and
+Windows verification commands (`scripts/install-verified.sh`, `scripts/install-verified.ps1`, and
+manual `cosign` + `gh attestation verify` steps), dependencies, rollback, and what Homebrew and
+source builds do and do not verify.
 
-Prebuilt macOS, Linux, and Windows binaries (`amd64` / `arm64`) are attached to every
+Prebuilt macOS, Linux, and Windows binaries (`amd64` / `arm64`), per-binary SPDX 2.3 JSON SBOMs,
+and Sigstore-signed `checksums.txt` bundles are attached to every
 [release](https://github.com/cafecito-games/boveda/releases).
 
 Or hand the whole setup to a coding agent — there is a
@@ -595,7 +605,8 @@ exported symbols in `pkg/`, an MIT header on every Go file, and pure Go at runti
 - [SPEC.md](SPEC.md) — full architecture, cryptography, S3 layout, REST API, and CLI/TUI specification.
 - [docs/infisical-migration.md](docs/infisical-migration.md) — generic operator and agent runbook for migrating projects from Infisical to Bóveda.
 - [server/configs/](server/configs/) — annotated `boveda.yaml`, `agent.yaml`, `Caddyfile`, hardened `systemd` units, and macOS `launchd` LaunchDaemon plist.
-- [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, and `GOWORK=off` gate.
+- [docs/security/release-verification.md](docs/security/release-verification.md) — signed release verification, POSIX/Windows verified install helpers, receipt schema, rollback, and verification scope by install route.
+- [docs/runbooks/releasing.md](docs/runbooks/releasing.md) — monorepo release order, tag formats, signed/attested verify-before-promote pipeline, and `GOWORK=off` gate.
 
 ## License
 

@@ -1,0 +1,232 @@
+name: Release Verification Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "server/.goreleaser.yaml"
+      - "server/internal/releaseverify/**"
+      - "server/cmd/releasehelper/**"
+      - "scripts/install-verified.*"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-verification-smoke.yml"
+  pull_request:
+    paths:
+      - "server/.goreleaser.yaml"
+      - "server/internal/releaseverify/**"
+      - "server/cmd/releasehelper/**"
+      - "scripts/install-verified.*"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-verification-smoke.yml"
+
+# Never grant write permissions at workflow scope.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  smoke:
+    name: Nonpublishing Signing & Attestation Smoke Test
+    # Never run OIDC signing or attestation creation on untrusted fork PRs.
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+          && !github.event.pull_request.head.repo.fork)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache: true
+          cache-dependency-path: |
+            server/go.sum
+            sdk/go/go.sum
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Build staged nonpublishing release outputs with GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean --skip=validate,publish,docker -f server/.goreleaser.yaml
+        env:
+          GORELEASER_CURRENT_TAG: v0.0.0-smoke.${{ github.run_id }}
+          GOWORK: "off"
+
+      - name: Prepare smoke-scoped verifier policy and stage outputs
+        id: stage
+        env:
+          SMOKE_TAG: v0.0.0-smoke.${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_date="$(git show -s --format=%cI HEAD)"
+          smoke_policy="${RUNNER_TEMP}/smoke-policy.json"
+
+          jq \
+            --arg wf "${GITHUB_REPOSITORY}/.github/workflows/release-verification-smoke.yml" \
+            --arg re "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release-verification-smoke\\.yml@refs/(heads/main|pull/[0-9]+/merge)$" \
+            '.release_workflow = $wf | .certificate_identity_regexp = $re' \
+            server/internal/releaseverify/policy.json > "${smoke_policy}"
+
+          (
+            cd server
+            go run ./cmd/releasehelper stage \
+              --dist-dir ../dist \
+              --stage-dir ../staged \
+              --version "server/${SMOKE_TAG}" \
+              --commit "${COMMIT_SHA}" \
+              --created-at "${commit_date}" \
+              --policy "${smoke_policy}"
+          )
+          echo "smoke_policy=${smoke_policy}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign checksums.txt with real Sigstore keyless signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes \
+            --bundle staged/assets/checksums.txt.sigstore.json \
+            staged/assets/checksums.txt
+
+      - name: Record signed bundle digest
+        id: record-bundle
+        env:
+          SMOKE_POLICY: ${{ steps.stage.outputs.smoke_policy }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest_json="$(cd server && go run ./cmd/releasehelper record-bundle --stage-dir ../staged --policy "${SMOKE_POLICY}")"
+          stage_digest="$(jq -er '.stage_digest' <<< "${manifest_json}")"
+          echo "stage_digest=${stage_digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Attest all six smoke archives
+        id: attest-archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            staged/assets/*.tar.gz
+            staged/assets/*.zip
+
+      - name: Attest all six smoke raw binaries
+        id: attest-binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "staged/binaries/*"
+
+      - name: Verify all 6 platforms with real cosign and gh attestation verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_POLICY: ${{ steps.stage.outputs.smoke_policy }}
+          STAGE_DIGEST: ${{ steps.record-bundle.outputs.stage_digest }}
+          ARCHIVE_BUNDLE: ${{ steps.attest-archives.outputs.bundle-path }}
+          BINARY_BUNDLE: ${{ steps.attest-binaries.outputs.bundle-path }}
+          GOWORK: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server
+            go run ./cmd/releasehelper verify-stage \
+              --stage-dir ../staged \
+              --expected-stage-digest "${STAGE_DIGEST}" \
+              --archive-bundle "${ARCHIVE_BUNDLE}" \
+              --binary-bundle "${BINARY_BUNDLE}" \
+              --policy "${SMOKE_POLICY}"
+          )
+
+      - name: Positive and negative checks via scripts/install-verified.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_TAG: v0.0.0-smoke.${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          SMOKE_POLICY: ${{ steps.stage.outputs.smoke_policy }}
+          ARCHIVE_BUNDLE: ${{ steps.attest-archives.outputs.bundle-path }}
+          BINARY_BUNDLE: ${{ steps.attest-binaries.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_dir="$(mktemp -d)"
+          receipt_path="${install_dir}/verification-receipt.json"
+          trap 'rm -rf "${install_dir}"' EXIT
+
+          # Positive check: real cosign + real gh attestation verify + atomic install + receipt.
+          ./scripts/install-verified.sh \
+            --version "${SMOKE_TAG}" \
+            --os linux \
+            --arch amd64 \
+            --commit "${COMMIT_SHA}" \
+            --asset-dir staged/assets \
+            --archive-bundle "${ARCHIVE_BUNDLE}" \
+            --binary-bundle "${BINARY_BUNDLE}" \
+            --policy "${SMOKE_POLICY}" \
+            --install-dir "${install_dir}" \
+            --receipt-path "${receipt_path}"
+
+          "${install_dir}/boveda" version --json
+
+          # Negative check 1: production policy (release.yml) MUST reject smoke-workflow signature.
+          neg_dir="$(mktemp -d)"
+          printf 'sentinel-prior-binary' > "${neg_dir}/boveda"
+          if ./scripts/install-verified.sh \
+            --version "${SMOKE_TAG}" \
+            --os linux \
+            --arch amd64 \
+            --commit "${COMMIT_SHA}" \
+            --asset-dir staged/assets \
+            --archive-bundle "${ARCHIVE_BUNDLE}" \
+            --binary-bundle "${BINARY_BUNDLE}" \
+            --install-dir "${neg_dir}" \
+            --receipt-path "${neg_dir}/receipt.json"; then
+            echo "::error::Production policy unexpectedly accepted smoke-workflow signed artifacts!"
+            exit 1
+          fi
+          [[ "$(cat "${neg_dir}/boveda")" == "sentinel-prior-binary" ]]
+          [[ ! -e "${neg_dir}/receipt.json" ]]
+
+          # Negative check 2: changed archive byte MUST fail closed without replacing prior binary.
+          tampered_assets="$(mktemp -d)"
+          cp -r staged/assets/. "${tampered_assets}/"
+          printf '\x00' >> "${tampered_assets}/boveda_${SMOKE_TAG#v}_linux_amd64.tar.gz"
+          if ./scripts/install-verified.sh \
+            --version "${SMOKE_TAG}" \
+            --os linux \
+            --arch amd64 \
+            --commit "${COMMIT_SHA}" \
+            --asset-dir "${tampered_assets}" \
+            --archive-bundle "${ARCHIVE_BUNDLE}" \
+            --binary-bundle "${BINARY_BUNDLE}" \
+            --policy "${SMOKE_POLICY}" \
+            --install-dir "${neg_dir}" \
+            --receipt-path "${neg_dir}/receipt.json"; then
+            echo "::error::Tampered archive unexpectedly passed verification!"
+            exit 1
+          fi
+          [[ "$(cat "${neg_dir}/boveda")" == "sentinel-prior-binary" ]]
+          rm -rf "${neg_dir}" "${tampered_assets}"
+
+      - name: Clean up smoke staging
+        if: always()
+        run: rm -rf dist staged
