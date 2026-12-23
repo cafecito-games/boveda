@@ -103,6 +103,7 @@ func TestCLIAgentPresetManifestWhoAmIAndPolicySimulation(t *testing.T) {
 		"--agent",
 		"--agent-access", "read_write",
 		"--allow", "app:prod:/cfg/**=list,read,write",
+		"--stdout",
 		"--json",
 	)
 	var provPayload enrollmentPayload
