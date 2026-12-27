@@ -463,7 +463,10 @@ func (l *Logger) QueryPage(ctx context.Context, filter model.AuditFilter) (model
 				return model.AuditQueryResult{}, err
 			}
 			// Once the limit is filled by events newer than this day, no event in this
-			// or any older day can reach the page.
+			// or any older day can reach the page. This must stay ahead of the budget
+			// check below: a single day can be wider than the whole budget, and ending
+			// such a scan as complete is what keeps the cursor from being handed back
+			// older than the events the limit just dropped.
 			if group.hasDay && len(matched) >= limit && allEventsNewerThan(matched, limit, group.dayEnd) {
 				break
 			}
@@ -495,6 +498,16 @@ func (l *Logger) QueryPage(ctx context.Context, filter model.AuditFilter) (model
 				matched = append(matched, event)
 			}
 		}
+	}
+
+	if result.Truncated {
+		// Ring events are merged in before the scan, whatever their day, so the ring can
+		// hold an event belonging to a day the budget never reached. Such an event sits
+		// at or before the cursor and so belongs to the next page; dropping it here is
+		// what makes following the cursor return each event exactly once.
+		matched = slices.DeleteFunc(matched, func(event model.AuditEvent) bool {
+			return !event.Timestamp.After(result.NextUntil)
+		})
 	}
 
 	slices.SortFunc(matched, compareEventsNewestFirst)
@@ -594,14 +607,31 @@ func (l *Logger) fetchArchiveGroup(ctx context.Context, keys []string) ([]model.
 	}
 	waitGroup.Wait()
 
+	// A failing read cancels its siblings, so those siblings record a cancellation of
+	// their own. Reporting one of those would answer a live caller with a cancellation
+	// and, since cancellation is deliberately excluded from fault capture, hide the
+	// storage failure entirely. A genuine failure therefore outranks any cancellation.
+	var firstFailure, firstCancellation error
 	for _, err := range errs {
-		if err != nil {
-			return nil, err
+		switch {
+		case err == nil:
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			if firstCancellation == nil {
+				firstCancellation = err
+			}
+		case firstFailure == nil:
+			firstFailure = err
 		}
+	}
+	if firstFailure != nil {
+		return nil, firstFailure
 	}
 	// A cancelled caller must not look like an empty archive set.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if firstCancellation != nil {
+		return nil, firstCancellation
 	}
 
 	totalEvents := 0
