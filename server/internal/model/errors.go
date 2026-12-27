@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"net/http"
 )
@@ -22,6 +23,11 @@ var (
 	ErrInvalidInput      = errors.New("invalid input")
 	ErrRateLimited       = errors.New("rate limited")
 )
+
+// StatusClientClosedRequest is the non-standard 499 status recording that the caller
+// disconnected before a response could be written. It keeps a client hang-up out of
+// the 5xx range, which is reserved for genuine server faults.
+const StatusClientClosedRequest = 499
 
 // APIError carries a safe machine-readable code and message for HTTP responses.
 type APIError struct {
@@ -91,6 +97,12 @@ func HTTPStatusForError(err error) (int, string) {
 		return http.StatusConflict, "plan_blocked"
 	case errors.Is(err, ErrRateLimited):
 		return http.StatusTooManyRequests, "rate_limited"
+	case errors.Is(err, context.Canceled):
+		// 499: the caller disconnected before a response could be written. Kept out
+		// of the 5xx range so a client hang-up is not recorded as a server fault.
+		return StatusClientClosedRequest, "request_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, "timeout"
 	default:
 		return http.StatusInternalServerError, "internal_error"
 	}
