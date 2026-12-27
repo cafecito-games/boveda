@@ -742,6 +742,13 @@ type AuditFilter struct {
 // ListAuditResponse wraps queried audit log events.
 type ListAuditResponse struct {
 	Events []AuditEvent `json:"events"`
+	// Truncated reports that the server stopped its archive scan on a per-request
+	// object budget before reaching the oldest archive, so older events may exist
+	// beyond this page. Servers that predate paging never set it.
+	Truncated bool `json:"truncated,omitempty"`
+	// NextUntil is the exclusive upper bound to pass back as AuditFilter.Until to
+	// continue from where this page stopped. It is only set when Truncated is true.
+	NextUntil *time.Time `json:"next_until,omitempty"`
 }
 
 // VaultStatusResponse reports server health, encryption keyring info, storage status, and counts.

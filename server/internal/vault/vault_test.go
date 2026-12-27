@@ -603,9 +603,9 @@ func TestOIDCLoginAndActionableAuditFailure(t *testing.T) {
 		Outcome: "denied",
 	})
 	require.NoError(t, err, "QueryAudit")
-	require.NotEmpty(t, auditEvents, "expected actionable mismatch detail in admin audit log")
-	assert.Contains(t, auditEvents[0].Detail, "repository")
-	assert.Contains(t, auditEvents[0].Detail, "evil/fork")
+	require.NotEmpty(t, auditEvents.Events, "expected actionable mismatch detail in admin audit log")
+	assert.Contains(t, auditEvents.Events[0].Detail, "repository")
+	assert.Contains(t, auditEvents.Events[0].Detail, "evil/fork")
 
 	// SimulateOIDC with synthetic claims
 	simResp, err := vaultEngine.SimulateOIDC(ctx, admin, model.OIDCSimulateRequest{

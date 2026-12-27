@@ -32,10 +32,22 @@ const (
 	errCodeUnsupportedMediaType = "unsupported_media_type"
 	errCodeRateLimited          = "rate_limited"
 	errCodeUnavailable          = "unavailable"
+	errCodeRequestCanceled      = "request_canceled"
+	errCodeTimeout              = "timeout"
 	errCodeGeneric              = "error"
 
 	internalServerErrorMessage = "internal server error"
+	// requestCanceledMessage and requestTimeoutMessage replace the underlying
+	// context error text so a cancelled request never echoes internal call paths.
+	requestCanceledMessage = "request canceled by client"
+	requestTimeoutMessage  = "request timed out"
 )
+
+// StatusClientClosedRequest is the non-standard 499 status recording that the caller
+// disconnected before a response could be written. The caller is gone, so the status
+// exists for logs and metrics rather than for the client: it keeps a hang-up out of the
+// 5xx range, where it would be captured and logged as a server fault.
+const StatusClientClosedRequest = model.StatusClientClosedRequest
 
 type sentinelErrorMapping struct {
 	sentinel error
@@ -57,6 +69,25 @@ var sentinelErrorMappings = []sentinelErrorMapping{
 	{sentinel: model.ErrPlanIndeterminate, status: http.StatusConflict, code: errCodePlanIndeterminate},
 	{sentinel: model.ErrPlanBlocked, status: http.StatusConflict, code: errCodePlanBlocked},
 	{sentinel: model.ErrRateLimited, status: http.StatusTooManyRequests, code: errCodeRateLimited},
+	// A cancelled or expired request context is an outcome of the request, not a
+	// server fault, so both map outside the 5xx-captured range for cancellation and
+	// to an explicit timeout for a deadline.
+	{sentinel: context.Canceled, status: StatusClientClosedRequest, code: errCodeRequestCanceled},
+	{sentinel: context.DeadlineExceeded, status: http.StatusGatewayTimeout, code: errCodeTimeout},
+}
+
+// canonicalMessageForCode returns the fixed client-facing message for error codes whose
+// underlying error text would otherwise leak internal call paths, and reports whether
+// one applies.
+func canonicalMessageForCode(code string) (string, bool) {
+	switch code {
+	case errCodeRequestCanceled:
+		return requestCanceledMessage, true
+	case errCodeTimeout:
+		return requestTimeoutMessage, true
+	default:
+		return "", false
+	}
 }
 
 // Error is the wire-compatible Boveda JSON error response implementing
@@ -148,7 +179,10 @@ func MapError(ctx context.Context, err error) *Error {
 
 	status, code := StatusAndCodeForError(err)
 	message := err.Error()
-	if status >= http.StatusInternalServerError {
+	switch canonical, ok := canonicalMessageForCode(code); {
+	case ok:
+		message = canonical
+	case status >= http.StatusInternalServerError:
 		message = internalServerErrorMessage
 	}
 	return &Error{
@@ -237,6 +271,10 @@ func codeForHTTPStatus(status int) string {
 		return errCodeRateLimited
 	case http.StatusServiceUnavailable:
 		return errCodeUnavailable
+	case StatusClientClosedRequest:
+		return errCodeRequestCanceled
+	case http.StatusGatewayTimeout:
+		return errCodeTimeout
 	default:
 		if status >= http.StatusInternalServerError {
 			return errCodeInternalError
@@ -246,6 +284,9 @@ func codeForHTTPStatus(status int) string {
 }
 
 func formatErrorMessage(status int, message string, errs []error) string {
+	if canonical, ok := canonicalMessageForCode(codeForHTTPStatus(status)); ok {
+		return canonical
+	}
 	if status >= http.StatusInternalServerError && status != http.StatusServiceUnavailable {
 		return internalServerErrorMessage
 	}

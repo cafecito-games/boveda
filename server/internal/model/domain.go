@@ -323,6 +323,20 @@ type AuditEvent struct {
 	Detail      string       `json:"detail,omitempty"`
 }
 
+// AuditQueryResult carries one page of audit events. A query bounds how many archive
+// objects it reads, so a history larger than that budget is returned a page at a time.
+type AuditQueryResult struct {
+	// Events holds the matching events, newest first.
+	Events []AuditEvent
+	// Truncated reports that the archive scan stopped on its object budget before
+	// reaching the oldest archive, so older events may exist beyond this page.
+	Truncated bool
+	// NextUntil is the exclusive upper bound for the next page: the end of the newest
+	// UTC day the scan did not examine. Pass it back as AuditFilter.Until to continue.
+	// It is only set when Truncated is true.
+	NextUntil time.Time
+}
+
 // AuditFilter narrows audit log queries.
 type AuditFilter struct {
 	Since   time.Time

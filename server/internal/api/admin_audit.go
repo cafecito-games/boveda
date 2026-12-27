@@ -69,11 +69,16 @@ func registerAdminAuditOperations(api huma.API, deps Dependencies, listener mode
 			filter.Until = parsedUntil
 		}
 
-		events, err := deps.Vault.QueryAudit(ctx, caller, filter)
+		result, err := deps.Vault.QueryAudit(ctx, caller, filter)
 		if err != nil {
 			return nil, handleAdminError(ctx, deps, http.MethodGet, "/v1/admin/audit", err)
 		}
-		return &QueryAuditOutput{Body: model.ListAuditResponse{Events: events}}, nil
+		body := model.ListAuditResponse{Events: result.Events, Truncated: result.Truncated}
+		if result.Truncated && !result.NextUntil.IsZero() {
+			nextUntil := result.NextUntil
+			body.NextUntil = &nextUntil
+		}
+		return &QueryAuditOutput{Body: body}, nil
 	})
 }
 

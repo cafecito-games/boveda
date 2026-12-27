@@ -29,6 +29,7 @@ type memoryBlobStore struct {
 	contentTypes map[string]string
 	putErr       error
 	listCalls    []string
+	getCalls     int
 }
 
 func newMemoryBlobStore() *memoryBlobStore {
@@ -41,6 +42,7 @@ func newMemoryBlobStore() *memoryBlobStore {
 func (s *memoryBlobStore) Get(_ context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.getCalls++
 	data, ok := s.objects[key]
 	if !ok {
 		return nil, model.ErrNotFound
@@ -70,6 +72,25 @@ func (s *memoryBlobStore) ListKeys(_ context.Context, prefix string) ([]string, 
 		}
 	}
 	return keys, nil
+}
+
+func (s *memoryBlobStore) getCallCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getCalls
+}
+
+func (s *memoryBlobStore) listPrefixes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.listCalls...)
+}
+
+func (s *memoryBlobStore) resetCallCounters() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getCalls = 0
+	s.listCalls = nil
 }
 
 func (s *memoryBlobStore) count() int {

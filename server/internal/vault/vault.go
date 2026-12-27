@@ -356,19 +356,21 @@ func (v *Vault) Status(ctx context.Context, caller *Caller) (model.VaultStatusRe
 	}, nil
 }
 
-// QueryAudit returns filtered audit log events from memory and archived S3 batches.
-func (v *Vault) QueryAudit(ctx context.Context, caller *Caller, filter model.AuditFilter) ([]model.AuditEvent, error) {
+// QueryAudit returns filtered audit log events from memory and archived S3 batches. The
+// archive scan is bounded per request, so the result reports whether older archives were
+// left unread and where the caller may resume.
+func (v *Vault) QueryAudit(ctx context.Context, caller *Caller, filter model.AuditFilter) (model.AuditQueryResult, error) {
 	if err := v.authorizeAdmin(ctx, caller, "admin.audit.query", filter.Project, "*", "/"); err != nil {
-		return nil, err
+		return model.AuditQueryResult{}, err
 	}
-	events, err := v.auditLogger.Query(ctx, filter)
+	result, err := v.auditLogger.QueryPage(ctx, filter)
 	if err != nil {
-		return nil, err
+		return model.AuditQueryResult{}, err
 	}
-	if events == nil {
-		return []model.AuditEvent{}, nil
+	if result.Events == nil {
+		result.Events = []model.AuditEvent{}
 	}
-	return events, nil
+	return result, nil
 }
 
 // AuthenticateBearer validates either the configured bootstrap admin token or a signed Boveda bearer token.
