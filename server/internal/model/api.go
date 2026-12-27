@@ -232,6 +232,12 @@ type OIDCSimulateResponse struct {
 // ListAuditResponse wraps queried audit log events.
 type ListAuditResponse struct {
 	Events []AuditEvent `json:"events"`
+	// Truncated reports that the archive scan stopped on its per-request object budget
+	// before reaching the oldest archive, so older events may exist beyond this page.
+	Truncated bool `json:"truncated,omitempty"`
+	// NextUntil is the exclusive upper bound to pass back as `until` to continue from
+	// where this page stopped. It is only present when truncated is true.
+	NextUntil *time.Time `json:"next_until,omitempty"`
 }
 
 // VaultStatusResponse reports server health, encryption keyring info, storage status, and counts.

@@ -33,9 +33,16 @@ const (
 	maxQueryLimit         = 1000
 	maxDetailLength       = 1024
 	maxPerDayListWindow   = 31
-	auditKeyPrefix        = "audit/"
-	auditArchiveSuffix    = ".jsonl.zst"
-	archiveDayLayout      = "2006-01-02"
+	// maxArchiveObjectsPerQuery bounds how many archive objects one query reads. A
+	// filter that matches nothing can never fill the result limit, so without this
+	// bound the cost of a query grows with the whole retained history. The scan stops
+	// on a UTC day boundary, so it may exceed this by the archives of its final day.
+	maxArchiveObjectsPerQuery = 256
+	// archiveFetchConcurrency bounds the parallel reads issued for one day's archives.
+	archiveFetchConcurrency = 8
+	auditKeyPrefix          = "audit/"
+	auditArchiveSuffix      = ".jsonl.zst"
+	archiveDayLayout        = "2006-01-02"
 	// sealedArchiveSuffix marks an archive that is encrypted and authenticated under
 	// the audit DEK. Archives written before encryption was introduced carry only
 	// auditArchiveSuffix and are still read, as plaintext, so existing history stays
@@ -403,7 +410,21 @@ func (l *Logger) RingCount() int {
 
 // Query merges recent in-memory ring events with archived batches from store, deduplicates by ID,
 // applies filter criteria, sorts newest-first, and enforces the result limit (default 100, max 1000).
+// It returns only the newest page; use QueryPage when the caller needs to know whether older
+// archives were left unread and where to resume.
 func (l *Logger) Query(ctx context.Context, filter model.AuditFilter) ([]model.AuditEvent, error) {
+	result, err := l.QueryPage(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return result.Events, nil
+}
+
+// QueryPage is Query with paging information. The archive scan is bounded to
+// maxArchiveObjectsPerQuery objects per request, so a selective filter over a long
+// history no longer reads every archive ever written. When the budget stops the scan the
+// result is marked truncated and carries a day-aligned cursor to resume from.
+func (l *Logger) QueryPage(ctx context.Context, filter model.AuditFilter) (model.AuditQueryResult, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = defaultQueryLimit
@@ -429,37 +450,38 @@ func (l *Logger) Query(ctx context.Context, filter model.AuditFilter) ([]model.A
 		matched = append(matched, event)
 	}
 
+	var result model.AuditQueryResult
 	if l.store != nil {
 		archiveKeys, err := l.listArchiveKeys(ctx, filter)
 		if err != nil {
-			return nil, fmt.Errorf("audit query list archives: %w", err)
+			return model.AuditQueryResult{}, fmt.Errorf("audit query list archives: %w", err)
 		}
-		// Newest archives first so date-boundary short-circuiting works cleanly when limit is reached.
-		slices.SortFunc(archiveKeys, func(left, right string) int {
-			return cmp.Compare(right, left)
-		})
 
-		for _, key := range archiveKeys {
+		examinedObjects := 0
+		for index, group := range groupArchiveKeysByDay(archiveKeys) {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return model.AuditQueryResult{}, err
 			}
-			if len(matched) >= limit {
-				if dayEnd, ok := parseArchiveDayEnd(key); ok && allEventsNewerThan(matched, limit, dayEnd) {
-					break
-				}
+			// Once the limit is filled by events newer than this day, no event in this
+			// or any older day can reach the page.
+			if group.hasDay && len(matched) >= limit && allEventsNewerThan(matched, limit, group.dayEnd) {
+				break
+			}
+			// Day-aligned object budget. Stopping only on a day boundary lets the cursor
+			// be a day, so resuming neither skips nor repeats an archive; examining the
+			// first group unconditionally guarantees every query makes progress.
+			if group.hasDay && index > 0 && examinedObjects >= maxArchiveObjectsPerQuery {
+				result.Truncated = true
+				result.NextUntil = group.dayEnd
+				break
 			}
 
-			rawData, err := l.store.Get(ctx, key)
+			events, err := l.fetchArchiveGroup(ctx, group.keys)
 			if err != nil {
-				if errors.Is(err, model.ErrNotFound) {
-					continue
-				}
-				return nil, fmt.Errorf("audit query get %q: %w", key, err)
+				return model.AuditQueryResult{}, err
 			}
-			events, err := l.decodeArchive(key, rawData)
-			if err != nil {
-				return nil, fmt.Errorf("audit query decode %q: %w", key, err)
-			}
+			examinedObjects += len(group.keys)
+
 			for _, event := range events {
 				if !matchesFilter(event, filter) {
 					continue
@@ -479,7 +501,118 @@ func (l *Logger) Query(ctx context.Context, filter model.AuditFilter) ([]model.A
 	if len(matched) > limit {
 		matched = matched[:limit]
 	}
-	return matched, nil
+	result.Events = matched
+	return result, nil
+}
+
+// archiveDayGroup holds every archive object written for one UTC day. Grouping by day is
+// what lets a bounded scan stop on a boundary the caller can resume from.
+type archiveDayGroup struct {
+	dayEnd time.Time
+	keys   []string
+	// hasDay is false for a key carrying no parsable date, which this logger never
+	// writes. Such keys cannot be date-ordered, so they are neither skipped by the
+	// limit short-circuit nor usable as a resume cursor.
+	hasDay bool
+}
+
+// groupArchiveKeysByDay returns one group per UTC day, newest day first, with keys sorted
+// newest-first inside each group. Keys carrying no parsable date come first, since nothing
+// can be concluded about where they belong in the order.
+func groupArchiveKeysByDay(archiveKeys []string) []archiveDayGroup {
+	byDay := make(map[time.Time][]string)
+	var undated []string
+	for _, key := range archiveKeys {
+		dayEnd, ok := parseArchiveDayEnd(key)
+		if !ok {
+			undated = append(undated, key)
+			continue
+		}
+		byDay[dayEnd] = append(byDay[dayEnd], key)
+	}
+
+	days := make([]time.Time, 0, len(byDay))
+	for day := range byDay {
+		days = append(days, day)
+	}
+	slices.SortFunc(days, func(left, right time.Time) int {
+		return right.Compare(left)
+	})
+
+	groups := make([]archiveDayGroup, 0, len(byDay)+1)
+	if len(undated) > 0 {
+		slices.SortFunc(undated, func(left, right string) int { return cmp.Compare(right, left) })
+		groups = append(groups, archiveDayGroup{keys: undated})
+	}
+	for _, day := range days {
+		keys := byDay[day]
+		slices.SortFunc(keys, func(left, right string) int { return cmp.Compare(right, left) })
+		groups = append(groups, archiveDayGroup{dayEnd: day, keys: keys, hasDay: true})
+	}
+	return groups
+}
+
+// fetchArchiveGroup reads and decodes keys with bounded concurrency, returning their
+// events in key order. Fetching serially made one round trip per object the dominant
+// cost of a query; the bound keeps a wide day from flooding the object store.
+func (l *Logger) fetchArchiveGroup(ctx context.Context, keys []string) ([]model.AuditEvent, error) {
+	perKeyEvents := make([][]model.AuditEvent, len(keys))
+	errs := make([]error, len(keys))
+
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+
+	semaphore := make(chan struct{}, min(archiveFetchConcurrency, len(keys)))
+	var waitGroup sync.WaitGroup
+	for index, key := range keys {
+		waitGroup.Go(func() {
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			if fetchCtx.Err() != nil {
+				return
+			}
+
+			rawData, err := l.store.Get(fetchCtx, key)
+			if err != nil {
+				// A batch archived and then pruned between listing and reading is not
+				// an error; the remaining archives still answer the query.
+				if errors.Is(err, model.ErrNotFound) {
+					return
+				}
+				errs[index] = fmt.Errorf("audit query get %q: %w", key, err)
+				cancelFetch()
+				return
+			}
+			events, err := l.decodeArchive(key, rawData)
+			if err != nil {
+				errs[index] = fmt.Errorf("audit query decode %q: %w", key, err)
+				cancelFetch()
+				return
+			}
+			perKeyEvents[index] = events
+		})
+	}
+	waitGroup.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A cancelled caller must not look like an empty archive set.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	totalEvents := 0
+	for _, events := range perKeyEvents {
+		totalEvents += len(events)
+	}
+	combined := make([]model.AuditEvent, 0, totalEvents)
+	for _, events := range perKeyEvents {
+		combined = append(combined, events...)
+	}
+	return combined, nil
 }
 
 // SanitizeDetail redacts raw bearer tokens, Boveda session tokens, and client secrets from detail text
@@ -537,9 +670,14 @@ func (l *Logger) listArchiveKeys(ctx context.Context, filter model.AuditFilter) 
 	hasSince := !filter.Since.IsZero()
 	hasUntil := !filter.Until.IsZero()
 
-	if hasSince && hasUntil {
+	// An open-ended `since` is bounded above by the present: no archive is dated in the
+	// future, so it can be pruned per day just like a closed range.
+	if hasSince {
 		startDay := truncateToUTCDay(filter.Since)
-		endDay := truncateToUTCDay(filter.Until)
+		endDay := truncateToUTCDay(time.Now())
+		if hasUntil {
+			endDay = truncateToUTCDay(filter.Until)
+		}
 		if endDay.Before(startDay) {
 			return nil, nil
 		}

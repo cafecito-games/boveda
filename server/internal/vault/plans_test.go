@@ -404,11 +404,11 @@ func TestPlansAllOperationsPreviewApplyAndSnapshotInvariance(t *testing.T) {
 	assert.True(t, projApplied.Deleted)
 
 	// Verify audit separated plan.preview and plan.apply and contains zero sentinel leaks.
-	events, err := v.QueryAudit(ctx, admin, model.AuditFilter{Limit: 200})
+	auditPage, err := v.QueryAudit(ctx, admin, model.AuditFilter{Limit: 200})
 	require.NoError(t, err)
 	previewAudits := 0
 	applyAudits := 0
-	for _, ev := range events {
+	for _, ev := range auditPage.Events {
 		if ev.Action == "plan.preview" {
 			previewAudits++
 		}

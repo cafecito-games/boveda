@@ -293,6 +293,11 @@ components:
           type:
             - array
             - "null"
+        next_until:
+          format: date-time
+          type: string
+        truncated:
+          type: boolean
       required:
         - events
       type: object

@@ -284,14 +284,14 @@ func TestLocalStackVaultDurabilityEncryptionAndAuditAcrossRestart(t *testing.T) 
 	require.ErrorIs(t, err, model.ErrUnauthorized)
 
 	// Querying audit events on the freshly restarted vault (empty in-memory ring) must load from S3 archives.
-	archivedEvents, err := restartedVault.QueryAudit(ctx, restartedAdmin, model.AuditFilter{
+	archivedPage, err := restartedVault.QueryAudit(ctx, restartedAdmin, model.AuditFilter{
 		Project: "payments",
 		Limit:   50,
 	})
 	require.NoError(t, err)
-	require.NotEmpty(t, archivedEvents)
-	actions := make([]string, 0, len(archivedEvents))
-	for _, event := range archivedEvents {
+	require.NotEmpty(t, archivedPage.Events)
+	actions := make([]string, 0, len(archivedPage.Events))
+	for _, event := range archivedPage.Events {
 		actions = append(actions, event.Action)
 	}
 	assert.Contains(t, actions, "project.create")
