@@ -47,6 +47,7 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 		forceStdout      bool
 		allowTracked     bool
 		allowUnsafeNames bool
+		quoteValues      bool
 	)
 
 	cmd := &cobra.Command{
@@ -63,6 +64,9 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 			case "dotenv", "json", "ini", "shell":
 			default:
 				return usageError("invalid --format %q: must be dotenv, json, ini, or shell", format)
+			}
+			if quoteValues && selectedFormat != "ini" {
+				return usageError("--quote-values requires --format ini")
 			}
 
 			selectedTransform := strings.ToLower(strings.TrimSpace(keyTransform))
@@ -152,7 +156,7 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 					}
 					existingData = data
 				}
-				rendered = renderINI(entries, strings.TrimSpace(section), existingData)
+				rendered = renderINI(entries, strings.TrimSpace(section), existingData, quoteValues)
 			}
 
 			if targetOutFile != "" && !forceStdout {
@@ -199,6 +203,7 @@ func (app *cliApp) newExportCommand() *cobra.Command {
 	flags.StringVar(&section, "section", "", "INI section name (used with --format ini)")
 	flags.StringVar(&keyTransform, "key-transform", "none", "Key transform (none or lower-slash)")
 	flags.StringVar(&mergeFile, "merge-file", "", "Existing INI file whose non-conflicting local keys and sections are preserved")
+	flags.BoolVar(&quoteValues, "quote-values", false, "Double-quote every exported INI value, for typed parsers such as Godot ConfigFile (requires --format ini)")
 	flags.StringVar(&outFile, "out-file", "", "Write exported file atomically (prints metadata only; refuses git-tracked paths)")
 	flags.StringVar(&modeFlag, "mode", "0600", "Octal file permissions used with --out-file")
 	flags.BoolVar(&forceStdout, "stdout", false, "Write formatted export to stdout instead of --out-file")
@@ -329,7 +334,7 @@ type iniSection struct {
 	lines []string
 }
 
-func renderINI(entries []exportEntry, sectionName string, existing []byte) []byte {
+func renderINI(entries []exportEntry, sectionName string, existing []byte, quoteValues bool) []byte {
 	sorted := sortedExportEntries(entries)
 	managed := make(map[string]string, len(sorted))
 	for _, entry := range sorted {
@@ -372,7 +377,7 @@ func renderINI(entries []exportEntry, sectionName string, existing []byte) []byt
 	mergedLines := make([]string, 0, len(preservedLines)+len(sorted))
 	mergedLines = append(mergedLines, preservedLines...)
 	for _, entry := range sorted {
-		mergedLines = append(mergedLines, formatINIKeyValue(entry.Key, entry.Value))
+		mergedLines = append(mergedLines, formatINIKeyValue(entry.Key, entry.Value, quoteValues))
 	}
 
 	if targetIndex >= 0 {
@@ -438,11 +443,43 @@ func parseINISections(data []byte) []iniSection {
 	return sections
 }
 
-func formatINIKeyValue(key, value string) string {
+func formatINIKeyValue(key, value string, quoteValues bool) string {
+	if quoteValues {
+		return key + "=" + quoteINIValue(value)
+	}
 	if needsINIQuoting(value) {
 		return fmt.Sprintf("%s=%s", key, strconv.Quote(value))
 	}
 	return fmt.Sprintf("%s=%s", key, value)
+}
+
+// quoteINIValue renders value as a double-quoted string literal on one line.
+// strconv.Quote is unsuitable because Godot's ConfigFile does not understand its
+// \a, \v, and \x escapes. Escaping only ASCII bytes leaves all others unchanged.
+func quoteINIValue(value string) string {
+	var builder strings.Builder
+	builder.Grow(len(value) + 2)
+	builder.WriteByte('"')
+	for index := range len(value) {
+		character := value[index]
+		switch {
+		case character == '"' || character == '\\':
+			builder.WriteByte('\\')
+			builder.WriteByte(character)
+		case character == '\n':
+			builder.WriteString(`\n`)
+		case character == '\r':
+			builder.WriteString(`\r`)
+		case character == '\t':
+			builder.WriteString(`\t`)
+		case character < 0x20 || character == 0x7f:
+			_, _ = fmt.Fprintf(&builder, `\u%04x`, character)
+		default:
+			builder.WriteByte(character)
+		}
+	}
+	builder.WriteByte('"')
+	return builder.String()
 }
 
 func needsINIQuoting(value string) bool {

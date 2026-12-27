@@ -201,7 +201,7 @@ boveda export --project app --env dev --path /client \
   --out-file config/app.local.cfg --mode 0600
 ```
 
-Preserve machine-local settings with `--merge-file` when appropriate. Compare generated files locally without printing their contents to logs.
+Preserve machine-local settings with `--merge-file` when appropriate. Add `--quote-values` when the consumer parses values as typed literals, as Godot's `ConfigFile` does: by default INI values are quoted only when they contain a quote, a line break, or surrounding whitespace. Store the secret itself without quotes. Compare generated files locally without printing their contents to logs.
 
 ### Long-running hosts
 

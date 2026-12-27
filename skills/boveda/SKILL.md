@@ -201,6 +201,7 @@ For GitHub OIDC:
     --format ini --section app --merge-file config/app.local.cfg \
     --out-file config/app.local.cfg --mode 0600
   ```
+  Add `--quote-values` when the consumer needs every INI value double-quoted, such as Godot's `ConfigFile`. Store the secret itself without quotes.
 - **Check version history or roll back a secret:**
   ```sh
   boveda secret versions <name> --project <p> --env <e> --path </...> --json

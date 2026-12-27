@@ -50,7 +50,7 @@ Use [secret hygiene rules](../SKILL.md#secret-hygiene-rules-mandatory) for all i
 | `boveda identity snippet <id>` | Admin | Generate ready-to-paste snippets (`--format github-actions-curl`, `github-actions-cli`, etc.) |
 | `boveda identity revoke-tokens <id>` | Admin | Immediately invalidate all active tokens for an identity (`revoked_before`) |
 | `boveda run --project <p> --env <e> --path </...> -- <cmd...>` | Workload / Admin | Inject secrets into child process env without writing files (`--recursive`) |
-| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, require `--out-file <path> --mode 0600`) |
+| `boveda export --project <p> --env <e> --path </...>` | Workload / Admin | Export secrets as `--format dotenv\|json\|ini\|shell` (`--merge-file`, `--section`, `--quote-values` for INI, require `--out-file <path> --mode 0600`) |
 | `boveda audit list` | Admin | Query audit log (`--since`, `--until`, `--actor`, `--project`, `--action`, `--outcome`, `--limit`) |
 | `boveda admin status` | Admin | Inspect vault health |
 | `boveda import infisical` | Admin | Import projects/envs/folders from Infisical (`--dry-run`, `--verify`) |

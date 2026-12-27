@@ -245,7 +245,7 @@ Designed for direct consumption by CLIs, services, and other Go tools:
   - `boveda secret` — `list` (metadata only by default; `--reveal` opt-in), `get` (`--raw`, `--out-file <path> --mode 0600`, `--version`), `set` (`--from-file`, `--stdin`, `--trim-newline`, `--base64`, `$EDITOR`, or masked prompt), `delete`, `versions`, `rollback`.
   - `boveda identity` — `list`, `create`, `get`, `update`, `delete`, `secret create/revoke`, `oidc set`, `policy set/check`, `revoke-tokens`.
   - `boveda run --project <p> --env <e> --path </...> [--recursive] -- <cmd...>` — inject secrets directly into a child process environment without writing `.env` files to disk.
-  - `boveda export --project <p> --env <e> --path </...> --format dotenv|json|ini|shell [--merge-file ...]` — export secrets cleanly for consumers that require files.
+  - `boveda export --project <p> --env <e> --path </...> --format dotenv|json|ini|shell [--merge-file ...] [--quote-values]` — export secrets cleanly for consumers that require files.
   - `boveda audit list` — query audit events.
   - `boveda admin status|rekey|backup|restore` — vault administration and DR.
   - `boveda import infisical` — authenticate to Infisical (Universal Auth or token), export selected projects/envs/folders into Boveda, and verify byte-for-byte parity (with `--dry-run`).
