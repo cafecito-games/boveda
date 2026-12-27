@@ -1488,6 +1488,12 @@
           "usage": "Project slug (defaults to the selected profile's configured project)"
         },
         {
+          "name": "quote-values",
+          "type": "bool",
+          "default": "false",
+          "usage": "Double-quote every exported INI value, for typed parsers such as Godot ConfigFile (requires --format ini)"
+        },
+        {
           "name": "recursive",
           "type": "bool",
           "default": "false",
